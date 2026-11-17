@@ -325,8 +325,8 @@
   "profiles.defaultName": "Standaard",
   "profiles.copySuffix": "kopie",
   "profiles.counts": {
-    "one": "{groups} groep · {sessions} sessies",
-    "other": "{groups} groepen · {sessions} sessies"
+    "one": "{groups} aangepaste groep · {sessions} sessie in groepen",
+    "other": "{groups} aangepaste groepen · {sessions} sessies in groepen"
   },
   "profiles.saveAs": "Opslaan als nieuw profiel…",
   "profiles.manage": "Profielen beheren…",

@@ -341,10 +341,10 @@
   "profiles.defaultName": "Domyślny",
   "profiles.copySuffix": "kopia",
   "profiles.counts": {
-    "one": "{groups} grupa · {sessions} sesji",
-    "few": "{groups} grupy · {sessions} sesje",
-    "many": "{groups} grup · {sessions} sesji",
-    "other": "{groups} grupy · {sessions} sesje"
+    "one": "{groups} grupa niestandardowa · {sessions} sesja w grupach",
+    "few": "{groups} grupy niestandardowe · {sessions} sesje w grupach",
+    "many": "{groups} grup niestandardowych · {sessions} sesji w grupach",
+    "other": "{groups} grup niestandardowych · {sessions} sesji w grupach"
   },
   "profiles.saveAs": "Zapisz jako nowy profil…",
   "profiles.manage": "Zarządzaj profilami…",

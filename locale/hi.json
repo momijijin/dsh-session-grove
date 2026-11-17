@@ -325,8 +325,8 @@
   "profiles.defaultName": "डिफ़ॉल्ट",
   "profiles.copySuffix": "प्रतिलिपि",
   "profiles.counts": {
-    "one": "{groups} समूह · {sessions} सत्र",
-    "other": "{groups} समूह · {sessions} सत्र"
+    "one": "{groups} कस्टम समूह · {sessions} समूह में सत्र",
+    "other": "{groups} कस्टम समूह · {sessions} समूहों में सत्र"
   },
   "profiles.saveAs": "नई प्रोफ़ाइल के रूप में सहेजें…",
   "profiles.manage": "प्रोफ़ाइल प्रबंधित करें…",

@@ -325,8 +325,8 @@
   "profiles.defaultName": "ค่าเริ่มต้น",
   "profiles.copySuffix": "สำเนา",
   "profiles.counts": {
-    "one": "{groups} กลุ่ม · {sessions} เซสชัน",
-    "other": "{groups} กลุ่ม · {sessions} เซสชัน"
+    "one": "{groups} กลุ่มที่กำหนดเอง · {sessions} เซสชันในกลุ่ม",
+    "other": "{groups} กลุ่มที่กำหนดเอง · {sessions} เซสชันในกลุ่ม"
   },
   "profiles.saveAs": "บันทึกเป็นโปรไฟล์ใหม่…",
   "profiles.manage": "จัดการโปรไฟล์…",

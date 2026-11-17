@@ -325,8 +325,8 @@
   "profiles.defaultName": "Varsayılan",
   "profiles.copySuffix": "kopya",
   "profiles.counts": {
-    "one": "{groups} grup · {sessions} oturum",
-    "other": "{groups} grup · {sessions} oturum"
+    "one": "{groups} özel grup · {sessions} gruptaki oturum",
+    "other": "{groups} özel grup · {sessions} gruplardaki oturumlar"
   },
   "profiles.saveAs": "Yeni profil olarak kaydet…",
   "profiles.manage": "Profilleri yönet…",

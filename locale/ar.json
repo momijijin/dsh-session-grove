@@ -357,12 +357,12 @@
   "profiles.defaultName": "الافتراضي",
   "profiles.copySuffix": "نسخة",
   "profiles.counts": {
-    "zero": "{groups} مجموعات · {sessions} جلسات",
-    "one": "{groups} مجموعة · {sessions} جلسات",
-    "two": "{groups} مجموعتان · {sessions} جلستان",
-    "few": "{groups} مجموعات · {sessions} جلسات",
-    "many": "{groups} مجموعة · {sessions} جلسة",
-    "other": "{groups} مجموعة · {sessions} جلسة"
+    "zero": "{groups} مجموعات مخصصة · {sessions} جلسات داخل المجموعات",
+    "one": "{groups} مجموعة مخصصة · {sessions} جلسة داخل المجموعات",
+    "two": "{groups} مجموعات مخصصة · {sessions} جلسات داخل المجموعات",
+    "few": "{groups} مجموعات مخصصة · {sessions} جلسات داخل المجموعات",
+    "many": "{groups} مجموعات مخصصة · {sessions} جلسات داخل المجموعات",
+    "other": "{groups} مجموعات مخصصة · {sessions} جلسات داخل المجموعات"
   },
   "profiles.saveAs": "حفظ كملف جديد…",
   "profiles.manage": "إدارة الملفات…",

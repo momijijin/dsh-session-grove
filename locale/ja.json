@@ -325,8 +325,8 @@
   "profiles.defaultName": "デフォルト",
   "profiles.copySuffix": "コピー",
   "profiles.counts": {
-    "one": "{groups} グループ · {sessions} セッション",
-    "other": "{groups} グループ · {sessions} セッション"
+    "one": "{groups} カスタムグループ · {sessions} グループ内セッション",
+    "other": "{groups} カスタムグループ · {sessions} グループ内セッション"
   },
   "profiles.saveAs": "新しいプロファイルとして保存…",
   "profiles.manage": "プロファイルを管理…",

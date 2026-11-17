@@ -341,10 +341,10 @@
   "profiles.defaultName": "По умолчанию",
   "profiles.copySuffix": "копия",
   "profiles.counts": {
-    "one": "{groups} группа · {sessions} сессий",
-    "few": "{groups} группы · {sessions} сессии",
-    "many": "{groups} групп · {sessions} сессий",
-    "other": "{groups} группы · {sessions} сессии"
+    "one": "{groups} пользовательская группа · {sessions} сеанс в группах",
+    "few": "{groups} пользовательские группы · {sessions} сеанса в группах",
+    "many": "{groups} пользовательских групп · {sessions} сеансов в группах",
+    "other": "{groups} пользовательских групп · {sessions} сеансов в группах"
   },
   "profiles.saveAs": "Сохранить как новый профиль…",
   "profiles.manage": "Управление профилями…",

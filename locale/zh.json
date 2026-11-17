@@ -325,8 +325,8 @@
   "profiles.defaultName": "默认",
   "profiles.copySuffix": "副本",
   "profiles.counts": {
-    "one": "{groups} 组 · {sessions} 会话",
-    "other": "{groups} 组 · {sessions} 会话"
+    "one": "{groups} 个自定义组 · {sessions} 个组内会话",
+    "other": "{groups} 个自定义组 · {sessions} 个组内会话"
   },
   "profiles.saveAs": "另存为新配置…",
   "profiles.manage": "管理配置…",

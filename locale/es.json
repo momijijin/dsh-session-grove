@@ -325,8 +325,8 @@
   "profiles.defaultName": "Predeterminado",
   "profiles.copySuffix": "copia",
   "profiles.counts": {
-    "one": "{groups} grupo · {sessions} sesiones",
-    "other": "{groups} grupos · {sessions} sesiones"
+    "one": "{groups} grupo personalizado · {sessions} sesión en grupos",
+    "other": "{groups} grupos personalizados · {sessions} sesiones en grupos"
   },
   "profiles.saveAs": "Guardar como perfil nuevo…",
   "profiles.manage": "Gestionar perfiles…",
