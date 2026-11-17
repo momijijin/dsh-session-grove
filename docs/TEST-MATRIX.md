@@ -1,24 +1,38 @@
 # Test Matrix
 
-Status: `0.4.0-beta.66`  
-`.66` is the sidebar performance batch: the release build ships with the perf
-capture **off** (a local two-end opt-in). The final tree runs **1173/1173**
-with coverage **95.00% lines / 86.89% branches / 91.97% functions** in the
-final gate round (92/80/85 thresholds), and the release lane adds real-runtime
-evidence on two fresh homes (see the `.66` release-lane block below).
-`check:ui` stays **45/45**
-(1 module-load + 44 component tests, 19 components across 28 client modules),
-`uiModules` stays 28, `DOC_VERSION` stays 1 and the 397 keys in 19 dictionaries
-are untouched.
+Status: `0.4.0-beta.67`  
+`.67` is the auto-organize (range A) batch: smart organize is **default off**
+and calls only the host `ctx.llm`; the host enumerates ungrouped, non-archived
+and non-subagent sessions without reading a session log, and the client
+previews, applies through **one** `commitStrict`, and can undo the last apply.
+The final Step 5 gate sequence (the style/test/release rerun after the docs
+writeback) runs **1411/1411** unit/contract tests (0 fail, 0 skip; 4.3 s
+across the batch's gate logs) with coverage **95.74% lines / 87.03% branches /
+92.54% functions** (the batch's coverage-gate logs read 95.73–95.74 /
+87.03–87.05 / 92.54; 92/80/85 thresholds).
+`check:ui` is **52/52** (1 module-load + 51 cases across **32** client modules),
+`DOC_VERSION` stays 1, and the dictionaries carry **481 keys × 19**.
+The host registers **five** `/dsh-session-grove/organize/*` routes (`status`,
+`estimate`, `plan`, `apply`, `cancel`) and no `/organize/signal`.
+`check:style` is **PASS (265 files)**, `check:lib` **PASS** (the build
+reproduces the on-disk bundle byte-for-byte), `check:release` **PASS** (four
+version sources, this batch's release note, `.67` bundle stamp, 25/25 packaged
+paths) and `npm pack --dry-run` reports **268 files**.
+Both A+ commands are **PASS**; the evidence is recorded below.
 
-The coverage denominator is exactly what `npm test` loads: **93 of the 120**
-`src/**/*.js` files. The 27 unloaded files are 26 non-entry client modules plus
-the bundle entry `src/client/index.js`; of the component modules only
-`components-resize-handle.js` is loaded (dynamically, from
-`width-gesture.test.js`), and the `GroupsView` component graph is **not** in the
-denominator. This is a different number from `check:ui`'s **28 `uiModules`**:
-the UI runtime loads the component graph that `npm test` does not, so the two
-figures must not be mixed.
+For `.67`, the coverage denominator is exactly what `npm test` loaded:
+**107 of the 136** `src/**/*.js` files. Every `src/core`, `src/host`,
+`src/shared` and `src/adapters` module is in the denominator; the **29**
+unloaded files are all client modules — 28 non-entry client modules plus the
+bundle entry `src/client/index.js` — and include the new
+`organize-dialog.js` / `organize-preview.js`, which are exercised only by
+`check:ui` and the browser runtime. That is a different number from
+`check:ui`'s **32** `uiModules`: the UI runtime loads the component graph that
+`npm test` does not, so the two figures must not be mixed. The `.66` baseline
+denominator was **93 of 120** (the 27 unloaded files were 26 non-entry client
+modules plus `src/client/index.js`; of the component modules only
+`components-resize-handle.js` loaded, dynamically, from
+`width-gesture.test.js`).
 
 | Step | Scope | Unit/contract | Coverage (lines / branches / functions) |
 |---|---|---|---|
@@ -69,6 +83,47 @@ tests call `previewWidth`/`commitWidth` directly) and fixes the `frame-batch` /
 `drag-frame` / `dialog-frame` header comments; none of that changes runtime
 behavior.
 
+**`.67` A+ evidence (2026-11-17, code-evidence package).** The package is
+`dsh-session-grove-0.4.0-beta.67.tgz`, **1,089,345 bytes**, sha256
+`AF73ABCD4315384755B5E1771F9CA21C8C4A14CBB754B70BA4C798042D39DF22`, **268
+files**, packed to `%TEMP%\dsg-org-67\` (outside the repository) from the
+current tree. The packaged `lib/client.js` is **824,426 bytes**, sha256
+`F86A6623809373D25C6CE680F91F6E44E8A32CCC2A5EC4DD68B7341A7E5BD2AF`, version
+stamp `.67`; it is byte-for-byte identical to the on-disk `lib/client.js` and
+to a fresh `npm run build`. Its packaged docs predate this evidence block and
+still say the A+ runs are pending, so the repository docs — not the tarball's
+docs — are the current ones; repacking the final tree yields a separate
+docs-current package. Both isolated instances below installed this package and
+report plugin version `0.4.0-beta.67`. These are **agent debug runs at the
+user's explicit authorization**, not user runs.
+
+- `npm run test:isolated` — **PASS** (exit 0) on fresh home
+  `<temp>\dsh-sg-e2e-20261117-121037` (port 4420): narrow matrix **30 pass /
+  0 skip / 0 failure** (the narrow-matrix count, not the whole suite), **71
+  screenshots** (69 narrow-matrix cells + 2 baseline), preview geometry dialog
+  **560×560**, narrow sidebar **252px**, body scroll **3659>466**, row gaps
+  **[0,0,0]**; log `%TEMP%\dsg-org-67\isolated-A.log`. The start script's 8 s
+  fixed wait plus 20 × 500 ms URL probe (≈18 s upper bound) expired before the
+  redirected stdout flushed on this cold start and it raised `isolated web URL
+  not found on port 4420`; the instance was running and the URL was read from
+  `<TEST_HOME>\web.out` (the web process was stopped after the run, no files
+  were deleted).
+- `npm run test:ui-browser` — **PASS** (exit 0) on a **second** fresh home
+  `<temp>\dsh-sg-e2e-20261117-121917` (port 4421; not reused from A):
+  `UI_RUNTIME {"bundleEntries":1,"executedBytes":2732313,"sourceBytes":2732313,
+  "executedRatio":1}`, coverage JSON `pageErrors: []`; this spec takes **no
+  screenshots** (0); log `%TEMP%\dsg-org-67\ui-browser-B.log`.
+- Neither command needed a retry and no failure screenshot exists.
+- `test:locale-pack` and `test:all-locales` were **not run** for `.67` (no
+  locale resource changed); both must be run before any release, so this block
+  claims neither.
+
+**0.2.2 compatibility A+ (2026-11-17, agent debug runs at the user's explicit authorization; not user runs).** The locally running desktop is `dsh-desktop 0.14.0` with `@deepseek-ai/dsh 0.2.2-rc.1` and Cordis 4.1.0; its profile is `dsh-profile-web`. The 0.2.2 adapter audit found the plugin's used slots (`sidebar.workspaces`, `sidebar.footer.action`, `plugins.bundle.config`), client row fields (`id`/`displayTitle`/`projectionValues`/`retainedBy`), `useSessions` / `useWorkspaces` / `useSessionStatus`, `uiWorkspace`, `webServer`, `connection`, `sessions`, `sessionTitle.get` and `workspaceRegistry.archivedSessionIds` still present. In 0.2.2 the `ctx.slots` service is owned by `dsh-client-ui-renderer` (`dsh-client-ui-slots` is pure core), so the manifest lists both. Code-evidence package: `$TEMP\dsg-compat-022\dsh-session-grove-0.4.0-beta.67.tgz`, **1,095,110 bytes**, sha256 `41B825513689E4B1F38B0107E61FBF9DCDE06B643BF58F368B316D2E2ABEAA2C`, 268 files; packaged `lib/client.js` **827,325 bytes**, sha256 `C433ED00120DD5C78DCD7CB336B3C7E4F877187F50ECB5B39F4FDF2ADBC85D10`. The isolated host was started with the updated `start-isolated-web.ps1` fallback to `resources\app.asar\node_modules\@deepseek-ai\dsh\lib\bin.js`; installed plugin version reports `0.4.0-beta.67`.
+
+- `npm run test:isolated` — **PASS** (exit 0) on fresh home `<temp>\dsh-sg-e2e-20261117-154142` (port 4431): narrow matrix **30 pass / 0 skip / 0 failure**, **71 screenshots**, preview geometry dialog **560×560**, narrow sidebar **256px**, body scroll **3659>466**, row gaps **[0,0,0]**. The Desktop 0.14.0 shell has an **8px** host inset (community 2.0.18 has 12px); the e2e now measures that inset instead of hard-coding 12 and accepts the 300px Tier D title staying expanded because its measured title box lands in the documented 42–50px hysteresis band. Default-off organize still produces expected `403 organize-disabled` console lines for `/organize/status`; they are not page errors and did not fail the suite.
+- `npm run test:ui-browser` — **PASS** (exit 0) on a second fresh home `<temp>\dsh-sg-e2e-20261117-154430` (port 4432): `UI_RUNTIME {"bundleEntries":1,"executedBytes":3378425,"sourceBytes":3378425,"executedRatio":1}`; coverage JSON `pageErrors: []`. No screenshots in this spec.
+- Both isolated web processes were stopped; no files were deleted. The previous community 2.0.18 / 0.2.1-rc.2 evidence above remains the old-host record and was not overwritten.
+
 **`.66` release-lane evidence (2026-11-16, final package).** The package is
 `dsh-session-grove-0.4.0-beta.66.tgz`, **899,088 bytes**, sha256
 `FB2A4EE93E742B30D85A51A1778A21A3518408C7E444D748D406E9C6C32ABDB8`, **251
@@ -93,6 +148,9 @@ not user runs.
   `.66` behavior; the post-acceptance Step 14 delta is dead code, comments,
   docs and the rebuilt artifact only, so runtime behavior is unchanged.
 
+This `.66` block was written before the 2026-11-16 tag; `.66` was published
+afterwards (GitHub Release plus npm `latest`).
+
 This file is the single source of truth for **what has actually been verified**
 and at which level. Other docs should link here instead of restating counts.
 
@@ -102,17 +160,17 @@ Automated gates are `npm run check:style`, `npm run check:lib`, `npm test`,
 `npm run check:release` in the release workflow. Since the `.61` batch both
 workflows also run a production dependency audit
 (`npm audit --omit=dev --audit-level=high`) and the two third-party actions are
-pinned to immutable commit SHAs. `check:ui` is now 45 UI runtime cases (1
-module-load + 44 component tests, covering 19 components across 28 client
-modules) + 1 browser runtime spec, not full browser UI coverage. The A+ / LP
+pinned to immutable commit SHAs. `check:ui` is now 52 UI runtime cases (1
+module-load + 51 cases across 32 client modules) + 1 browser runtime spec, not
+full browser UI coverage. The A+ / LP
 rows below are manual local evidence: the release workflow does not start an
 isolated DSH instance or run Playwright, so a release note cannot claim A+ or
 all-locales as an automated CI result.
 
 Counts in this file describe the current `dev` tree unless a line says
-otherwise; the **`.66` batch evidence** above is the current count; the
-**`.65` batch evidence** below and the published `.64`/`.63` figures are
-historical. The `.65` tree runs **1031/1031** unit/contract tests and
+otherwise; the **`.67` batch evidence** above is the current count; the
+**`.66` release-lane block** below and the **`.65` batch evidence** below are
+historical (as are the published `.64`/`.63` figures). The `.65` tree runs **1031/1031** unit/contract tests and
 **45/45** `check:ui` cases with **397 locale keys in 19 dictionaries** (no
 locale resource changed); its real-host evidence is **PASS** (2026-11-13,
 agent debug run at the user's explicit request; the S1–S6 lane used two
@@ -609,6 +667,16 @@ cells remain historical through `.61` (no official `.62` run).
 
 ## Not verified
 
+- **`.67` user desktop acceptance is not claimed.** The A+ evidence above
+  (2026-11-17) is an agent debug run at the user's explicit authorization for
+  `test:isolated` and `test:ui-browser`, not a user run; the user's own desktop
+  steps (spec §6.2) have not been run for `.67`. The latest user desktop
+  acceptance remains the 2026-11-15 run of the `.66` behavior. The latest
+  published release is `v0.4.0-beta.66` (2026-11-16; GitHub Release plus npm
+  `latest`); `.67` is a local batch with no tag or Release of its own.
+- **`.67` locale gates were not run.** `test:locale-pack` and
+  `test:all-locales` were not run for this batch (no locale resource changed);
+  both must pass before a release, and the `.67` A+ block above claims neither.
 - **`.66` has release-lane real-runtime evidence; no fresh user desktop
   acceptance after Step 14.** The two fresh-home lanes above (`test:isolated`;
   `test:locale-pack` + `test:all-locales`) are agent debug runs at the user's
@@ -616,8 +684,7 @@ cells remain historical through `.61` (no official `.62` run).
   covers `.66` behavior; the post-acceptance Step 14 delta is dead code,
   comments, docs and the rebuilt artifact only. `test:ui-browser` was **not**
   rerun for `.66`, and no official A+ O run is claimed (the latest official
-  evidence remains `.61`). The `.66` package is a local candidate, not a
-  tagged release.
+  evidence remains `.61`).
 - **The group-archive-specific A+ script was not executed.** `e2e/groups.spec.mjs`
   (two group tri-state segments, keep-open across group picks, hidden/`only`/
   `pathOnly`, archived-session rename/archive, drag/fork disabled, search/status

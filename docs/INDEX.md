@@ -6,9 +6,15 @@
 
 ## Maintainer documentation
 
-Use these for the current `0.4.0-beta.66` codebase (the sidebar performance
-batch: the observation layer now ships **off** behind a two-end opt-in, and the
-batch lands the plugin-side work it measured — P2 CSS-variable width writes,
+Use these for the current `0.4.0-beta.67` codebase (the auto-organize batch:
+smart organize is **default off** and calls only the host `ctx.llm`; the host
+enumerates ungrouped, non-archived and non-subagent sessions without reading a
+session log, and the client previews, applies through **one** `commitStrict`,
+and can undo the last apply; five `/dsh-session-grove/organize/*` routes, no
+`/organize/signal`; `DOC_VERSION` stays 1 and `docs/CONTRACTS.md` is untouched).
+`.66` was the sidebar performance batch: the observation layer now ships
+**off** behind a two-end opt-in, and the batch lands the plugin-side work it
+measured — P2 CSS-variable width writes,
 chrome measurement suspended during a width drag, the drag line decoupled from
 layout with adaptive backpressure, two dialog fill fixes plus per-frame
 dialog/scrollbar coalescing, and the 70 ms drop-target hold with the speed gate;
@@ -19,10 +25,10 @@ narrow matrix 30 pass / 0 skip / 0 failure), and `test:locale-pack` plus
 fixture (port 4419) — both are agent debug runs at the user's explicit
 request, not user runs. The batch package is 899,088 bytes / sha256
 `FB2A4EE93E742B30D85A51A1778A21A3518408C7E444D748D406E9C6C32ABDB8`; the real-host
-UI acceptance remains the 2026-11-15 user desktop run. The last published
-release is `v0.4.0-beta.65`, 2026-11-13; the
-previous published release is `v0.4.0-beta.64`, 2026-11-12; before that
-`v0.4.0-beta.63`, 2026-11-12). `.62`
+UI acceptance remains the 2026-11-15 user desktop run. The latest published
+release is `v0.4.0-beta.66` (2026-11-16; GitHub Release plus npm `latest`);
+the published release before it is `v0.4.0-beta.65`, 2026-11-13; before that
+`v0.4.0-beta.64`, 2026-11-12, and `v0.4.0-beta.63`, 2026-11-12). `.62`
 shipped group archive, the second view-options tri-state
 and the recursive structural lock; `.63` adds the first-run funnel (entry hint
 + action-first onboarding card), four in-place hints and the documentation-site
@@ -69,6 +75,8 @@ request, not a user run:
 
 - [specs/2026-11-13-perf-instrumentation.md](specs/2026-11-13-perf-instrumentation.md) — `.66` performance-instrumentation SPEC, archived at the final §18 closeout: 668 lines, 57,333 bytes, sha256 `CD9708C8C233064908CCC097AF74D18BB0945316D0F39DC08B3C09905AACEC15`
 - [specs/2026-11-13-perf-instrumentation-plan.md](specs/2026-11-13-perf-instrumentation-plan.md) — `.66` implementation plan through Step 14: 386 lines, 30,027 bytes, sha256 `D713C9B8FDB3C37F792E66F5CB11FD23E7E0AFF14F68A6730C806D6EBB764A27`
+- [specs/2026-11-16-auto-organize.md](specs/2026-11-16-auto-organize.md) — `.67` auto-organize (range A) SPEC, verified at handoff: 597 lines, 94,261 bytes, sha256 `2BA91577AC89FE8D042404F7A8E35ED80FDFB98DB0D597581961BBF778DEA1C5`
+- [specs/2026-11-16-auto-organize-plan.md](specs/2026-11-16-auto-organize-plan.md) — `.67` implementation plan through Step 5: 354 lines, 38,910 bytes, sha256 `CA78AD2360E6BEF999AF49AA9FFAA3DE9DB2583EBE433077EF231822BD73507F`
 - [specs/2026-11-10-group-archive-freeze.md](specs/2026-11-10-group-archive-freeze.md) — `.62` group-archive/freeze SPEC
 - [specs/2026-11-10-group-archive-freeze-plan.md](specs/2026-11-10-group-archive-freeze-plan.md) — `.62` implementation plan (P1–P12) and execution records
 - [adr/0004-group-archive-freeze.md](adr/0004-group-archive-freeze.md) — additive `archived` field, visibility, before-state invariant, host guard and compatibility decisions

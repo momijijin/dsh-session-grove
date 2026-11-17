@@ -1,11 +1,11 @@
 # 架构：纯函数核心 + DSH 适配器
 
-当前实现：**0.4.0-beta.66**（**未发布**；最近发布 `0.4.0-beta.65`，2026-11-13）  
+当前实现：**0.4.0-beta.67**（**本地批次，无 tag/Release**；最近发布 `0.4.0-beta.66`，2026-11-16，GitHub Release + npm latest）  
 支持宿主：`@deepseek-ai/dsh` 0.2.1-rc.2 / 0.2.1-rc.5  
 已验证壳：社区版 DSH Desktop **Stable** 2.0.18（rc.2）；官方 DeepSeek Harness 桌面版 0.2.2.0（rc.1，隔离 A+）；0.2.1.0（rc.5）为 `.60` 历史验证（隔离 A+ + 桌面窗口验收）  
 明确不支持：社区版 DSH Desktop Beta、社区版 DSH NEXT（`-next`）  
 分发状态：`.60` 已上架 dshmarket；GitHub Release 附件与本地 beta tarball 仅维护者/调试路径。`.62` 是更早的发布版本（分组归档 + 双三态 + 结构锁）；`.63` 已发布（2026-11-12，首次引导漏斗 + 就地提示 + 文档站点入口），README 已瘦身为入口页；`.64` 已发布（2026-11-12，浮层统一策略）；`.65` 已发布（2026-11-13，对话框键盘时序修复 + 菜单滚动稳定性（S7）+ 架构债清理）。  
-测试基线（`.66` tree）：1173/1173 unit/contract、45/45 UI runtime（1 module-load + 44 component tests，19 components / 28 client modules）+ 1 browser spec；397 locale keys × 19 dictionaries；coverage 95.00/86.89/91.97（阈值 92/80/85；最终门禁轮实跑值）。真实宿主 **PASS**（agent debug run at the user's explicit request，2026-11-13）：S1–S6 用 **835,756 bytes** / sha256 `AE0DE4AC…` 证据包（两个 fresh home：isolated `024652`；ui-browser `025209`，首跑与 02:57 重试是**同一个 home**；`test:isolated` 的 71 张截图 = 69 个 narrow-matrix cell + `narrow-264.png` + `dark-264.png`（2 张 baseline）；`test:ui-browser` 首跑只有 12s 可见性超时、**无失败截图**，宿主 "Get started" 对话框遮挡视图是从该超时与脚本 3.5s overlay 探测顺序**推断**的，属测试脚本时序竞态，重试 PASS；PASS 依据 = exit 0 + `UI_RUNTIME` 行 + 无 FAIL + coverage JSON `pageErrors []`）；S7 代码用 **842,325 bytes** / sha256 `F868…` 证据包（build `a24a414`，`lib/client.js` 662,743 B），在 fresh home `160323`（port 4493）全量 `test:isolated` **PASS**（narrow matrix 30/0/0、71 截图、新菜单用例通过，宿主仍 community 2.0.18 / DSH 0.2.1-rc.2）；菜单 5 条手工验收 **2026-11-13 用户桌面 PASS**（profile `desktop`，plugin `.65`，`lib/client.js` 662,743 B / `01F2B5B6…`；e2e probe 不针对真实右侧容器）；上述 e2e 仍是 agent debug run at the user's explicit request、**不是**用户桌面验收；official A+ O 最新仍为 `.61`。
+测试基线（`.67` tree）：1409/1409 unit/contract、52/52 UI runtime（1 module-load + 51 cases，32 client modules）+ 1 browser spec；481 locale keys × 19 dictionaries；coverage 95.73/87.03/92.54（阈值 92/80/85；`.67` 批次记录值）。`.67` 的真实宿主 A+ 证据已回填并 **PASS**（2026-11-17，agent debug run at the user's explicit authorization；code-evidence 包 **1,089,345 bytes** / sha256 `AF73ABCD…`；`test:isolated` + `test:ui-browser`，见 `docs/TEST-MATRIX.md` 的 `.67` 证据块）；`test:locale-pack` / `test:all-locales` 本批**未跑**，release 前必须补。**历史真实宿主证据（`.65`/`.66`，不是 `.67`）**：`.65` **PASS**（agent debug run at the user's explicit request，2026-11-13）：S1–S6 用 **835,756 bytes** / sha256 `AE0DE4AC…` 证据包（两个 fresh home：isolated `024652`；ui-browser `025209`，首跑与 02:57 重试是**同一个 home**；`test:isolated` 的 71 张截图 = 69 个 narrow-matrix cell + `narrow-264.png` + `dark-264.png`（2 张 baseline）；`test:ui-browser` 首跑只有 12s 可见性超时、**无失败截图**，宿主 "Get started" 对话框遮挡视图是从该超时与脚本 3.5s overlay 探测顺序**推断**的，属测试脚本时序竞态，重试 PASS；PASS 依据 = exit 0 + `UI_RUNTIME` 行 + 无 FAIL + coverage JSON `pageErrors []`）；S7 代码用 **842,325 bytes** / sha256 `F868…` 证据包（build `a24a414`，`lib/client.js` 662,743 B），在 fresh home `160323`（port 4493）全量 `test:isolated` **PASS**（narrow matrix 30/0/0、71 截图、新菜单用例通过，宿主仍 community 2.0.18 / DSH 0.2.1-rc.2）；菜单 5 条手工验收 **2026-11-13 用户桌面 PASS**（profile `desktop`，plugin `.65`，`lib/client.js` 662,743 B / `01F2B5B6…`；e2e probe 不针对真实右侧容器）；上述 e2e 仍是 agent debug run at the user's explicit request、**不是**用户桌面验收；official A+ O 最新仍为 `.61`。
 
 插件按洋葱圈分层，宿主升级时只改外圈。
 
@@ -84,6 +84,28 @@ src/index.js     Cordis host 入口
 - `src/client/drag-frame.js`：拖拽目标 70ms 候选保持 + 100ms 滑窗速度门控（0.5 px/ms，40ms 子窗升级）+ 拖拽期分组名缓存。
 - `src/client/width-gesture.js`：拖宽手势的 begin/end/isActive/onEnd 极小状态，未分组段测量与 chrome 测量共用同一闸门。
 - perf 子系统（`src/client/perf.js` + 宿主 `POST /dsh-session-grove/perf`）：**默认关闭**；客户端 `localStorage['dsh-session-grove.perf']` 与宿主插件配置 `perf` 两端可开。开启后按 `gesture`/`window`/`final` 写 NDJSON 到 storage 目录的 `dsh-session-grove.perf.ndjson`，只含计数、耗时、尺寸、组件名与版本，不含会话 id、标题、分组名。`npm test`（Node 无 DOM）不启动 reporter，`check:ui` 不受影响。
+
+## 智能整理（0.4.0-beta.67）
+
+智能整理是 **additive** 的 A 阶段能力：默认关闭（`src/index.js` 的 `organize` 配置为 `z.boolean().default(false).volatile()`），路由常驻、配置在请求时判定；关闭时入口禁用，`status`/`estimate`/`plan`/`apply` 返回 403 `organize-disabled`（不是 404），`cancel` 不受门禁、仍可释放缓存计划。`GroupDoc` schema 不变（`DOC_VERSION` 仍 1），`/load`/`/commit` 的请求/响应形状不变，不新增持久化文件，`docs/CONTRACTS.md` 保持 frozen、不动。
+
+Host（`src/host/organize-*`）：
+
+- `organize-enumerator.js`：能力探测 + 候选枚举。只做一次 `sessionQuery.listSessions()` 加内存/projection 读取（live：`sessionProjections.snapshot`/`stateOf`、`sessionTitle.get`、`session.seq`；冷：`sessionProjectionCache.cachedSnapshot`/`cachedPredecessorTitle`、`sessionPersistence.stat`），**零日志 I/O**——不调用 `readTitleSnapshots`/`readSession`/`open().read()`。`llm` 四层探测（`get('llm')` → `listProviders()` → `agentDefaultModel.currentSelection()` → `listModels(provider)`）与 `sessionQuery`/`sessionProjectionCache`/`sessionProjections`/`agents`/`workspaceRegistry` 缺失时 fail-closed（`no-llm`/`no-query`/`no-cache`/`no-projections`/`no-agent`/`no-registry`），不把归档会话当候选，也不把“能力缺失”显示成“0 个候选”。
+- `organize-llm.js`：唯一的模型边界。只走宿主 `ctx.llm` 的 `prepareCall(config, signal, configure)` → `stream(...)`；不读插件 key、不新建 HTTP 外联。集中 JSON 修复/瞬时重试、`reasoningEffort:'low'` 不支持时的省略重试、深度摘要 20% 失败闸门与两级分块。首条消息/摘要只进 host 提示词，client 只收到 `sessionId/title/updatedAt/current/running/target/confidence/reason`。
+- `organize-service.js`：status 30 秒枚举缓存；每 profile 只保留 1 个 plan（15 分钟 TTL，新 run 替换）；深度摘要按 `runId` 复用；`apply` 重新枚举、逐条对账并返回**下一份 doc**，自身从不 `store.commit`；生成 doc 先过 `validateDoc` 与归档不变量。
+- `organize-routes.js`：5 条精确路由——`GET /dsh-session-grove/organize/status`、`POST .../estimate`、`.../plan`、`.../apply`、`.../cancel`；顺序为 fence → method → config 403 → 415/413/400/422。**没有 `/organize/signal`**：跨窗口只靠 `storage` + `visibilitychange`。
+
+Client（`src/client/organize-*`）：
+
+- `organize-run.js`：React-free 状态机与 apply/undo 编排；apply 先 flush 乐观队列、以 `baseRevision` 作为 plan/commit 基数，只调用一次 `commitStrict`，并在提交后同时校验 `revision === baseRevision + 1` 与内容；服务端 409 返回的冲突 doc 由该校验识别，不写撤销快照、不清计划/锁。
+- `organize-dialog.js`：全屏模态/背板锁（持锁期间分组视图不可操作），覆盖 estimate/confirm/running/preview/done/failed/cancelled 全部状态。
+- `organize-preview.js`：纯展示预览，勾选/待决定、改目标/改名/换父/合并/跳过，行上 `data-*` 契约固定。
+- `organize-lock.js`：`localStorage` 跨窗口单任务锁，5 秒心跳、60 秒过期、token 匹配释放；只监听 `storage` 与 `visibilitychange`，无轮询、无 signal 路由。
+- `organize-undo.js`：只保留一个内存快照（`beforeDoc/beforeRevision/afterRevision`），严格可用条件（同 profile、无乐观写、revision 与 ready 匹配）；撤销是整份 doc 回滚，经 `commitStrict` 且同样做 revision + 内容后置校验。
+- 入口：`profile-switcher.js` 在 profile 列表之后、footer 之前插入分割线与「智能整理…/撤销上次整理」两行；图标用现有 `bulb`/`restore` 16px 字形；设置卡在 `skill-repair.js` 的 `CONFIG_FIELDS` 新增 `organize` 一行。
+
+纯逻辑在 `src/core/organize-plan.js`、`organize-candidates.js`、`organize-estimate.js`、`organize-reconcile.js`、`organize-apply.js`、`organize-lock.js`、`organize-limits.js`，不依赖 React/DSH/DOM。
 
 ## 分组归档与子树冻结（0.4.0-beta.62）
 
@@ -259,6 +281,10 @@ Host 权威守卫：
 - `src/adapters/client-runtime.js`
   - `installClientRuntime` / `clientRuntime`
   - 由 `plugin.js` 注入，React 组件只读取这个薄桥
+- `src/adapters/dsh-capabilities.js` + `dsh-0.2.js` + `dsh-selector.js`（0.2.2 洋葱圈）
+  - `dsh-capabilities` 只报告 service/slot 签名：基础 `HOST_REQUIRED`/`CLIENT_REQUIRED` 保持侧栏可挂载；`HOST_ORGANIZE_REQUIRED`/`CLIENT_ORGANIZE_REQUIRED` 单独报告智能整理依赖（`llm`、`sessionQuery`、投影缓存、`agents`、`workspaceRegistry.archivedSessionIds`、`sessions.get`、`slots.inject` 等），缺失由 organize 路由 fail-closed，不拖垮分组功能
+  - `dsh-0.2` 记录 `tested: 0.2.2-rc.1`；`dsh-selector` 仍按精确版本选择，宿主不暴露版本时回退能力检测
+  - 0.2.2 的 `ctx.slots` 服务由 `dsh-client-ui-renderer` 提供，`dsh-client-ui-slots` 退为纯 core；插件 manifest 同时列出二者，宿主没有旧 `ui-slots` row 时跳过
 - `src/client/dialog-geometry.js`
   - 只保留 geometry key、read/save/clear 与 localStorage 适配
 - `src/host/routes.js` + `src/index.js`
@@ -271,7 +297,7 @@ Host 权威守卫：
   - 0.4.0-beta.65 再拆分：host 文档存储与 profile registry 里重复的原子写 helper 与跨进程锁收敛为 `host/atomic-write.js` 与 `host/file-lock.js`（写序列与 `enqueue` promise tail 仍在各模块）；client 的 host command 层移到 `plugin-host-commands.js`（shell → commands 单向），group/session 弹窗 body 移到 `dialog-bodies.js`（`DIALOG_KEYS` / `DESTINATION_REASON_KEYS` 随 body 迁入）
   - 0.4.0-beta.62：`/commit` 的 `archive-frozen` 结果在 `respond.js` 固定为 409 `{ code, reason, groupId, field, message }`；`/control/apply` 的归档冲突由 `control-routes.js` 映射 409，schema/类型错误保持 422
 - `src/client/components.js` + `components-*.js`
-  - 模块拆分只覆盖 primitives、rows、ungrouped、resize-handle、search-box、header；`components.js` 仍是 **1450 行**的单体，`GroupsView` 一个函数占 **1316 行**（handlers、拖拽/弹窗接线与整树渲染都在函数体内），"只保留编排"并不成立，拆分列为 `.67` 待偿债务
+  - 模块拆分只覆盖 primitives、rows、ungrouped、resize-handle、search-box、header；`components.js` 仍是 **1450 行**的单体，`GroupsView` 一个函数占 **1316 行**（handlers、拖拽/弹窗接线与整树渲染都在函数体内），"只保留编排"并不成立，拆分列为后续批次待偿债务
   - DOM、testid、CSS 类与 props 契约不变
 - `src/client/plugin-host.js` + `src/client/plugin-host-commands.js`（0.4.0-beta.65 拆分）
   - `plugin-host.js`（split 时 312 行；S7 移除 document scroll 监听后 309 行）只是 mount shell：slot 生命周期、宽度/布局、workspace chrome、settings/styles 安装、store 订阅、window/document 监听、mount/dispose，以及字面列出的 21 键返回面
