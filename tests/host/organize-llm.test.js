@@ -464,6 +464,15 @@ test('generateJson unwraps a fenced JSON reply', async () => {
   assert.equal(result.calls, 1)
 })
 
+test('a prose-wrapped JSON object is recovered without a repair call', async () => {
+  const { llm, state } = makeSeam({
+    script: () => textChunks('Here is the grouping:\n{"version":1,"groups":[]}\nDone.'),
+  })
+  const result = await llm.generateJson({ system: 's', user: 'u', maxTokens: 2048, deadlineMs: deadline })
+  assert.deepEqual(result.value, { version: 1, groups: [] })
+  assert.equal(state.streams.length, 1, 'recovery happens before the repair call')
+})
+
 test('invalid JSON triggers exactly one repair call that succeeds', async () => {
   const { llm, state } = makeSeam({
     script: ({ index }) => (index === 0 ? textChunks('not json at all') : textChunks('{"groups":[]}')),

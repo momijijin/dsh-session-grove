@@ -831,13 +831,51 @@ const mapThrown = (error, { signal } = {}) => {
   return fail(reasonOfFailure(error), error instanceof Error ? error.message : String(error))
 }
 
+const extractFirstJsonObject = (text) => {
+  const source = asString(text)
+  for (let start = source.indexOf('{'); start !== -1; start = source.indexOf('{', start + 1)) {
+    let depth = 0
+    let inString = false
+    let escaped = false
+    for (let index = start; index < source.length; index += 1) {
+      const character = source[index]
+      if (inString) {
+        if (escaped) escaped = false
+        else if (character === '\\') escaped = true
+        else if (character === '"') inString = false
+        continue
+      }
+      if (character === '"') {
+        inString = true
+      } else if (character === '{') {
+        depth += 1
+      } else if (character === '}') {
+        depth -= 1
+        if (depth === 0) return source.slice(start, index + 1)
+      }
+    }
+  }
+  return null
+}
+
 const parseReply = (text) => {
   let body = asString(text).trim()
   const fenced = /^```[^\n]*\r?\n([\s\S]*?)\r?\n?```$/.exec(body)
   if (fenced !== null) body = fenced[1].trim()
-  const parsed = JSON.parse(body)
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('format')
-  return parsed
+  const parseObject = (candidate) => {
+    const parsed = JSON.parse(candidate)
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('format')
+    return parsed
+  }
+  try {
+    return parseObject(body)
+  } catch (error) {
+    // Models often wrap a valid object in prose instead of returning it alone.
+    // Recover the first balanced object before spending another repair call.
+    const extracted = extractFirstJsonObject(body)
+    if (extracted !== null) return parseObject(extracted)
+    throw error
+  }
 }
 
 const repairPrompt = (original, raw) =>

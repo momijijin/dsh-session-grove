@@ -1786,6 +1786,7 @@ test('OrganizeDialog renders the idle mode cards, logic input and estimate summa
   modes[1].props.onClick()
   assert.deepEqual(calls, ['mode:deep'])
   const preset = byTestId(tree, 'session-groups-organize-logic-preset')
+  assert.ok(byTestId(tree, 'session-groups-organize-logic-chevron'))
   const options = flatten(tree).filter((node) => node.type === 'option')
   assert.equal(options[0].props.value, '')
   assert.equal(options[0].props.children, 'T:organize.logic.preset.auto')
