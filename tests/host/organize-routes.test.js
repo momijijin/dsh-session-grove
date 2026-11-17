@@ -8,7 +8,8 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import {
   MAX_ORGANIZE_BODY_BYTES,
   ORGANIZE_APPLY_PATH,
@@ -95,7 +96,13 @@ const makeFakeLlm = (options = {}) => {
         retryPolicy: {},
         stream(streamOptions) {
           state.streams.push(streamOptions)
-          const input = JSON.parse(streamOptions.messages[0].content[0].text)
+          const prompt = streamOptions.messages[0].content[0].text
+          let input
+          try {
+            input = JSON.parse(prompt)
+          } catch {
+            input = {}
+          }
           const text =
             typeof options.reply === 'function'
               ? options.reply({ input, options: streamOptions })
@@ -1065,6 +1072,33 @@ test('deep plans reuse summaries for the same runId, expire them and evict old r
   const beforeExpiry = streamCount()
   assert.equal((await deepPlan('run-f')).res.statusCode, 200)
   assert.equal(streamCount(), beforeExpiry + 2, 'an expired summary run is recomputed')
+})
+
+test('a failed quick plan writes a durable run log without reply text', async (t) => {
+  const host = await makeMounted({
+    sessions: [session({ id: 's-log' })],
+    hostOptions: { llmOptions: { reply: () => 'not json at all' } },
+  })
+  t.after(host.cleanup)
+  const result = await post(host.mounted, ORGANIZE_PLAN_PATH, {
+    profileId: 'default',
+    mode: 'quick',
+    logic: { preset: '', text: '' },
+    allowOverLimit: true,
+    runId: 'run-log',
+  })
+  assert.equal(result.res.statusCode, 502)
+  assert.equal(result.json.reason, 'format')
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  const logPath = join(host.temp.storages, 'dsh-session-grove.organize.ndjson')
+  const text = await readFile(logPath, 'utf8')
+  const events = text.trim().split('\n').map((line) => JSON.parse(line))
+  const failed = events.find((event) => event.event === 'failed')
+  assert.equal(failed.phase, 'quick')
+  assert.equal(failed.reason, 'format')
+  assert.equal(failed.runId, 'run-log')
+  assert.ok(events.some((event) => event.event === 'parse-failed' && event.parse !== undefined))
+  assert.equal(text.includes('not json at all'), false, 'the durable log never stores reply text')
 })
 
 test('a deep failure above 20% keeps its summary cache for the same runId (N1)', async (t) => {

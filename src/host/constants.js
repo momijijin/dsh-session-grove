@@ -123,6 +123,10 @@ export const MAX_DIAGNOSTICS_EVENTS = 500
 /** 0.2.18: keep the local trace bounded; truncate before appending past 8 MiB. */
 export const MAX_DIAGNOSTICS_FILE_BYTES = 8 * 1024 * 1024
 
+/** Auto-organize run log: durable metadata, bounded and separate from drag trace. */
+export const ORGANIZE_LOG_FILE_NAME = 'dsh-session-grove.organize.ndjson'
+export const MAX_ORGANIZE_LOG_FILE_BYTES = 2 * 1024 * 1024
+
 /**
  * 0.4.0-beta.66 perf capture bounds. One record per POST is tiny
  * (counters + summaries + at most 20 raw LoAF entries), so the body ceiling is

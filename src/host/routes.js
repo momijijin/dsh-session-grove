@@ -25,14 +25,15 @@
  */
 
 import { appendFile, mkdir, stat, writeFile } from 'node:fs/promises'
+import { appendFileSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { timingSafeEqual } from 'node:crypto'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { repairManagedSkill } from './skill-install.js'
 import { registerSessionRoutes } from './session-routes.js'
 import { registerControlRoutes } from './control-routes.js'
 import { registerOrganizeRoutes } from './organize-routes.js'
 import { registerProfileRoutes } from './profile-routes.js'
-import { COMMIT_PATH, DEBUG_PATH, DIAGNOSTICS_PATH, LOAD_PATH, MAX_BODY_BYTES, MAX_CONTROL_BODY_BYTES, MAX_DIAGNOSTICS_BODY_BYTES, MAX_DIAGNOSTICS_FILE_BYTES, MAX_PERF_BODY_BYTES, MAX_PERF_FILE_BYTES, PERF_PATH, SKILL_REPAIR_PATH, DEFAULT_PROFILE_ID } from './constants.js'
+import { COMMIT_PATH, DEBUG_PATH, DIAGNOSTICS_PATH, LOAD_PATH, MAX_BODY_BYTES, MAX_CONTROL_BODY_BYTES, MAX_DIAGNOSTICS_BODY_BYTES, MAX_DIAGNOSTICS_FILE_BYTES, MAX_ORGANIZE_LOG_FILE_BYTES, MAX_PERF_BODY_BYTES, MAX_PERF_FILE_BYTES, ORGANIZE_LOG_FILE_NAME, PERF_PATH, SKILL_REPAIR_PATH, DEFAULT_PROFILE_ID } from './constants.js'
 import { fenceRequest, probeConnection } from './fence.js'
 import { logInfo, logWarn } from './log.js'
 import { createLegacyProfileManager, isProfileManager } from './legacy-profile-manager.js'
@@ -98,6 +99,29 @@ export const registerRoutes = (ctx, store, options = {}) => {
     typeof options.debugFilePath === 'string' && options.debugFilePath.length > 0 ? options.debugFilePath : null
   const perfFilePath =
     typeof options.perfFilePath === 'string' && options.perfFilePath.length > 0 ? options.perfFilePath : null
+  // Auto-organize run log: always-on metadata, independent from the opt-in drag
+  // diagnostics. One bounded NDJSON file next to the record; no prompt or reply
+  // text is ever written, only phase/attempt/timing/parse-shape fields.
+  const organizeLogFilePath =
+    diagnosticsFilePath === null ? null : join(dirname(diagnosticsFilePath), ORGANIZE_LOG_FILE_NAME)
+  const appendOrganizeLog = (event) => {
+    if (organizeLogFilePath === null || event === null || typeof event !== 'object') return
+    try {
+      const line = JSON.stringify({ at: new Date().toISOString(), ...event })
+      mkdirSync(dirname(organizeLogFilePath), { recursive: true })
+      try {
+        const info = statSync(organizeLogFilePath)
+        if (info.size + Buffer.byteLength(`${line}\n`, 'utf8') > MAX_ORGANIZE_LOG_FILE_BYTES) {
+          writeFileSync(organizeLogFilePath, '', 'utf8')
+        }
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error
+      }
+      appendFileSync(organizeLogFilePath, `${line}\n`, 'utf8')
+    } catch {
+      /* local logging must never break a model run */
+    }
+  }
   const perfEnabled = () =>
     typeof options.perfEnabled === 'function' ? options.perfEnabled() === true : options.perfEnabled === true
   const diagnosticsEnabled = () =>
@@ -637,6 +661,7 @@ export const registerRoutes = (ctx, store, options = {}) => {
     fenceDenied,
     effect: (body, label) => ctx.effect(body, label),
     now,
+    log: appendOrganizeLog,
   })
 
   let controlStatePath = null

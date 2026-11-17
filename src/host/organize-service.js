@@ -153,9 +153,10 @@ export const createOrganizeService = ({
   getService,
   enabled = () => false,
   now = () => Date.now(),
+  log = () => {},
 } = {}) => {
   const enumerator = createOrganizeEnumerator({ profileManager, getService })
-  const llm = createOrganizeLlm({ getService })
+  const llm = createOrganizeLlm({ getService, log })
   /** @type {{profileId: string, revision: number, at: number, payload: object}|null} */
   let statusCache = null
   /** @type {Map<string, object>} at most one generated plan (spec §3.10) */
@@ -409,6 +410,8 @@ export const createOrganizeService = ({
         deadlineMs: ORGANIZE_QUICK_DEADLINE_MS,
         model: snapshot.model,
         attempts: 2,
+        phase: 'quick',
+        runId: body.runId,
       })
       raw = generated.value
       counters = { ...generated.usage, calls: generated.calls }
@@ -421,6 +424,7 @@ export const createOrganizeService = ({
           model: snapshot.model,
           deadlineMs: ORGANIZE_SUMMARY_DEADLINE_MS,
           concurrency: ORGANIZE_DEEP_CONCURRENCY,
+          runId: body.runId,
         })
         summaryUsage = { ...analysed.usage, calls: analysed.calls }
         // Cache the run before the 20% gate: the successful summaries must
@@ -440,6 +444,7 @@ export const createOrganizeService = ({
         entries: analysed.summaries,
         model: snapshot.model,
         deadlineMs: ORGANIZE_QUICK_DEADLINE_MS,
+        runId: body.runId,
       })
       raw = clustered.raw
       extraWarnings = clustered.warnings

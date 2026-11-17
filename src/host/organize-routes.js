@@ -253,6 +253,7 @@ export const registerOrganizeRoutes = ({
   fenceDenied,
   effect,
   now,
+  log = () => {},
 } = {}) => {
   const enabled = () =>
     typeof organizeEnabled === 'function' ? organizeEnabled() === true : organizeEnabled === true
@@ -261,6 +262,7 @@ export const registerOrganizeRoutes = ({
     getService,
     enabled,
     now: typeof now === 'function' ? now : () => Date.now(),
+    log,
   })
   if (typeof effect === 'function') {
     effect(() => () => service.dispose(), 'dsh-session-grove: dispose organize plans')

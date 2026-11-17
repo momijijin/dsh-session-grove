@@ -111,7 +111,10 @@ const makeSeam = (options = {}) => {
     },
   }
   const now = typeof options.now === 'function' ? options.now : () => 1_800_000_000_000
-  const llm = createOrganizeLlm({ getService: (name) => services[name] ?? null, now })
+  const llm = createOrganizeLlm({
+    getService: (name) => services[name] ?? null,
+    ...(typeof options.log === 'function' ? { log: options.log } : {}),
+  })
   return { llm, state, fake, services, now }
 }
 
@@ -471,6 +474,31 @@ test('invalid JSON triggers exactly one repair call that succeeds', async () => 
   const repairPrompt = state.streams[1].options.messages[0].content[0].text
   assert.equal(repairPrompt.includes('not json at all'), true, 'the repair carries the raw reply')
   assert.equal(repairPrompt.includes('JSON'), true)
+})
+
+test('v2 logs expose phase, attempt, parse shape and timing without reply text', async () => {
+  const events = []
+  const { llm } = makeSeam({
+    script: ({ index }) => (index === 0 ? textChunks('not json at all') : textChunks('{"groups":[]}')),
+    log: (event) => events.push(event),
+  })
+  await llm.generateJson({
+    system: 's',
+    user: 'u',
+    maxTokens: 2048,
+    deadlineMs: deadline,
+    phase: 'quick',
+    runId: 'run-1',
+  })
+  const parseFailed = events.find((event) => event.event === 'parse-failed')
+  assert.equal(parseFailed.phase, 'quick')
+  assert.equal(parseFailed.runId, 'run-1')
+  assert.equal(parseFailed.attempt, 1)
+  assert.equal(parseFailed.shape.startsWithBrace, false)
+  assert.ok(parseFailed.shape.length > 0)
+  assert.ok(events.some((event) => event.event === 'repair-scheduled'))
+  assert.ok(events.some((event) => event.event === 'completed' && event.calls === 2))
+  assert.equal(JSON.stringify(events).includes('not json at all'), false, 'reply text is never logged')
 })
 
 test('a second invalid reply fails as a format error', async () => {

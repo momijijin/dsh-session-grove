@@ -394,7 +394,45 @@ const mergeClusterOutputs = (outputs) => {
  *
  * @param {{getService: (name: string) => any}} options
  */
-export const createOrganizeLlm = ({ getService } = {}) => {
+export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
+  const emitLog = (event) => {
+    try {
+      log(event)
+    } catch {
+      /* local logging must never break a model run */
+    }
+  }
+
+  /** Structural only: never persist prompt or reply text in the run log. */
+  const textShape = (text) => {
+    const value = asString(text).trim()
+    const first = value.slice(0, 24)
+    const last = value.slice(-24)
+    return {
+      length: value.length,
+      startsWithBrace: first.startsWith('{'),
+      startsWithFence: first.startsWith('```'),
+      firstChar: first.charAt(0),
+      lastChar: last.charAt(last.length - 1),
+      braceDelta: (value.match(/\{/g) ?? []).length - (value.match(/\}/g) ?? []).length,
+    }
+  }
+
+  /** Keep a JSON.parse position/code but never its quoted reply excerpt. */
+  const parseErrorShape = (error) => {
+    const message = asString(error?.message)
+    const number = (pattern) => {
+      const match = message.match(pattern)
+      return match === null ? null : Number(match[1])
+    }
+    return {
+      name: asString(error?.name) || 'SyntaxError',
+      position: number(/position\s+(\d+)/i),
+      line: number(/line\s+(\d+)/i),
+      column: number(/column\s+(\d+)/i),
+    }
+  }
+
   /**
    * One streaming attempt. Failure classes are pinned: transport/finish errors
    * become `organize-llm-failed` with a reason, never a raw adapter error.
@@ -515,7 +553,13 @@ export const createOrganizeLlm = ({ getService } = {}) => {
     model,
     attempts = 2,
     repairs = 1,
+    phase = 'unknown',
+    runId = null,
+    itemId = null,
   } = {}) => {
+    const startedAt = Date.now()
+    const base = { phase, runId, itemId }
+    const elapsed = () => Math.max(0, Date.now() - startedAt)
     const totals = { calls: 0, usage: zeroUsage() }
     let prompt = asString(user)
     let repairsLeft = Math.max(0, repairs)
@@ -523,32 +567,102 @@ export const createOrganizeLlm = ({ getService } = {}) => {
     const limit = Math.max(1, Math.floor(attempts))
     for (let attempt = 0; attempt < limit; attempt += 1) {
       if (signal?.aborted === true) throw withCounters(fail('aborted', 'the run was cancelled'), totals.usage)
+      emitLog({ ...base, event: 'attempt-start', attempt: attempt + 1, maxTokens, promptLength: prompt.length })
       let result
       try {
         result = await call({ system, user: prompt, maxTokens, deadlineMs, signal, model })
       } catch (error) {
         totals.usage = addUsage(totals.usage, error?.usage)
         totals.calls += Number.isFinite(error?.calls) ? error.calls : 1
-        if (!isRetryable(error)) throw withCounters(error, totals.usage)
+        emitLog({
+          ...base,
+          event: 'attempt-error',
+          attempt: attempt + 1,
+          reason: error?.reason ?? 'error',
+          code: error?.code ?? null,
+          message: asString(error?.message),
+          elapsedMs: elapsed(),
+          calls: error?.calls ?? null,
+        })
+        if (!isRetryable(error)) {
+          emitLog({
+            ...base,
+            event: 'failed',
+            attempt: attempt + 1,
+            reason: error?.reason ?? 'error',
+            elapsedMs: elapsed(),
+            calls: totals.calls,
+            usage: totals.usage,
+          })
+          throw withCounters(error, totals.usage)
+        }
         lastError = error
         continue
       }
       totals.usage = addUsage(totals.usage, result.usage)
       totals.calls += result.calls
+      emitLog({
+        ...base,
+        event: 'reply',
+        attempt: attempt + 1,
+        finish: result.finish ?? null,
+        elapsedMs: elapsed(),
+        calls: result.calls,
+        usage: result.usage,
+        shape: textShape(result.text),
+      })
       let value
       try {
         value = parseReply(result.text)
-      } catch {
+      } catch (error) {
+        emitLog({
+          ...base,
+          event: 'parse-failed',
+          attempt: attempt + 1,
+          elapsedMs: elapsed(),
+          parse: parseErrorShape(error),
+          shape: textShape(result.text),
+          repairsLeft,
+        })
         if (repairsLeft <= 0) {
+          emitLog({
+            ...base,
+            event: 'failed',
+            attempt: attempt + 1,
+            reason: 'format',
+            elapsedMs: elapsed(),
+            calls: totals.calls,
+            usage: totals.usage,
+          })
           throw withCounters(fail('format', 'the model reply was not valid JSON'), totals.usage)
         }
         repairsLeft -= 1
         prompt = repairPrompt(asString(user), result.text)
+        emitLog({ ...base, event: 'repair-scheduled', attempt: attempt + 1, promptLength: prompt.length })
         continue
       }
+      emitLog({
+        ...base,
+        event: 'completed',
+        attempt: attempt + 1,
+        elapsedMs: elapsed(),
+        calls: totals.calls,
+        usage: totals.usage,
+      })
       return { value, usage: totals.usage, calls: totals.calls }
     }
-    if (lastError !== null) throw withCounters(lastError, totals.usage)
+    if (lastError !== null) {
+      emitLog({
+        ...base,
+        event: 'failed',
+        reason: lastError?.reason ?? 'error',
+        elapsedMs: elapsed(),
+        calls: totals.calls,
+        usage: totals.usage,
+      })
+      throw withCounters(lastError, totals.usage)
+    }
+    emitLog({ ...base, event: 'failed', reason: 'empty', elapsedMs: elapsed(), calls: totals.calls, usage: totals.usage })
     throw withCounters(fail('empty', 'the model produced no usable reply'), totals.usage)
   }
 
@@ -562,6 +676,7 @@ export const createOrganizeLlm = ({ getService } = {}) => {
     signal,
     deadlineMs = ORGANIZE_SUMMARY_DEADLINE_MS,
     concurrency = ORGANIZE_CONCURRENCY,
+    runId = null,
   } = {}) => {
     const list = Array.isArray(candidates) ? candidates : []
     const results = new Map()
@@ -584,10 +699,21 @@ export const createOrganizeLlm = ({ getService } = {}) => {
             signal,
             model,
             attempts: 2,
+            phase: 'summary',
+            runId,
+            itemId: asString(candidate?.id),
           })
         } catch (error) {
           totals.usage = addUsage(totals.usage, error?.usage)
           totals.calls += Number.isFinite(error?.calls) ? error.calls : 1
+          emitLog({
+            phase: 'summary',
+            runId,
+            itemId: asString(candidate?.id),
+            event: 'session-failed',
+            reason: error?.reason ?? 'error',
+            elapsedMs: null,
+          })
           if (isTerminal(error)) throw withCounters(error, totals.usage)
           failed.push(asString(candidate?.id))
           continue
@@ -638,6 +764,7 @@ export const createOrganizeLlm = ({ getService } = {}) => {
     signal,
     deadlineMs = ORGANIZE_QUICK_DEADLINE_MS,
     limit = ORGANIZE_LIMITS.DEEP_CLUSTER_INPUT_TOKEN_LIMIT,
+    runId = null,
   } = {}) => {
     const list = (Array.isArray(entries) ? entries : []).map((entry) => ({
       ...entry,
@@ -646,13 +773,15 @@ export const createOrganizeLlm = ({ getService } = {}) => {
     const systemText = QUICK_SYSTEM_PROMPT
     const split = splitClusterBatches({ entries: list, systemText, limit })
     if (split.tooLarge) {
+      emitLog({ phase: 'cluster', runId, event: 'failed', reason: 'too-large' })
       throw coded(409, 'organize-too-large', {
         message: 'the cluster input exceeds the per-call token budget even after splitting',
       })
     }
     const outputs = []
     const totals = { calls: 0, usage: zeroUsage() }
-    for (const chunk of split.chunks) {
+    for (let index = 0; index < split.chunks.length; index += 1) {
+      const chunk = split.chunks[index]
       const generated = await generateJson({
         system: systemText,
         user: buildClusterInput({ doc, groups, logic, entries: chunk }),
@@ -661,11 +790,21 @@ export const createOrganizeLlm = ({ getService } = {}) => {
         signal,
         model,
         attempts: 2,
+        phase: 'cluster',
+        runId,
       })
       totals.usage = addUsage(totals.usage, generated.usage)
       totals.calls += generated.calls
       outputs.push(generated.value)
     }
+    emitLog({
+      phase: 'cluster',
+      runId,
+      event: 'completed',
+      chunks: split.chunks.length,
+      calls: totals.calls,
+      usage: totals.usage,
+    })
     const merged = mergeClusterOutputs(outputs)
     return {
       raw: { groups: merged.groups, assignments: merged.assignments, unassigned: merged.unassigned },
