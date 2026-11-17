@@ -589,6 +589,27 @@ const createOrganizeRun = ({
     return { updatedAtById, eligibleUpdatedAt, currentSessionId }
   }
 
+  /**
+   * The host only reads updatedAt for candidates it enumerates. Sending the
+   * whole catalog's timestamps can exceed the 64 KiB organize body limit on a
+   * long-lived profile. Ship only eligible sessions and cap the optional hint
+   * at a safe byte budget; the host's deterministic updatedAt fallback covers
+   * anything omitted.
+   */
+  const MAX_UPDATED_AT_HINT_BYTES = 48 * 1024
+  const compactUpdatedAtHint = (source) => {
+    const out = {}
+    let bytes = 2
+    for (const [sessionId, updatedAt] of Object.entries(source ?? {})) {
+      if (sessionId === '' || !Number.isFinite(updatedAt) || updatedAt < 0) continue
+      const cost = sessionId.length + 28
+      if (bytes + cost > MAX_UPDATED_AT_HINT_BYTES) break
+      out[sessionId] = updatedAt
+      bytes += cost
+    }
+    return out
+  }
+
   const requestLogic = (hint, withBuckets) => {
     const payload = { preset: logic.preset, text: logic.text }
     if (withBuckets && logic.preset === 'time') payload.timeBuckets = timeBucketsFor(hint.eligibleUpdatedAt, now())
@@ -768,7 +789,7 @@ const createOrganizeRun = ({
           mode,
           logic: requestLogic(hint, includeBuckets && withBuckets === true),
           allowOverLimit: overLimitAllowed === true,
-          updatedAtById: hint.updatedAtById,
+          updatedAtById: compactUpdatedAtHint(hint.eligibleUpdatedAt),
           currentSessionId: hint.currentSessionId,
           runId,
         }),
@@ -865,7 +886,7 @@ const createOrganizeRun = ({
           profileId,
           mode,
           logic: requestLogic(hint, includeBuckets && withBuckets === true),
-          updatedAtById: hint.updatedAtById,
+          updatedAtById: compactUpdatedAtHint(hint.eligibleUpdatedAt),
           currentSessionId: hint.currentSessionId,
         }),
       )

@@ -446,7 +446,9 @@ test('quick start flushes, estimates, plans and lands in ready with the preview'
   assert.deepEqual(estimatePayload.logic, { preset: '', text: '' })
   assert.equal(estimatePayload.currentSessionId, 's-high')
   assert.equal(estimatePayload.updatedAtById['s-high'], NOW - 1000)
-  assert.equal(estimatePayload.updatedAtById['s-archived'], NOW - 1000)
+  assert.equal(estimatePayload.updatedAtById['s-archived'], undefined)
+  assert.equal(estimatePayload.updatedAtById['s-subagent'], undefined)
+  assert.equal(estimatePayload.updatedAtById['s-blank'], undefined)
 
   const plan = harness.run.getSnapshot().preview
   assert.equal(plan.groups.length, 1, 'only the group with a selected session is visible')
@@ -457,6 +459,24 @@ test('quick start flushes, estimates, plans and lands in ready with the preview'
   assert.equal(plan.logicUsed, 'organize.logic.hint')
   assert.equal(harness.run.getSnapshot().canApply, true)
   assert.equal(harness.run.getSnapshot().usage.source, 'estimated')
+})
+
+test('updatedAtById stays within the request budget and excludes non-candidates', async () => {
+  const byId = {}
+  for (let index = 0; index < 3000; index += 1) {
+    byId[`session-${index}`] = { updatedAt: index + 1, blank: false }
+  }
+  byId['session-archived'] = { updatedAt: 1, blank: false }
+  byId['session-subagent'] = { updatedAt: 1, blank: false, origin: 'subagent' }
+  const harness = createHarness({
+    getSessions: () => ({ byId, archivedSessionIds: ['session-archived'] }),
+  })
+  await startQuick(harness)
+  const estimatePayload = harness.api.calls.find((call) => call.name === 'estimate').payload
+  assert.equal(estimatePayload.updatedAtById['session-archived'], undefined)
+  assert.equal(estimatePayload.updatedAtById['session-subagent'], undefined)
+  assert.ok(Object.keys(estimatePayload.updatedAtById).length < 3000)
+  assert.ok(Buffer.byteLength(JSON.stringify(estimatePayload)) < 64 * 1024)
 })
 
 test('a deep run stops at the confirmation gate and confirm sends allowOverLimit=false', async () => {
