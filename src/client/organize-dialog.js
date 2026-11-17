@@ -10,7 +10,7 @@
  * controller handlers, never through local component state, so the UI runtime
  * tests can call the pure views directly.
  */
-import { createElement, useCallback, useSyncExternalStore } from 'react'
+import { createElement, useCallback, useState, useSyncExternalStore } from 'react'
 import { clientRuntime as rt } from '../adapters/client-runtime.js'
 import { renderGlyph } from './icons.js'
 import { OrganizePreview } from './organize-preview.js'
@@ -309,6 +309,147 @@ const FailedBody = ({ t, snapshot }) => {
 
 const CancelPrompt = ({ t }) => [h('div', { key: 'title', class: 'dsg-organize-title' }, t('organize.cancel'))]
 
+const STAGES = Object.freeze([
+  ['scan', 'organize.stage.scan'],
+  ['model', 'organize.stage.model'],
+  ['preview', 'organize.preview.title'],
+  ['apply', 'organize.apply'],
+])
+
+const STAGE_BY_STATE = Object.freeze({
+  estimating: 0,
+  running: 1,
+  ready: 2,
+  applying: 3,
+})
+
+const StageBar = ({ t, snapshot }) => {
+  const active = STAGE_BY_STATE[snapshot.state]
+  if (active === undefined) return null
+  return h(
+    'div',
+    {
+      class: 'dsg-organize-stages',
+      role: 'list',
+      'data-testid': 'session-groups-organize-stages',
+      'data-stage': STAGES[active][0],
+    },
+    ...STAGES.map(([key, labelKey], index) => {
+      const stage = index < active ? 'done' : index === active ? 'active' : 'pending'
+      return h(
+        'div',
+        {
+          key,
+          class: 'dsg-organize-stage',
+          role: 'listitem',
+          'data-testid': `session-groups-organize-stage-${key}`,
+          'data-stage': key,
+          'data-state': stage,
+        },
+        h('span', { class: 'dsg-organize-stage-dot', 'aria-hidden': 'true' }),
+        h('span', { class: 'dsg-organize-stage-label' }, t(labelKey)),
+      )
+    }),
+  )
+}
+
+const OrganizeTabs = ({ t, activeTab, onSelect }) =>
+  h(
+    'div',
+    { class: 'dsg-organize-tabs', role: 'tablist', 'data-testid': 'session-groups-organize-tabs' },
+    h(
+      'button',
+      {
+        type: 'button',
+        role: 'tab',
+        id: 'dsg-organize-tab-preview',
+        class: 'dsg-organize-tab',
+        'data-testid': 'session-groups-organize-tab-preview',
+        'aria-selected': activeTab === 'preview' ? 'true' : 'false',
+        'aria-controls': 'dsg-organize-panel-preview',
+        onClick: () => onSelect('preview'),
+      },
+      t('organize.preview.title'),
+    ),
+    h(
+      'button',
+      {
+        type: 'button',
+        role: 'tab',
+        id: 'dsg-organize-tab-output',
+        class: 'dsg-organize-tab',
+        'data-testid': 'session-groups-organize-tab-output',
+        'aria-selected': activeTab === 'output' ? 'true' : 'false',
+        'aria-controls': 'dsg-organize-panel-output',
+        onClick: () => onSelect('output'),
+      },
+      t('organize.output.title'),
+    ),
+  )
+
+const OutputRow = ({ key, label, value }) =>
+  h(
+    'div',
+    { key, class: 'dsg-organize-output-row' },
+    h('span', { class: 'dsg-organize-output-label' }, label),
+    h('span', { class: 'dsg-organize-output-value' }, value),
+  )
+
+const ModelOutput = ({ t, snapshot }) => {
+  const preview = snapshot.preview ?? {}
+  const groups = [...(preview.groups ?? []), ...(preview.existing ?? [])]
+  const pending = Array.isArray(preview.pending) ? preview.pending : []
+  const warnings = Array.isArray(preview.warnings) ? preview.warnings : []
+  return h(
+    'div',
+    { class: 'dsg-organize-output', 'data-testid': 'session-groups-organize-output' },
+    h(
+      'div',
+      { class: 'dsg-organize-output-note' },
+      t('organize.preview.logicUsed', { logic: preview.logicUsed ?? '—' }),
+    ),
+    ...(CountsBlock({ t, counts: snapshot.counts }) ?? []),
+    h(
+      'div',
+      { class: 'dsg-organize-output-section' },
+      h('div', { class: 'dsg-organize-output-heading' }, t('organize.preview.title')),
+      groups.length === 0
+        ? h('div', { class: 'dsg-organize-output-empty' }, t('organize.candidates.empty'))
+        : groups.map((group, index) =>
+            OutputRow({
+              key: `group-${group.ref ?? group.id ?? index}`,
+              label: group.name,
+              value: String(group.items?.length ?? group.selectedCount ?? 0),
+            }),
+          ),
+      pending.length === 0
+        ? null
+        : OutputRow({ key: 'pending', label: t('organize.preview.pending'), value: String(pending.length) }),
+    ),
+    warnings.length === 0
+      ? null
+      : h(
+          'div',
+          { class: 'dsg-organize-output-section' },
+          ...warnings.map((warning, index) =>
+            h(
+              'div',
+              { key: `warning-${index}`, class: 'dsg-organize-output-warning' },
+              t(warning.key, warning.params ?? undefined),
+            ),
+          ),
+        ),
+    snapshot.estimate
+      ? h(
+          'div',
+          { class: 'dsg-organize-output-section' },
+          h('div', { class: 'dsg-organize-output-heading' }, t('organize.estimate.tokens', { count: snapshot.estimate.totalTokens ?? 0 })),
+          h('div', { class: 'dsg-organize-output-note' }, estimateText(t, snapshot.estimate, snapshot.usage)),
+        )
+      : null,
+  )
+}
+
 const actionsFor = ({ t, snapshot, service }) => {
   const buttons = []
   const button = (key, label, testId, onClick, options = {}) =>
@@ -418,6 +559,7 @@ const OrganizeDialog = ({ store, t: tProp, controller } = {}) => {
   const subscribe = useCallback((listener) => service?.subscribe?.(listener) ?? (() => {}), [service])
   const getSnapshot = useCallback(() => service?.getSnapshot?.() ?? EMPTY_SNAPSHOT, [service])
   const snapshot = useSyncExternalStore(subscribe, getSnapshot) ?? EMPTY_SNAPSHOT
+  const [activeTab, setActiveTab] = useState('preview')
   const editable = snapshot.state === 'idle' || snapshot.state === 'failed'
   const handlers = {
     setMode: (value) => service?.setMode?.(value),
@@ -438,25 +580,53 @@ const OrganizeDialog = ({ store, t: tProp, controller } = {}) => {
   } else if (snapshot.state === 'idle') {
     body = IdleBody({ t, snapshot, editable, handlers })
   } else if (snapshot.state === 'estimating') {
-    body = [RunningBody({ t, snapshot })[0]]
+    body = [StageBar({ t, snapshot }), RunningBody({ t, snapshot })[0]]
   } else if (snapshot.state === 'confirming') {
     body = ConfirmingBody({ t, snapshot })
   } else if (snapshot.state === 'running') {
-    body = RunningBody({ t, snapshot })
+    body = [StageBar({ t, snapshot }), ...RunningBody({ t, snapshot })]
   } else if (snapshot.state === 'ready') {
     body = [
+      StageBar({ t, snapshot }),
       h(ErrorBlock, { key: 'error', t, error: snapshot.error }),
-      snapshot.estimate
-        ? h(
-            'div',
-            { key: 'estimate', class: 'dsg-organize-estimate', 'data-testid': 'session-groups-organize-estimate' },
-            estimateText(t, snapshot.estimate, snapshot.usage),
-          )
-        : null,
-      h(OrganizePreview, { key: 'preview', store, t, snapshot, handlers }),
+      h(OrganizeTabs, { key: 'tabs', t, activeTab, onSelect: setActiveTab }),
+      h(
+        'div',
+        {
+          key: 'preview-panel',
+          class: 'dsg-organize-tabpanel',
+          role: 'tabpanel',
+          id: 'dsg-organize-panel-preview',
+          'aria-labelledby': 'dsg-organize-tab-preview',
+          hidden: activeTab !== 'preview',
+          'data-testid': 'session-groups-organize-panel-preview',
+        },
+        snapshot.estimate
+          ? h(
+              'div',
+              { key: 'estimate', class: 'dsg-organize-estimate', 'data-testid': 'session-groups-organize-estimate' },
+              estimateText(t, snapshot.estimate, snapshot.usage),
+            )
+          : null,
+        h(OrganizePreview, { key: 'preview', store, t, snapshot, handlers }),
+      ),
+      h(
+        'div',
+        {
+          key: 'output-panel',
+          class: 'dsg-organize-tabpanel',
+          role: 'tabpanel',
+          id: 'dsg-organize-panel-output',
+          'aria-labelledby': 'dsg-organize-tab-output',
+          hidden: activeTab !== 'output',
+          'data-testid': 'session-groups-organize-panel-output',
+        },
+        h(ModelOutput, { t, snapshot }),
+      ),
     ]
   } else if (snapshot.state === 'applying') {
     body = [
+      StageBar({ t, snapshot }),
       h(
         'div',
         { key: 'applying', class: 'dsg-organize-progress', 'data-testid': 'session-groups-organize-applying' },

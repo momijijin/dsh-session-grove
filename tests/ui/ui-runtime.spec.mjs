@@ -1799,6 +1799,34 @@ test('OrganizeDialog renders the idle mode cards, logic input and estimate summa
   assert.equal(calls.at(-1), 'start')
 })
 
+test('OrganizeDialog separates the preview and model-output tabs behind a stage bar', async () => {
+  const { tree } = await renderOrganize(
+    organizeSnapshot({
+      state: 'ready',
+      canApply: true,
+      preview: {
+        groups: [{ ref: 'n1', name: 'New One', parentId: null, items: [{ sessionId: 's1', title: 'One' }], selectedCount: 1, singleSession: true }],
+        existing: [],
+        pending: [{ sessionId: 's2', title: 'Two' }],
+        warnings: [],
+        empty: false,
+        logicUsed: 'T:organize.logic.hint',
+        limitHint: false,
+      },
+    }),
+  )
+  const stages = byTestId(tree, 'session-groups-organize-stages')
+  assert.equal(stages.props['data-stage'], 'preview')
+  assert.equal(byTestId(tree, 'session-groups-organize-stage-scan').props['data-state'], 'done')
+  assert.equal(byTestId(tree, 'session-groups-organize-stage-preview').props['data-state'], 'active')
+  assert.equal(byTestId(tree, 'session-groups-organize-tab-preview').props['aria-selected'], 'true')
+  assert.ok(byTestId(tree, 'session-groups-organize-panel-preview'))
+  assert.equal(byTestId(tree, 'session-groups-organize-panel-output').props.hidden, true)
+  const output = byTestId(tree, 'session-groups-organize-output')
+  assert.ok(flatten(output).some((node) => node.props?.children === 'New One'))
+  assert.ok(flatten(output).some((node) => node.props?.children === '1'))
+})
+
 test('OrganizeDialog shows the deep/over-limit confirmation and dispatches confirm/cancel', async () => {
   const snapshot = organizeSnapshot({
     state: 'confirming',

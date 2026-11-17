@@ -10,8 +10,8 @@ writeback) runs **1412/1412** unit/contract tests (0 fail, 0 skip; 4.3 s
 across the batch's gate logs) with coverage **95.74% lines / 87.03% branches /
 92.54% functions** (the batch's coverage-gate logs read 95.73–95.74 /
 87.03–87.05 / 92.54; 92/80/85 thresholds).
-`check:ui` is **52/52** (1 module-load + 51 cases across **32** client modules),
-`DOC_VERSION` stays 1, and the dictionaries carry **482 keys × 19**.
+`check:ui` is **53/53** (1 module-load + 52 cases across **32** client modules),
+`DOC_VERSION` stays 1, and the dictionaries carry **485 keys × 19**.
 The host registers **five** `/dsh-session-grove/organize/*` routes (`status`,
 `estimate`, `plan`, `apply`, `cancel`) and no `/organize/signal`.
 `check:style` is **PASS (265 files)**, `check:lib` **PASS** (the build
@@ -160,8 +160,8 @@ Automated gates are `npm run check:style`, `npm run check:lib`, `npm test`,
 `npm run check:release` in the release workflow. Since the `.61` batch both
 workflows also run a production dependency audit
 (`npm audit --omit=dev --audit-level=high`) and the two third-party actions are
-pinned to immutable commit SHAs. `check:ui` is now 52 UI runtime cases (1
-module-load + 51 cases across 32 client modules) + 1 browser runtime spec, not
+pinned to immutable commit SHAs. `check:ui` is now 53 UI runtime cases (1
+module-load + 52 cases across 32 client modules) + 1 browser runtime spec, not
 full browser UI coverage. The A+ / LP
 rows below are manual local evidence: the release workflow does not start an
 isolated DSH instance or run Playwright, so a release note cannot claim A+ or
