@@ -1346,6 +1346,7 @@ export const CSS = `
 .dsg-organize-empty { padding: 10px; font-size: var(--dsg-font-13, 13px); line-height: 20px; color: var(--dsw-alias-label-secondary, CanvasText); }
 .dsg-organize-skipped { display: flex; flex-direction: column; gap: 2px; font-size: var(--dsg-font-11, 11px); line-height: 16px; color: var(--dsw-alias-label-secondary, CanvasText); }
 .dsg-organize-error { font-size: var(--dsg-font-12, 12px); line-height: 18px; }
+.dsg-organize-error-detail { font-family: var(--ds-font-family-code, monospace); font-size: var(--dsg-font-11, 11px); line-height: 16px; color: var(--dsw-alias-label-tertiary, CanvasText); overflow-wrap: anywhere; }
 .dsg-root[dir="rtl"] .dsg-organize-mode,
 .dsg-root[dir="rtl"] .dsg-organize-item-title,
 .dsg-root[dir="rtl"] .dsg-organize-group-name { text-align: right; }

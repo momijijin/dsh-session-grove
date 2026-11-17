@@ -1981,6 +1981,9 @@ test('OrganizeDialog renders the done/failed pages and wires undo, retry and clo
   const failure = await renderOrganize(
     organizeSnapshot({ state: 'failed', error: { code: 'io', key: 'organize.failed.body', params: null } }),
   )
+  const failedDetail = byTestId(failure.tree, 'session-groups-organize-error-detail')
+  assert.equal(failedDetail.props['data-error-code'], 'io')
+  assert.equal(textOf(failedDetail), 'io')
   byTestId(failure.tree, 'session-groups-organize-retry').props.onClick()
   assert.deepEqual(failure.calls, ['start'])
 })

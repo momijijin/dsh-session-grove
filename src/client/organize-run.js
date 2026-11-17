@@ -151,6 +151,7 @@ const createOrganizeRun = ({
   isPending = () => false,
   uuid = defaultUuid,
   autoProbe = true,
+  trace = () => {},
 } = {}) => {
   let state = 'idle'
   let opened = false
@@ -161,6 +162,34 @@ const createOrganizeRun = ({
   let runId = null
   let status = initialStatus()
   let statusToken = 0
+  const reportOrganizeError = (error) => {
+    const detail = {
+      code: typeof error?.code === 'string' ? error.code : 'organize-failed',
+      key: typeof error?.key === 'string' ? error.key : null,
+      reason: typeof error?.params?.reason === 'string' ? error.params.reason : null,
+    }
+    try {
+      globalThis.console?.warn?.('[dsh-session-grove] organize failed', detail)
+    } catch {
+      /* console unavailable */
+    }
+    try {
+      trace?.('organize.error', detail)
+    } catch {
+      /* diagnostics unavailable */
+    }
+  }
+  const reportOrganizeStatus = () => {
+    try {
+      trace?.('organize.status', {
+        enabled: status.enabled,
+        available: status.available,
+        reason: status.reason,
+      })
+    } catch {
+      /* diagnostics unavailable */
+    }
+  }
   /** @type {{planId: string|null, snapshot: object, estimate: object|null, usage: object|null, warnings: object[]}|null} */
   let plan = null
   /** Editable preview items (spec §3.8 `items[]`). */
@@ -507,6 +536,7 @@ const createOrganizeRun = ({
   const refreshStatus = async () => {
     if (disposed || !api || typeof api.organizeStatus !== 'function') {
       status = { loaded: true, enabled: null, available: false, reason: 'no-service', model: null, counts: null }
+      reportOrganizeStatus()
       publish()
       return status
     }
@@ -519,6 +549,7 @@ const createOrganizeRun = ({
     }
     if (token !== statusToken || disposed) return status
     applyStatus(result)
+    reportOrganizeStatus()
     publish()
     return status
   }
@@ -664,6 +695,7 @@ const createOrganizeRun = ({
     pendingConfirm = null
     cancelPrompt = false
     error = { code, key, params }
+    reportOrganizeError(error)
     state = 'failed'
     releaseLock()
     publish()
@@ -698,6 +730,7 @@ const createOrganizeRun = ({
 
   const applyError = (key, params = null) => {
     error = { code: 'organize-apply-failed', key, params }
+    reportOrganizeError(error)
     state = 'ready'
     publish()
     return false

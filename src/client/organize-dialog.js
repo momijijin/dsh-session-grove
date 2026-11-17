@@ -282,14 +282,30 @@ const DoneBody = ({ t, snapshot }) => [
     : []),
 ]
 
-const FailedBody = ({ t, snapshot }) => [
-  h('div', { key: 'title', class: 'dsg-organize-title' }, t('organize.failed.title')),
-  h(
-    'div',
-    { key: 'body', class: 'dsg-organize-body', 'data-testid': 'session-groups-organize-failed' },
-    t(snapshot.error?.key ?? 'organize.failed.body', snapshot.error?.params ?? undefined),
-  ),
-]
+const FailedBody = ({ t, snapshot }) => {
+  const error = snapshot.error ?? {}
+  const code = typeof error.code === 'string' && error.code !== '' ? error.code : 'organize-failed'
+  const reason = typeof error.params?.reason === 'string' && error.params.reason !== '' ? error.params.reason : null
+  return [
+    h('div', { key: 'title', class: 'dsg-organize-title' }, t('organize.failed.title')),
+    h(
+      'div',
+      { key: 'body', class: 'dsg-organize-body', 'data-testid': 'session-groups-organize-failed' },
+      t(error.key ?? 'organize.failed.body', error.params ?? undefined),
+    ),
+    h(
+      'div',
+      {
+        key: 'detail',
+        class: 'dsg-organize-error-detail',
+        'data-testid': 'session-groups-organize-error-detail',
+        'data-error-code': code,
+        ...(reason === null ? {} : { 'data-error-reason': reason }),
+      },
+      reason === null ? code : `${code} / ${reason}`,
+    ),
+  ]
+}
 
 const CancelPrompt = ({ t }) => [h('div', { key: 'title', class: 'dsg-organize-title' }, t('organize.cancel'))]
 

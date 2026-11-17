@@ -61,11 +61,38 @@ const ProfileMenu = ({ store, handlers, open = false, onOpenChange, onBeforeOpen
   }, [open, onOpenChange])
   // Refresh the registry list every time the popover opens (SPEC §9.2).
   useEffect(() => {
-    if (!open) return
+    if (!open) return undefined
     rt()?.refreshProfiles?.({ background: true })
     // Smart-organize capability/count probe (spec §3.13): re-probe on every
     // open so a host that gained/lost a model updates the entry tooltip.
-    rt()?.organize?.refreshStatus?.()
+    //
+    // The settings page can finish before the host has applied the patched
+    // config. The first probe then still sees `organize: false`; because there
+    // is no host config-change event, a bounded re-probe while the menu remains
+    // open bridges that short handoff window. This is not a background poll and
+    // stops on the first enabled status or when the menu closes.
+    let cancelled = false
+    const timers = []
+    const probeStatus = (attempt) => {
+      let pending
+      try {
+        pending = rt()?.organize?.refreshStatus?.()
+      } catch {
+        return
+      }
+      if (!pending || typeof pending.then !== 'function') return
+      void pending
+        .then((status) => {
+          if (cancelled || status?.enabled !== false || attempt >= 2) return
+          timers.push(setTimeout(() => probeStatus(attempt + 1), attempt === 0 ? 350 : 1200))
+        })
+        .catch(() => {})
+    }
+    probeStatus(0)
+    return () => {
+      cancelled = true
+      for (const timer of timers) clearTimeout(timer)
+    }
   }, [open])
   if (!available) return null
   const closePopover = () => {

@@ -315,6 +315,7 @@ export const createPlugin = () => {
       undo: organizeUndo,
       storage: safeStorage(),
       isPending: () => documentSync?.isPending?.() === true,
+      trace: (type, detail) => diagTrace(type, detail),
     })
     profiles = createProfileController({
       store,
