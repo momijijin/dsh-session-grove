@@ -174,7 +174,7 @@ const useOrganizeSnapshot = () => {
  * Degraded registries show a warning and keep rows visible (default is a no-op).
  *
  * 0.4.0-beta.64: the panel is anchored with the logical `inline-start` edge
- * (RTL mirrors to the right), sizes itself between 220 and 300px, and is
+ * (RTL mirrors to the right), sizes itself between 220 and 400px, and is
  * mounted through the shared floating-panel controller (spec §6.2/§6.4/§6.5).
  */
 const ProfilePopover = ({ store, handlers, onClose, triggerRef }) => {
@@ -186,7 +186,7 @@ const ProfilePopover = ({ store, handlers, onClose, triggerRef }) => {
     open: true,
     triggerRef,
     align: 'inline-start',
-    designWidth: 300,
+    designWidth: 400,
     designHeight: Math.round((globalThis.innerHeight || 0) * 0.6),
     fixedWidth: false,
   })

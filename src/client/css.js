@@ -622,7 +622,7 @@ export const CSS = `
 .dsg-profile-popover {
   box-sizing: border-box;
   min-width: 220px;
-  max-width: min(300px, calc(100vw - 16px));
+  max-width: min(400px, calc(100vw - 16px));
   max-height: 60vh;
   overflow-y: auto;
   /* The header title is nowrap; the inherited value must not stop the degraded

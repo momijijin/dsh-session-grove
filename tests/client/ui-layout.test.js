@@ -766,7 +766,7 @@ test('archive tri-state lives in the view-options popover with 30px rows and a c
 
 test('0.4.0-beta.64 header popovers are placed by the floating-panel controller', () => {
   // One controller for the three status panels (248px fixed box) and the
-  // view-options / profile popovers (content-sized 200-360 / 220-300px).
+  // view-options / profile popovers (content-sized 200-360 / 220-400px).
   assert.match(componentHeader, /useFloatingPanel\(\{\s*open,/)
   assert.match(componentHeader, /align:\s*'inline-end'/)
   assert.match(componentHeader, /designWidth:\s*248/)
@@ -775,7 +775,7 @@ test('0.4.0-beta.64 header popovers are placed by the floating-panel controller'
   assert.match(componentHeader, /fixedWidth:\s*false/)
   assert.match(componentHeader, /'data-placement': panel\.placement/)
   assert.match(componentProfiles, /align:\s*'inline-start'/)
-  assert.match(componentProfiles, /designWidth:\s*300/)
+  assert.match(componentProfiles, /designWidth:\s*400/)
   assert.match(componentProfiles, /'data-placement': panel\.placement/)
   // The status panel root carries the same additive placement hook plus the
   // controller's inline style; 0.4.0-beta.64 P8 cannot open the local
@@ -1395,7 +1395,7 @@ test('0.4.0 profiles: popover mirrors view-options with a logical anchor and row
   assert.equal(/right:\s*auto/.test(popover), false)
   assert.match(popover, /box-sizing:\s*border-box/)
   assert.match(popover, /min-width:\s*220px/)
-  assert.match(popover, /max-width:\s*min\(300px, calc\(100vw - 16px\)\)/)
+  assert.match(popover, /max-width:\s*min\(400px, calc\(100vw - 16px\)\)/)
   assert.match(popover, /max-height:\s*60vh/)
   assert.match(popover, /overflow-y:\s*auto/)
   assert.match(componentProfiles, /dsg-view-options-popover dsg-profile-popover/)
