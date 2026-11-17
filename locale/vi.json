@@ -325,8 +325,8 @@
   "profiles.defaultName": "Mặc định",
   "profiles.copySuffix": "bản sao",
   "profiles.counts": {
-    "one": "{groups} nhóm tùy chỉnh · {sessions} phiên trong nhóm",
-    "other": "{groups} nhóm tùy chỉnh · {sessions} phiên trong nhóm"
+    "one": "{groups} nhóm tùy chỉnh · {sessions} phiên đã nhóm",
+    "other": "{groups} nhóm tùy chỉnh · {sessions} phiên đã nhóm"
   },
   "profiles.saveAs": "Lưu thành hồ sơ mới…",
   "profiles.manage": "Quản lý hồ sơ…",

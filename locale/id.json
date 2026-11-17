@@ -325,8 +325,8 @@
   "profiles.defaultName": "Bawaan",
   "profiles.copySuffix": "salinan",
   "profiles.counts": {
-    "one": "{groups} grup kustom · {sessions} sesi dalam grup",
-    "other": "{groups} grup kustom · {sessions} sesi dalam grup"
+    "one": "{groups} grup kustom · {sessions} sesi yang dikelompokkan",
+    "other": "{groups} grup kustom · {sessions} sesi yang dikelompokkan"
   },
   "profiles.saveAs": "Simpan sebagai profil baru…",
   "profiles.manage": "Kelola profil…",

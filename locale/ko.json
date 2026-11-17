@@ -325,8 +325,8 @@
   "profiles.defaultName": "기본",
   "profiles.copySuffix": "사본",
   "profiles.counts": {
-    "one": "{groups}개 사용자 지정 그룹 · {sessions}개 그룹 내 세션",
-    "other": "{groups}개 사용자 지정 그룹 · {sessions}개 그룹 내 세션"
+    "one": "{groups}개 사용자 지정 그룹 · {sessions}개 그룹화된 세션",
+    "other": "{groups}개 사용자 지정 그룹 · {sessions}개 그룹화된 세션"
   },
   "profiles.saveAs": "새 프로필로 저장…",
   "profiles.manage": "프로필 관리…",

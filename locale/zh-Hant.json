@@ -325,8 +325,8 @@
   "profiles.defaultName": "預設",
   "profiles.copySuffix": "副本",
   "profiles.counts": {
-    "one": "{groups} 個自訂群組 · {sessions} 個群組內工作階段",
-    "other": "{groups} 個自訂群組 · {sessions} 個群組內工作階段"
+    "one": "{groups} 個自訂分組 · {sessions} 個已歸組工作階段",
+    "other": "{groups} 個自訂分組 · {sessions} 個已歸組工作階段"
   },
   "profiles.saveAs": "另存為新配置…",
   "profiles.manage": "管理配置…",
