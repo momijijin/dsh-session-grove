@@ -463,6 +463,7 @@
   "organize.done.title": "整理完成",
   "organize.done.undo": "撤销",
   "organize.entry": "智能整理…",
+  "organize.elapsed": "已用时 {seconds} 秒",
   "organize.estimate.actual": "实际值",
   "organize.estimate.overLimitBody": "预估超过 100,000 tokens。继续吗？",
   "organize.estimate.overLimitTitle": "本次运行较大",

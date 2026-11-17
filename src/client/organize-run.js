@@ -160,6 +160,7 @@ const createOrganizeRun = ({
   let logic = { preset: '', text: '' }
   let firstUse = false
   let runId = null
+  let startedAt = null
   let status = initialStatus()
   let statusToken = 0
   const reportOrganizeError = (error) => {
@@ -168,6 +169,7 @@ const createOrganizeRun = ({
       key: typeof error?.key === 'string' ? error.key : null,
       reason: typeof error?.params?.reason === 'string' ? error.params.reason : null,
       stage: typeof error?.stage === 'string' ? error.stage : null,
+      elapsedMs: Number.isFinite(error?.elapsedMs) ? error.elapsedMs : null,
     }
     try {
       globalThis.console?.warn?.('[dsh-session-grove] organize failed', detail)
@@ -445,6 +447,8 @@ const createOrganizeRun = ({
       state,
       open: opened,
       firstUse,
+      startedAt,
+      elapsedMs: startedAt === null ? null : Math.max(0, now() - startedAt),
       mode,
       logic: { ...logic },
       entry: entryState(),
@@ -717,7 +721,8 @@ const createOrganizeRun = ({
     pendingConfirm = null
     cancelPrompt = false
     const failedStage = stage ?? (state === 'applying' ? 'apply' : state === 'estimating' ? 'scan' : 'model')
-    error = { code, key, params, stage: failedStage }
+    const elapsedMs = startedAt === null ? null : Math.max(0, now() - startedAt)
+    error = { code, key, params, stage: failedStage, elapsedMs }
     reportOrganizeError(error)
     state = 'failed'
     releaseLock()
@@ -755,7 +760,13 @@ const createOrganizeRun = ({
   }
 
   const applyError = (key, params = null) => {
-    error = { code: 'organize-apply-failed', key, params, stage: 'apply' }
+    error = {
+      code: 'organize-apply-failed',
+      key,
+      params,
+      stage: 'apply',
+      elapsedMs: startedAt === null ? null : Math.max(0, now() - startedAt),
+    }
     reportOrganizeError(error)
     state = 'ready'
     publish()
@@ -845,7 +856,13 @@ const createOrganizeRun = ({
     }
     const acquired = await acquireLock()
     if (!acquired) {
-      error = { code: 'organize-lock', key: 'organize.lock.heldByOther', params: null, stage: 'scan' }
+      error = {
+        code: 'organize-lock',
+        key: 'organize.lock.heldByOther',
+        params: null,
+        stage: 'scan',
+        elapsedMs: startedAt === null ? null : Math.max(0, now() - startedAt),
+      }
       state = 'failed'
       publish()
       return false
@@ -858,6 +875,7 @@ const createOrganizeRun = ({
     // Starting a new organize invalidates the previous undo snapshot (spec §3.11).
     if (undo && typeof undo.clear === 'function') undo.clear()
     state = 'estimating'
+    startedAt = now()
     error = null
     plan = null
     items = []

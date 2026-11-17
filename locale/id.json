@@ -463,6 +463,7 @@
   "organize.done.title": "Sudah dirapikan",
   "organize.done.undo": "Urungkan",
   "organize.entry": "Rapikan cerdas…",
+  "organize.elapsed": "{seconds} dtk berlalu",
   "organize.estimate.actual": "aktual",
   "organize.estimate.overLimitBody": "Proses ini diperkirakan lebih dari 100.000 token. Lanjutkan?",
   "organize.estimate.overLimitTitle": "Proses besar",

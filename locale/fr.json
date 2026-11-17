@@ -463,6 +463,7 @@
   "organize.done.title": "Organisé",
   "organize.done.undo": "Annuler",
   "organize.entry": "Organisation intelligente…",
+  "organize.elapsed": "{seconds} s écoulées",
   "organize.estimate.actual": "réel",
   "organize.estimate.overLimitBody": "Cette exécution est estimée à plus de 100 000 jetons. Continuer ?",
   "organize.estimate.overLimitTitle": "Exécution importante",

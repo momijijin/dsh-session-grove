@@ -493,6 +493,7 @@
   "organize.done.title": "Организовано",
   "organize.done.undo": "Отменить",
   "organize.entry": "Умная организация…",
+  "organize.elapsed": "прошло {seconds} с",
   "organize.estimate.actual": "фактически",
   "organize.estimate.overLimitBody": "Оценка этого запуска превышает 100 000 токенов. Продолжить?",
   "organize.estimate.overLimitTitle": "Большой запуск",

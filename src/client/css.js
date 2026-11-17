@@ -1275,6 +1275,7 @@ export const CSS = `
 .dsg-organize-progress-bar { width: 38%; height: 100%; border-radius: inherit; background: var(--dsw-alias-state-business-primary, #4d6bfe); animation: dsg-organize-progress 1.5s ease-in-out infinite; }
 .dsg-organize-progress-meta { display: flex; flex-wrap: wrap; gap: 3px 10px; align-items: baseline; font-size: var(--dsg-font-11, 11px); line-height: 16px; color: var(--dsw-alias-label-secondary, CanvasText); }
 .dsg-organize-progress-mode { flex: none; padding: 0 6px; border-radius: 4px; background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, CanvasText 8%, transparent)); color: var(--dsw-alias-label-secondary, CanvasText); }
+.dsg-organize-progress-elapsed { color: var(--dsw-alias-label-primary, CanvasText); font-variant-numeric: tabular-nums; }
 .dsg-organize-progress-card .dsg-organize-counts { font-size: var(--dsg-font-12, 12px); line-height: 18px; font-weight: 400; color: var(--dsw-alias-label-secondary, CanvasText); }
 .dsg-organize-progress-card .dsg-organize-counts-muted { font-size: var(--dsg-font-11, 11px); line-height: 16px; }
 @keyframes dsg-organize-progress {
@@ -1383,6 +1384,7 @@ export const CSS = `
 .dsg-organize-skipped { display: flex; flex-direction: column; gap: 2px; font-size: var(--dsg-font-11, 11px); line-height: 16px; color: var(--dsw-alias-label-secondary, CanvasText); }
 .dsg-organize-error { font-size: var(--dsg-font-12, 12px); line-height: 18px; }
 .dsg-organize-error-detail { font-family: var(--ds-font-family-code, monospace); font-size: var(--dsg-font-11, 11px); line-height: 16px; color: var(--dsw-alias-label-tertiary, CanvasText); overflow-wrap: anywhere; }
+.dsg-organize-error-elapsed { font-size: var(--dsg-font-11, 11px); line-height: 16px; color: var(--dsw-alias-label-tertiary, CanvasText); }
 .dsg-organize-stages { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; flex: none; }
 .dsg-organize-stage { display: inline-flex; align-items: center; gap: 6px; color: var(--dsw-alias-label-tertiary, CanvasText); font-size: var(--dsg-font-11, 11px); line-height: 16px; white-space: nowrap; }
 .dsg-organize-stage-dot { width: 7px; height: 7px; border-radius: 50%; border: 1px solid var(--dsw-alias-border-l3, currentColor); box-sizing: border-box; }

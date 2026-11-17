@@ -10,7 +10,7 @@
  * controller handlers, never through local component state, so the UI runtime
  * tests can call the pure views directly.
  */
-import { createElement, useCallback, useState, useSyncExternalStore } from 'react'
+import { createElement, useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { clientRuntime as rt } from '../adapters/client-runtime.js'
 import { renderGlyph } from './icons.js'
 import { OrganizePreview } from './organize-preview.js'
@@ -238,7 +238,7 @@ const ConfirmingBody = ({ t, snapshot }) => [
   ...(CountsBlock({ t, counts: snapshot.counts }) ?? []),
 ]
 
-const RunningBody = ({ t, snapshot }) => [
+const RunningBody = ({ t, snapshot, elapsedSeconds = null }) => [
   h(
     'div',
     {
@@ -273,6 +273,9 @@ const RunningBody = ({ t, snapshot }) => [
           { class: 'dsg-organize-progress-meta' },
           h('span', { class: 'dsg-organize-progress-mode' }, t(snapshot.mode === 'deep' ? 'organize.mode.deep' : 'organize.mode.quick')),
           h('span', null, estimateText(t, snapshot.estimate, null)),
+          elapsedSeconds === null
+            ? null
+            : h('span', { class: 'dsg-organize-progress-elapsed' }, t('organize.elapsed', { seconds: elapsedSeconds })),
         )
       : null,
     ...(CountsBlock({ t, counts: snapshot.counts }) ?? []),
@@ -314,6 +317,7 @@ const FailedBody = ({ t, snapshot }) => {
   const error = snapshot.error ?? {}
   const code = typeof error.code === 'string' && error.code !== '' ? error.code : 'organize-failed'
   const reason = typeof error.params?.reason === 'string' && error.params.reason !== '' ? error.params.reason : null
+  const elapsedSeconds = Number.isFinite(error.elapsedMs) ? Math.max(0, Math.floor(error.elapsedMs / 1000)) : null
   return [
     h('div', { key: 'title', class: 'dsg-organize-title' }, t('organize.failed.title')),
     h(
@@ -332,6 +336,18 @@ const FailedBody = ({ t, snapshot }) => {
       },
       reason === null ? code : `${code} / ${reason}`,
     ),
+    elapsedSeconds === null
+      ? null
+      : h(
+          'div',
+          {
+            key: 'elapsed',
+            class: 'dsg-organize-error-elapsed',
+            'data-testid': 'session-groups-organize-error-elapsed',
+            'data-elapsed-seconds': elapsedSeconds,
+          },
+          t('organize.elapsed', { seconds: elapsedSeconds }),
+        ),
   ]
 }
 
@@ -607,6 +623,16 @@ const OrganizeDialog = ({ store, t: tProp, controller } = {}) => {
   const getSnapshot = useCallback(() => service?.getSnapshot?.() ?? EMPTY_SNAPSHOT, [service])
   const snapshot = useSyncExternalStore(subscribe, getSnapshot) ?? EMPTY_SNAPSHOT
   const [activeTab, setActiveTab] = useState('preview')
+  const [clock, setClock] = useState(() => Date.now())
+  const ticking = snapshot.state === 'estimating' || snapshot.state === 'running'
+  useEffect(() => {
+    if (!ticking || !Number.isFinite(snapshot.startedAt)) return undefined
+    const timer = globalThis.setInterval(() => setClock(Date.now()), 1000)
+    return () => globalThis.clearInterval(timer)
+  }, [ticking, snapshot.startedAt])
+  const elapsedSeconds = Number.isFinite(snapshot.startedAt)
+    ? Math.max(0, Math.floor((clock - snapshot.startedAt) / 1000))
+    : null
   const editable = snapshot.state === 'idle' || snapshot.state === 'failed'
   const handlers = {
     setMode: (value) => service?.setMode?.(value),
@@ -627,11 +653,11 @@ const OrganizeDialog = ({ store, t: tProp, controller } = {}) => {
   } else if (snapshot.state === 'idle') {
     body = IdleBody({ t, snapshot, editable, handlers })
   } else if (snapshot.state === 'estimating') {
-    body = [StageBar({ t, snapshot }), RunningBody({ t, snapshot })[0]]
+    body = [StageBar({ t, snapshot }), RunningBody({ t, snapshot, elapsedSeconds })[0]]
   } else if (snapshot.state === 'confirming') {
     body = ConfirmingBody({ t, snapshot })
   } else if (snapshot.state === 'running') {
-    body = [StageBar({ t, snapshot }), ...RunningBody({ t, snapshot })]
+    body = [StageBar({ t, snapshot }), ...RunningBody({ t, snapshot, elapsedSeconds })]
   } else if (snapshot.state === 'ready') {
     body = [
       StageBar({ t, snapshot }),

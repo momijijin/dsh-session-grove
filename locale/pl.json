@@ -493,6 +493,7 @@
   "organize.done.title": "Uporządkowano",
   "organize.done.undo": "Cofnij",
   "organize.entry": "Inteligentne porządkowanie…",
+  "organize.elapsed": "minęło {seconds} s",
   "organize.estimate.actual": "rzeczywiste",
   "organize.estimate.overLimitBody": "To uruchomienie szacuje się na ponad 100 000 tokenów. Kontynuować?",
   "organize.estimate.overLimitTitle": "Duże uruchomienie",

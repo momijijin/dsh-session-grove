@@ -463,6 +463,7 @@
   "organize.done.title": "จัดระเบียบแล้ว",
   "organize.done.undo": "เลิกทำ",
   "organize.entry": "จัดระเบียบอัจฉริยะ…",
+  "organize.elapsed": "ผ่านไป {seconds} วินาที",
   "organize.estimate.actual": "ค่าจริง",
   "organize.estimate.overLimitBody": "การรันนี้ประเมินเกิน 100,000 โทเค็น ดำเนินการต่อหรือไม่",
   "organize.estimate.overLimitTitle": "การรันขนาดใหญ่",

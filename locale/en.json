@@ -463,6 +463,7 @@
   "organize.done.title": "Organized",
   "organize.done.undo": "Undo",
   "organize.entry": "Smart organize…",
+  "organize.elapsed": "{seconds}s elapsed",
   "organize.estimate.actual": "actual",
   "organize.estimate.overLimitBody": "This run is estimated at more than 100,000 tokens. Continue?",
   "organize.estimate.overLimitTitle": "Large run",

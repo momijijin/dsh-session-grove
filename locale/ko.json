@@ -463,6 +463,7 @@
   "organize.done.title": "정리 완료",
   "organize.done.undo": "실행 취소",
   "organize.entry": "스마트 정리…",
+  "organize.elapsed": "{seconds}초 경과",
   "organize.estimate.actual": "실측",
   "organize.estimate.overLimitBody": "예상 사용량이 100,000 토큰을 넘습니다. 계속할까요?",
   "organize.estimate.overLimitTitle": "큰 실행",

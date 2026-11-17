@@ -463,6 +463,7 @@
   "organize.done.title": "Đã sắp xếp",
   "organize.done.undo": "Hoàn tác",
   "organize.entry": "Sắp xếp thông minh…",
+  "organize.elapsed": "đã {seconds} giây",
   "organize.estimate.actual": "thực tế",
   "organize.estimate.overLimitBody": "Lần chạy này ước tính hơn 100.000 token. Tiếp tục?",
   "organize.estimate.overLimitTitle": "Lần chạy lớn",

@@ -463,6 +463,7 @@
   "organize.done.title": "व्यवस्थित हो गया",
   "organize.done.undo": "पूर्ववत करें",
   "organize.entry": "स्मार्ट व्यवस्थित करें…",
+  "organize.elapsed": "{seconds} सेकंड बीते",
   "organize.estimate.actual": "वास्तविक",
   "organize.estimate.overLimitBody": "इस रन का अनुमान 100,000 टोकन से अधिक है। जारी रखें?",
   "organize.estimate.overLimitTitle": "बड़ा रन",

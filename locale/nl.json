@@ -463,6 +463,7 @@
   "organize.done.title": "Geordend",
   "organize.done.undo": "Ongedaan maken",
   "organize.entry": "Slim ordenen…",
+  "organize.elapsed": "{seconds} s verstreken",
   "organize.estimate.actual": "werkelijk",
   "organize.estimate.overLimitBody": "Deze uitvoering wordt geschat op meer dan 100.000 tokens. Doorgaan?",
   "organize.estimate.overLimitTitle": "Grote uitvoering",

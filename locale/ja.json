@@ -463,6 +463,7 @@
   "organize.done.title": "整理が完了しました",
   "organize.done.undo": "元に戻す",
   "organize.entry": "スマート整理…",
+  "organize.elapsed": "{seconds} 秒経過",
   "organize.estimate.actual": "実測",
   "organize.estimate.overLimitBody": "推定 100,000 トークンを超えています。続行しますか？",
   "organize.estimate.overLimitTitle": "大きな実行",

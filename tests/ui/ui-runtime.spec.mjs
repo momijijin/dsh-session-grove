@@ -2009,7 +2009,7 @@ test('OrganizeDialog renders the done/failed pages and wires undo, retry and clo
   const failure = await renderOrganize(
     organizeSnapshot({
       state: 'failed',
-      error: { code: 'io', key: 'organize.failed.body', params: null, stage: 'model' },
+      error: { code: 'io', key: 'organize.failed.body', params: null, stage: 'model', elapsedMs: 45000 },
     }),
   )
   const failureStage = byTestId(failure.tree, 'session-groups-organize-stage-model')
@@ -2017,6 +2017,7 @@ test('OrganizeDialog renders the done/failed pages and wires undo, retry and clo
   const failedDetail = byTestId(failure.tree, 'session-groups-organize-error-detail')
   assert.equal(failedDetail.props['data-error-code'], 'io')
   assert.equal(textOf(failedDetail), 'io')
+  assert.equal(byTestId(failure.tree, 'session-groups-organize-error-elapsed').props['data-elapsed-seconds'], 45)
   byTestId(failure.tree, 'session-groups-organize-retry').props.onClick()
   assert.deepEqual(failure.calls, ['start'])
 })

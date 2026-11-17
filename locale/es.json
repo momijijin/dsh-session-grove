@@ -463,6 +463,7 @@
   "organize.done.title": "Organizado",
   "organize.done.undo": "Deshacer",
   "organize.entry": "Organización inteligente…",
+  "organize.elapsed": "{seconds} s transcurridos",
   "organize.estimate.actual": "real",
   "organize.estimate.overLimitBody": "Esta ejecución se estima en más de 100.000 tokens. ¿Continuar?",
   "organize.estimate.overLimitTitle": "Ejecución grande",

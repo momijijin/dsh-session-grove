@@ -523,6 +523,7 @@
   "organize.done.title": "تم التنظيم",
   "organize.done.undo": "تراجع",
   "organize.entry": "تنظيم ذكي…",
+  "organize.elapsed": "مرت {seconds} ثانية",
   "organize.estimate.actual": "فعلي",
   "organize.estimate.overLimitBody": "يُقدّر هذا التشغيل بأكثر من 100,000 رمز. هل تريد المتابعة؟",
   "organize.estimate.overLimitTitle": "تشغيل كبير",

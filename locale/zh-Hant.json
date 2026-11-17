@@ -463,6 +463,7 @@
   "organize.done.title": "整理完成",
   "organize.done.undo": "復原",
   "organize.entry": "智慧整理…",
+  "organize.elapsed": "已用時 {seconds} 秒",
   "organize.estimate.actual": "實際值",
   "organize.estimate.overLimitBody": "預估超過 100,000 tokens。要繼續嗎？",
   "organize.estimate.overLimitTitle": "本次執行較大",

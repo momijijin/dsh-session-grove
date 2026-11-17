@@ -463,6 +463,7 @@
   "organize.done.title": "Düzenlendi",
   "organize.done.undo": "Geri al",
   "organize.entry": "Akıllı düzenle…",
+  "organize.elapsed": "{seconds} sn geçti",
   "organize.estimate.actual": "gerçek",
   "organize.estimate.overLimitBody": "Bu çalıştırmanın 100.000 tokenı aşacağı tahmin ediliyor. Devam edilsin mi?",
   "organize.estimate.overLimitTitle": "Büyük çalıştırma",
