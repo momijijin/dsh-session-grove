@@ -554,6 +554,7 @@
   "organize.logic.hint": "اتركه فارغًا لتفضيل المجموعات الحالية وإنشاء مجموعات جديدة عند الحاجة فقط.",
   "organize.logic.label": "منطق التجميع",
   "organize.logic.placeholder": "اختياري: صف طريقة التجميع (مثلًا حسب المشروع والمرحلة)",
+  "organize.logic.preset.auto": "تلقائي (بدون إعداد مسبق)",
   "organize.logic.preset.existingOnly": "المجموعات الحالية فقط",
   "organize.logic.preset.projectStage": "المشروع + المرحلة",
   "organize.logic.preset.time": "الوقت",

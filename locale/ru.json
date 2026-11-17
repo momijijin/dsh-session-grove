@@ -522,6 +522,7 @@
   "organize.logic.hint": "Оставьте пустым, чтобы предпочитать существующие группы и создавать новые только при необходимости.",
   "organize.logic.label": "Логика группировки",
   "organize.logic.placeholder": "Необязательно: опишите, как группировать (например, по проекту и этапу)",
+  "organize.logic.preset.auto": "Авто (без шаблона)",
   "organize.logic.preset.existingOnly": "Только существующие группы",
   "organize.logic.preset.projectStage": "Проект + этап",
   "organize.logic.preset.time": "Время",

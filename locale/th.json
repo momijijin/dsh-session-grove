@@ -490,6 +490,7 @@
   "organize.logic.hint": "เว้นว่างเพื่อให้ใช้กลุ่มที่มีอยู่ก่อน และสร้างใหม่เมื่อจำเป็นเท่านั้น",
   "organize.logic.label": "ตรรกะการจัดกลุ่ม",
   "organize.logic.placeholder": "ไม่บังคับ: อธิบายวิธีจัดกลุ่ม (เช่น ตามโครงการและระยะ)",
+  "organize.logic.preset.auto": "อัตโนมัติ (ไม่ใช้พรีเซ็ต)",
   "organize.logic.preset.existingOnly": "เฉพาะกลุ่มที่มีอยู่",
   "organize.logic.preset.projectStage": "โครงการ + ระยะ",
   "organize.logic.preset.time": "เวลา",

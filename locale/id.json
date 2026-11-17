@@ -490,6 +490,7 @@
   "organize.logic.hint": "Biarkan kosong untuk mengutamakan grup yang ada dan hanya membuat grup baru bila perlu.",
   "organize.logic.label": "Logika pengelompokan",
   "organize.logic.placeholder": "Opsional: jelaskan cara mengelompokkan (misalnya menurut proyek dan tahap)",
+  "organize.logic.preset.auto": "Otomatis (tanpa preset)",
   "organize.logic.preset.existingOnly": "Hanya grup yang ada",
   "organize.logic.preset.projectStage": "Proyek + tahap",
   "organize.logic.preset.time": "Waktu",

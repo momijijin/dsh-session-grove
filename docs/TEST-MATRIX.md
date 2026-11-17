@@ -11,7 +11,7 @@ across the batch's gate logs) with coverage **95.74% lines / 87.03% branches /
 92.54% functions** (the batch's coverage-gate logs read 95.73–95.74 /
 87.03–87.05 / 92.54; 92/80/85 thresholds).
 `check:ui` is **52/52** (1 module-load + 51 cases across **32** client modules),
-`DOC_VERSION` stays 1, and the dictionaries carry **481 keys × 19**.
+`DOC_VERSION` stays 1, and the dictionaries carry **482 keys × 19**.
 The host registers **five** `/dsh-session-grove/organize/*` routes (`status`,
 `estimate`, `plan`, `apply`, `cancel`) and no `/organize/signal`.
 `check:style` is **PASS (265 files)**, `check:lib` **PASS** (the build

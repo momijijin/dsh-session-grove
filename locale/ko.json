@@ -490,6 +490,7 @@
   "organize.logic.hint": "비워 두면 기존 그룹을 우선 사용하고 필요할 때만 새로 만듭니다.",
   "organize.logic.label": "그룹화 기준",
   "organize.logic.placeholder": "선택 사항: 그룹화 방법 설명(예: 프로젝트와 단계)",
+  "organize.logic.preset.auto": "자동 (프리셋 없음)",
   "organize.logic.preset.existingOnly": "기존 그룹만",
   "organize.logic.preset.projectStage": "프로젝트 + 단계",
   "organize.logic.preset.time": "시간",

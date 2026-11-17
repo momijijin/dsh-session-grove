@@ -490,6 +490,7 @@
   "organize.logic.hint": "Boş bırakın; mevcut gruplar tercih edilir ve yalnızca gerekirse yenileri oluşturulur.",
   "organize.logic.label": "Gruplama mantığı",
   "organize.logic.placeholder": "İsteğe bağlı: nasıl gruplanacağını açıklayın (örneğin proje ve aşamaya göre)",
+  "organize.logic.preset.auto": "Otomatik (ön ayar yok)",
   "organize.logic.preset.existingOnly": "Yalnızca mevcut gruplar",
   "organize.logic.preset.projectStage": "Proje + aşama",
   "organize.logic.preset.time": "Zaman",

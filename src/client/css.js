@@ -1227,6 +1227,28 @@ export const CSS = `
   font-size: var(--dsg-font-12, 12px);
 }
 .dsg-organize-logic-text { flex: 1 1 240px; min-width: 0; }
+/* Native select arrows sit on the border in some platforms; draw a small
+ * inset chevron and reserve room for it so the control keeps its padding. */
+.dsg-organize-select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-inline: 10px 30px;
+  cursor: pointer;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--dsw-alias-label-secondary, CanvasText) 50%),
+    linear-gradient(135deg, var(--dsw-alias-label-secondary, CanvasText) 50%, transparent 50%);
+  background-position:
+    calc(100% - 13px) calc(50% - 2px),
+    calc(100% - 8px) calc(50% - 2px);
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+}
+.dsg-root[dir="rtl"] .dsg-organize-select {
+  padding-inline: 30px 10px;
+  background-position:
+    calc(0% + 13px) calc(50% - 2px),
+    calc(0% + 8px) calc(50% - 2px);
+}
 .dsg-organize-estimate,
 .dsg-organize-counts { font-size: var(--dsg-font-12, 12px); line-height: 18px; color: var(--dsw-alias-label-primary, CanvasText); }
 .dsg-organize-counts-muted { font-size: var(--dsg-font-11, 11px); line-height: 16px; color: var(--dsw-alias-label-secondary, CanvasText); }

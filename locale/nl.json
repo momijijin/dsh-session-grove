@@ -490,6 +490,7 @@
   "organize.logic.hint": "Laat leeg om bestaande groepen te verkiezen en alleen nieuwe te maken wanneer nodig.",
   "organize.logic.label": "Groepeerlogica",
   "organize.logic.placeholder": "Optioneel: beschrijf hoe je wilt groeperen (bijvoorbeeld per project en fase)",
+  "organize.logic.preset.auto": "Automatisch (geen preset)",
   "organize.logic.preset.existingOnly": "Alleen bestaande groepen",
   "organize.logic.preset.projectStage": "Project + fase",
   "organize.logic.preset.time": "Tijd",

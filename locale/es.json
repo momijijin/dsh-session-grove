@@ -490,6 +490,7 @@
   "organize.logic.hint": "Déjalo vacío para preferir los grupos existentes y crear nuevos solo cuando sea necesario.",
   "organize.logic.label": "Lógica de agrupación",
   "organize.logic.placeholder": "Opcional: describe cómo agrupar (por ejemplo, por proyecto y etapa)",
+  "organize.logic.preset.auto": "Automático (sin preajuste)",
   "organize.logic.preset.existingOnly": "Solo grupos existentes",
   "organize.logic.preset.projectStage": "Proyecto + etapa",
   "organize.logic.preset.time": "Tiempo",

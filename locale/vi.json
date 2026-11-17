@@ -490,6 +490,7 @@
   "organize.logic.hint": "Để trống để ưu tiên các nhóm hiện có và chỉ tạo nhóm mới khi cần.",
   "organize.logic.label": "Logic nhóm",
   "organize.logic.placeholder": "Tùy chọn: mô tả cách nhóm (ví dụ theo dự án và giai đoạn)",
+  "organize.logic.preset.auto": "Tự động (không đặt trước)",
   "organize.logic.preset.existingOnly": "Chỉ nhóm hiện có",
   "organize.logic.preset.projectStage": "Dự án + giai đoạn",
   "organize.logic.preset.time": "Thời gian",

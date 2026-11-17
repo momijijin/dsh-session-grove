@@ -490,6 +490,7 @@
   "organize.logic.hint": "Leer lassen, um bestehende Gruppen zu bevorzugen und nur bei Bedarf neue anzulegen.",
   "organize.logic.label": "Gruppierungslogik",
   "organize.logic.placeholder": "Optional: beschreiben, wie gruppiert werden soll (z. B. nach Projekt und Phase)",
+  "organize.logic.preset.auto": "Automatisch (kein Preset)",
   "organize.logic.preset.existingOnly": "Nur bestehende Gruppen",
   "organize.logic.preset.projectStage": "Projekt + Phase",
   "organize.logic.preset.time": "Zeit",

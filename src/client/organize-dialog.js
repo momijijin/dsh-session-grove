@@ -126,7 +126,7 @@ const LogicField = ({ t, snapshot, editable, onLogic }) =>
           disabled: !editable,
           onChange: (event) => onLogic?.({ preset: event.target.value, text: snapshot.logic?.text ?? '' }),
         },
-        h('option', { value: '' }, t('organize.logic.label')),
+        h('option', { value: '' }, t('organize.logic.preset.auto')),
         ...PRESET_OPTIONS.map(([value, key]) => h('option', { key: value, value }, t(key))),
       ),
       h('input', {

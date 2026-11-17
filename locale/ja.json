@@ -490,6 +490,7 @@
   "organize.logic.hint": "空欄の場合は既存グループを優先し、必要なときだけ新規作成します。",
   "organize.logic.label": "グループ化のロジック",
   "organize.logic.placeholder": "任意：グループ化の方法を説明（例：プロジェクトとフェーズ）",
+  "organize.logic.preset.auto": "自動（プリセットなし）",
   "organize.logic.preset.existingOnly": "既存グループのみ",
   "organize.logic.preset.projectStage": "プロジェクト + フェーズ",
   "organize.logic.preset.time": "時間",

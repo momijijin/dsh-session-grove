@@ -490,6 +490,7 @@
   "organize.logic.hint": "Laissez vide pour privilégier les groupes existants et n'en créer que si nécessaire.",
   "organize.logic.label": "Logique de regroupement",
   "organize.logic.placeholder": "Facultatif : décrivez le regroupement (par exemple par projet et étape)",
+  "organize.logic.preset.auto": "Automatique (sans préréglage)",
   "organize.logic.preset.existingOnly": "Groupes existants uniquement",
   "organize.logic.preset.projectStage": "Projet + étape",
   "organize.logic.preset.time": "Temps",

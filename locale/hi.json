@@ -490,6 +490,7 @@
   "organize.logic.hint": "खाली छोड़ें तो मौजूदा समूहों को प्राथमिकता मिलेगी और ज़रूरत होने पर ही नए बनेंगे।",
   "organize.logic.label": "समूहीकरण तर्क",
   "organize.logic.placeholder": "वैकल्पिक: बताएं कि समूह कैसे बनाएं (जैसे परियोजना और चरण के अनुसार)",
+  "organize.logic.preset.auto": "स्वचालित (कोई प्रीसेट नहीं)",
   "organize.logic.preset.existingOnly": "केवल मौजूदा समूह",
   "organize.logic.preset.projectStage": "परियोजना + चरण",
   "organize.logic.preset.time": "समय",

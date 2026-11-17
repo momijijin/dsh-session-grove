@@ -490,6 +490,7 @@
   "organize.logic.hint": "留空表示优先使用现有分组，必要时才新建。",
   "organize.logic.label": "分组逻辑",
   "organize.logic.placeholder": "可选：描述如何分组（例如按项目和阶段）",
+  "organize.logic.preset.auto": "自动判断（不指定预设）",
   "organize.logic.preset.existingOnly": "只归现有分组",
   "organize.logic.preset.projectStage": "项目 + 阶段",
   "organize.logic.preset.time": "时间",
