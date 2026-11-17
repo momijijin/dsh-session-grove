@@ -167,6 +167,7 @@ const createOrganizeRun = ({
       code: typeof error?.code === 'string' ? error.code : 'organize-failed',
       key: typeof error?.key === 'string' ? error.key : null,
       reason: typeof error?.params?.reason === 'string' ? error.params.reason : null,
+      stage: typeof error?.stage === 'string' ? error.stage : null,
     }
     try {
       globalThis.console?.warn?.('[dsh-session-grove] organize failed', detail)
@@ -705,7 +706,7 @@ const createOrganizeRun = ({
     return true
   }
 
-  const failWith = (key, token, { code = 'organize-failed', params = null, discardPlan = false } = {}) => {
+  const failWith = (key, token, { code = 'organize-failed', params = null, discardPlan = false, stage } = {}) => {
     if (token !== undefined && token !== runToken) return false
     if (discardPlan) cancelHostPlan()
     plan = null
@@ -715,7 +716,8 @@ const createOrganizeRun = ({
     overLimitAllowed = false
     pendingConfirm = null
     cancelPrompt = false
-    error = { code, key, params }
+    const failedStage = stage ?? (state === 'applying' ? 'apply' : state === 'estimating' ? 'scan' : 'model')
+    error = { code, key, params, stage: failedStage }
     reportOrganizeError(error)
     state = 'failed'
     releaseLock()
@@ -726,7 +728,7 @@ const createOrganizeRun = ({
   const failFromResult = (result, token) => {
     const code = result?.code ?? 'io'
     if (code === API_ERRORS.ORGANIZE_STALE || code === API_ERRORS.ORGANIZE_PLAN_EXPIRED) {
-      return failWith('organize.apply.stale', token, { code, discardPlan: true })
+      return failWith('organize.apply.stale', token, { code, discardPlan: true, stage: 'preview' })
     }
     if (code === API_ERRORS.ORGANIZE_DISABLED) {
       return failWith('organize.disabled.needsEnable', token, { code })
@@ -743,14 +745,17 @@ const createOrganizeRun = ({
     }
     if (code === API_ERRORS.ORGANIZE_LLM_FAILED) {
       const key = LLM_ERROR_KEYS[result?.reason] ?? 'organize.failed.body'
-      const params = key === 'organize.failed.partial' ? { n: counts?.candidates ?? 0 } : null
+      const params = {
+        ...(key === 'organize.failed.partial' ? { n: counts?.candidates ?? 0 } : {}),
+        ...(typeof result?.reason === 'string' && result.reason !== '' ? { reason: result.reason } : {}),
+      }
       return failWith(key, token, { code, params })
     }
     return failWith('organize.failed.body', token, { code })
   }
 
   const applyError = (key, params = null) => {
-    error = { code: 'organize-apply-failed', key, params }
+    error = { code: 'organize-apply-failed', key, params, stage: 'apply' }
     reportOrganizeError(error)
     state = 'ready'
     publish()
@@ -840,7 +845,7 @@ const createOrganizeRun = ({
     }
     const acquired = await acquireLock()
     if (!acquired) {
-      error = { code: 'organize-lock', key: 'organize.lock.heldByOther', params: null }
+      error = { code: 'organize-lock', key: 'organize.lock.heldByOther', params: null, stage: 'scan' }
       state = 'failed'
       publish()
       return false

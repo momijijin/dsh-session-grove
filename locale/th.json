@@ -518,6 +518,8 @@
   "organize.preview.singleSession": "1 เซสชัน",
   "organize.preview.skip": "ข้าม",
   "organize.preview.title": "ตัวอย่าง",
+  "organize.progress.scan": "กำลังสแกนเซสชัน…",
+  "organize.progress.model": "โมเดลกำลังจัดระเบียบ…",
   "organize.regenerate": "สร้างใหม่",
   "organize.stage.scan": "สแกนเซสชัน",
   "organize.stage.model": "ประมวลผลโมเดล",

@@ -518,6 +518,8 @@
   "organize.preview.singleSession": "1 sessie",
   "organize.preview.skip": "Overslaan",
   "organize.preview.title": "Voorbeeld",
+  "organize.progress.scan": "Sessies scannen…",
+  "organize.progress.model": "Model is aan het ordenen…",
   "organize.regenerate": "Opnieuw genereren",
   "organize.stage.scan": "Sessies scannen",
   "organize.stage.model": "Modelverwerking",

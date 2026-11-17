@@ -550,6 +550,8 @@
   "organize.preview.singleSession": "1 sesja",
   "organize.preview.skip": "Pomiń",
   "organize.preview.title": "Podgląd",
+  "organize.progress.scan": "Skanowanie sesji…",
+  "organize.progress.model": "Model porządkuje sesje…",
   "organize.regenerate": "Wygeneruj ponownie",
   "organize.stage.scan": "Skanuj sesje",
   "organize.stage.model": "Przetwarzanie modelu",

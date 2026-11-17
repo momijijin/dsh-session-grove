@@ -518,6 +518,8 @@
   "organize.preview.singleSession": "1 sessione",
   "organize.preview.skip": "Salta",
   "organize.preview.title": "Anteprima",
+  "organize.progress.scan": "Scansione delle sessioni…",
+  "organize.progress.model": "Il modello sta organizzando…",
   "organize.regenerate": "Rigenera",
   "organize.stage.scan": "Scansiona sessioni",
   "organize.stage.model": "Elaborazione modello",

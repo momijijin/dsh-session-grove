@@ -518,6 +518,8 @@
   "organize.preview.singleSession": "1 個工作階段",
   "organize.preview.skip": "略過",
   "organize.preview.title": "預覽",
+  "organize.progress.scan": "正在掃描工作階段…",
+  "organize.progress.model": "模型正在整理…",
   "organize.regenerate": "重新產生",
   "organize.stage.scan": "掃描工作階段",
   "organize.stage.model": "模型處理",

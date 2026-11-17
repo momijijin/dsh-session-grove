@@ -241,14 +241,42 @@ const ConfirmingBody = ({ t, snapshot }) => [
 const RunningBody = ({ t, snapshot }) => [
   h(
     'div',
-    { key: 'progress', class: 'dsg-organize-progress', 'data-testid': 'session-groups-organize-progress' },
-    h(StatusSpinner),
-    h('span', null, t('organize.starting')),
+    {
+      key: 'progress',
+      class: 'dsg-organize-progress-card',
+      'data-testid': 'session-groups-organize-progress',
+      'data-stage': snapshot.state === 'estimating' ? 'scan' : 'model',
+    },
+    h(
+      'div',
+      { class: 'dsg-organize-progress-main' },
+      h('div', { class: 'dsg-organize-progress-indicator' }, h(StatusSpinner)),
+      h(
+        'div',
+        { class: 'dsg-organize-progress-copy' },
+        h(
+          'div',
+          { class: 'dsg-organize-progress-title' },
+          t(snapshot.state === 'estimating' ? 'organize.progress.scan' : 'organize.progress.model'),
+        ),
+        h('div', { class: 'dsg-organize-progress-sub' }, t('organize.starting')),
+      ),
+    ),
+    h(
+      'div',
+      { class: 'dsg-organize-progress-track', 'aria-hidden': 'true' },
+      h('div', { class: 'dsg-organize-progress-bar' }),
+    ),
+    snapshot.estimate
+      ? h(
+          'div',
+          { class: 'dsg-organize-progress-meta' },
+          h('span', { class: 'dsg-organize-progress-mode' }, t(snapshot.mode === 'deep' ? 'organize.mode.deep' : 'organize.mode.quick')),
+          h('span', null, estimateText(t, snapshot.estimate, null)),
+        )
+      : null,
+    ...(CountsBlock({ t, counts: snapshot.counts }) ?? []),
   ),
-  snapshot.estimate
-    ? h('div', { key: 'estimate', class: 'dsg-organize-estimate' }, estimateText(t, snapshot.estimate, null))
-    : null,
-  ...(CountsBlock({ t, counts: snapshot.counts }) ?? []),
 ]
 
 const DoneBody = ({ t, snapshot }) => [
@@ -323,8 +351,16 @@ const STAGE_BY_STATE = Object.freeze({
   applying: 3,
 })
 
+const STAGE_INDEX = Object.freeze({
+  scan: 0,
+  model: 1,
+  preview: 2,
+  apply: 3,
+})
+
 const StageBar = ({ t, snapshot }) => {
-  const active = STAGE_BY_STATE[snapshot.state]
+  const failed = snapshot.state === 'failed'
+  const active = failed ? STAGE_INDEX[snapshot.error?.stage] ?? 1 : STAGE_BY_STATE[snapshot.state]
   if (active === undefined) return null
   return h(
     'div',
@@ -333,9 +369,20 @@ const StageBar = ({ t, snapshot }) => {
       role: 'list',
       'data-testid': 'session-groups-organize-stages',
       'data-stage': STAGES[active][0],
+      'data-failed': failed ? 'true' : 'false',
     },
     ...STAGES.map(([key, labelKey], index) => {
-      const stage = index < active ? 'done' : index === active ? 'active' : 'pending'
+      const stage = failed
+        ? index < active
+          ? 'done'
+          : index === active
+            ? 'failed'
+            : 'pending'
+        : index < active
+          ? 'done'
+          : index === active
+            ? 'active'
+            : 'pending'
       return h(
         'div',
         {
@@ -638,7 +685,7 @@ const OrganizeDialog = ({ store, t: tProp, controller } = {}) => {
   } else if (snapshot.state === 'done') {
     body = DoneBody({ t, snapshot })
   } else if (snapshot.state === 'failed') {
-    body = FailedBody({ t, snapshot })
+    body = [StageBar({ t, snapshot }), ...FailedBody({ t, snapshot })]
   } else {
     body = [h('div', { key: 'cancelled', class: 'dsg-organize-body' }, t('organize.cancel'))]
   }

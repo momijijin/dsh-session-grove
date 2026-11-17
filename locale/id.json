@@ -518,6 +518,8 @@
   "organize.preview.singleSession": "1 sesi",
   "organize.preview.skip": "Lewati",
   "organize.preview.title": "Pratinjau",
+  "organize.progress.scan": "Memindai sesi…",
+  "organize.progress.model": "Model sedang mengatur…",
   "organize.regenerate": "Buat ulang",
   "organize.stage.scan": "Pindai sesi",
   "organize.stage.model": "Pemrosesan model",

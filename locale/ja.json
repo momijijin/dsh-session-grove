@@ -518,6 +518,8 @@
   "organize.preview.singleSession": "1 件のセッション",
   "organize.preview.skip": "スキップ",
   "organize.preview.title": "プレビュー",
+  "organize.progress.scan": "セッションをスキャン中…",
+  "organize.progress.model": "モデルが整理中…",
   "organize.regenerate": "再生成",
   "organize.stage.scan": "セッションをスキャン",
   "organize.stage.model": "モデル処理",

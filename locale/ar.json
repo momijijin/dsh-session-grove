@@ -582,6 +582,8 @@
   "organize.preview.singleSession": "جلسة واحدة",
   "organize.preview.skip": "تخطٍّ",
   "organize.preview.title": "معاينة",
+  "organize.progress.scan": "جارٍ مسح الجلسات…",
+  "organize.progress.model": "النموذج ينظم الجلسات…",
   "organize.regenerate": "إعادة الإنشاء",
   "organize.stage.scan": "مسح الجلسات",
   "organize.stage.model": "معالجة النموذج",

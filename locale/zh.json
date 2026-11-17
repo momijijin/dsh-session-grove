@@ -518,6 +518,8 @@
   "organize.preview.singleSession": "1 个会话",
   "organize.preview.skip": "跳过",
   "organize.preview.title": "预览",
+  "organize.progress.scan": "正在扫描会话…",
+  "organize.progress.model": "模型正在整理…",
   "organize.regenerate": "重新生成",
   "organize.stage.scan": "扫描会话",
   "organize.stage.model": "模型处理",

@@ -2007,8 +2007,13 @@ test('OrganizeDialog renders the done/failed pages and wires undo, retry and clo
   assert.deepEqual(staleRender.calls, ['regenerate', 'requestClose'])
 
   const failure = await renderOrganize(
-    organizeSnapshot({ state: 'failed', error: { code: 'io', key: 'organize.failed.body', params: null } }),
+    organizeSnapshot({
+      state: 'failed',
+      error: { code: 'io', key: 'organize.failed.body', params: null, stage: 'model' },
+    }),
   )
+  const failureStage = byTestId(failure.tree, 'session-groups-organize-stage-model')
+  assert.equal(failureStage.props['data-state'], 'failed')
   const failedDetail = byTestId(failure.tree, 'session-groups-organize-error-detail')
   assert.equal(failedDetail.props['data-error-code'], 'io')
   assert.equal(textOf(failedDetail), 'io')

@@ -802,6 +802,7 @@ test('a server organize-stale discards the plan, releases the lock and asks for 
   const snapshot = harness.run.getSnapshot()
   assert.equal(snapshot.state, 'failed')
   assert.equal(snapshot.error.key, 'organize.apply.stale')
+  assert.equal(snapshot.error.stage, 'apply')
   assert.equal(snapshot.plan, null)
   assert.equal(snapshot.canApply, false)
   assert.equal(harness.lock.calls.releases, 1)
@@ -1083,8 +1084,10 @@ test('LLM failures map credential/sign-in/auth/quota/parse/partial/unknown reaso
     const snapshot = harness.run.getSnapshot()
     assert.equal(snapshot.state, 'failed', reason)
     assert.equal(snapshot.error.key, key, reason)
+    assert.equal(snapshot.error.stage, 'model', reason)
+    assert.equal(snapshot.error.params?.reason, reason)
     if (reason === 'partial') {
-      assert.deepEqual(snapshot.error.params, { n: 4 })
+      assert.deepEqual(snapshot.error.params, { n: 4, reason: 'partial' })
     }
   }
 })
@@ -1110,6 +1113,7 @@ test('a plan organize-stale returns to the start page with a regenerate hint', a
   assert.equal(snapshot.state, 'failed')
   assert.equal(snapshot.error.key, 'organize.apply.stale')
   assert.equal(snapshot.error.code, 'organize-stale')
+  assert.equal(snapshot.error.stage, 'preview')
 })
 
 // ---------------------------------------------------------------------------

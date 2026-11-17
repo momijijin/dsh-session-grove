@@ -518,6 +518,8 @@
   "organize.preview.singleSession": "1 phiên",
   "organize.preview.skip": "Bỏ qua",
   "organize.preview.title": "Xem trước",
+  "organize.progress.scan": "Đang quét phiên…",
+  "organize.progress.model": "Mô hình đang sắp xếp…",
   "organize.regenerate": "Tạo lại",
   "organize.stage.scan": "Quét phiên",
   "organize.stage.model": "Xử lý mô hình",

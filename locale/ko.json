@@ -518,6 +518,8 @@
   "organize.preview.singleSession": "세션 1개",
   "organize.preview.skip": "건너뛰기",
   "organize.preview.title": "미리보기",
+  "organize.progress.scan": "세션 스캔 중…",
+  "organize.progress.model": "모델이 정리 중…",
   "organize.regenerate": "다시 생성",
   "organize.stage.scan": "세션 스캔",
   "organize.stage.model": "모델 처리",

@@ -550,6 +550,8 @@
   "organize.preview.singleSession": "1 сессия",
   "organize.preview.skip": "Пропустить",
   "organize.preview.title": "Предпросмотр",
+  "organize.progress.scan": "Сканирование сеансов…",
+  "organize.progress.model": "Модель упорядочивает сеансы…",
   "organize.regenerate": "Сформировать заново",
   "organize.stage.scan": "Сканировать сеансы",
   "organize.stage.model": "Обработка моделью",

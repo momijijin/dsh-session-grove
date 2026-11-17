@@ -518,6 +518,8 @@
   "organize.preview.singleSession": "1 sesión",
   "organize.preview.skip": "Omitir",
   "organize.preview.title": "Vista previa",
+  "organize.progress.scan": "Verificando sesiones…",
+  "organize.progress.model": "El modelo está organizando…",
   "organize.regenerate": "Generar de nuevo",
   "organize.stage.scan": "Escanear sesiones",
   "organize.stage.model": "Procesamiento del modelo",

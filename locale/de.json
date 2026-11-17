@@ -518,6 +518,8 @@
   "organize.preview.singleSession": "1 Sitzung",
   "organize.preview.skip": "Überspringen",
   "organize.preview.title": "Vorschau",
+  "organize.progress.scan": "Sitzungen werden gescannt…",
+  "organize.progress.model": "Modell ordnet Sitzungen…",
   "organize.regenerate": "Neu erzeugen",
   "organize.stage.scan": "Sitzungen scannen",
   "organize.stage.model": "Modellverarbeitung",
