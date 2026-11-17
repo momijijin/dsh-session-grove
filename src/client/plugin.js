@@ -28,6 +28,9 @@ import { CLIENT_REQUIRED, compatibilityReport, detectClientCapabilities } from '
 import { resolveDshVersion, selectDshAdapter } from '../adapters/dsh-selector.js'
 import { createDocumentSync } from './plugin-document.js'
 import { createProfileController } from './plugin-profiles.js'
+import { createOrganizeLock } from './organize-lock.js'
+import { createOrganizeRun } from './organize-run.js'
+import { createUndoStore } from './organize-undo.js'
 import { CENTER, createHostIntegration, VIEW_PRIORITY, VIEW_SLOT } from './plugin-host.js'
 import { mainSessionIdOf } from '../core/filter.js'
 
@@ -59,6 +62,9 @@ export const createPlugin = () => {
   let profiles = null
   let host = null
   let queue = null
+  let organize = null
+  let organizeLock = null
+  let organizeUndo = null
   let bridge = null
   let changeSource = null
   let changeRouter = null
@@ -217,6 +223,10 @@ export const createPlugin = () => {
     stopPerfReporter()
     floatingLabel?.dispose()
     floatingLabel = null
+    organize?.dispose()
+    organize = null
+    organizeLock = null
+    organizeUndo = null
     queue?.dispose()
     queue = null
     getDiagnostics()?.dispose()
@@ -274,6 +284,38 @@ export const createPlugin = () => {
       diag,
       onProfileUnavailable: () => profiles?.refreshProfiles({ background: true }),
     })
+    // Smart organize (0.4.0-beta.67): React-free controller + cross-window lock
+    // + in-memory undo. It only reads host session/workspace snapshots; all
+    // writes go through the shared strict commit (never a second writer).
+    const currentSessionId = () => mainSessionIdOf(services().sessions?.list?.getSnapshot?.() ?? null)
+    const organizeSessionRows = () => {
+      const sessionsSnapshot = services().sessions?.list?.getSnapshot?.() ?? null
+      let archivedSessionIds = []
+      try {
+        const value = services().workspaces?.archivedSessionIds
+        if (Array.isArray(value)) archivedSessionIds = value
+      } catch {
+        archivedSessionIds = []
+      }
+      return { byId: sessionsSnapshot?.byId ?? {}, archivedSessionIds }
+    }
+    organizeUndo = createUndoStore()
+    organizeLock = createOrganizeLock({ storage: safeStorage() })
+    organize = createOrganizeRun({
+      api,
+      store,
+      commit: documentSync.commitDoc,
+      flush: documentSync.flushOptimistic,
+      t: (key, params) => t(key, params),
+      notify,
+      now: () => Date.now(),
+      getCurrentSessionId: currentSessionId,
+      getSessions: organizeSessionRows,
+      lock: organizeLock,
+      undo: organizeUndo,
+      storage: safeStorage(),
+      isPending: () => documentSync?.isPending?.() === true,
+    })
     profiles = createProfileController({
       store,
       api,
@@ -296,7 +338,7 @@ export const createPlugin = () => {
       diag,
       // 0.4.0-beta.62 §5.5: the group-archive confirm boundary needs the main
       // view session (inside the target subtree) next to the live running rows.
-      getCurrentSessionId: () => mainSessionIdOf(services().sessions?.list?.getSnapshot?.() ?? null),
+      getCurrentSessionId: currentSessionId,
       onDispose: teardownRoot,
     })
     changeRouter = createExternalChangeRouter({
@@ -342,6 +384,7 @@ export const createPlugin = () => {
       documentSync.applyEpoch()
       profiles.applyEpoch()
       host.applyEpoch()
+      organize?.applyEpoch()
       setFloatingLabel(null)
     })
 
@@ -372,6 +415,8 @@ export const createPlugin = () => {
       commitOptimistic: documentSync.commitOptimistic,
       /** SPEC §7.4 step 2: a switch must be refused while a write is pending. */
       isPending: documentSync.isPending,
+      /** Smart-organize controller (entry state, dialog state, apply/undo). */
+      organize,
       load: documentSync.load,
       retryLoad: documentSync.retryLoad,
       refreshProfiles: profiles.refreshProfiles,

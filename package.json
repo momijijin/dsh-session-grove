@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-grove",
-  "version": "0.4.0-beta.66",
+  "version": "0.4.0-beta.67",
   "description": "A free-form grouping layer for the DSH Desktop sidebar: assign sessions from different workspaces to the same group without changing their official workspace membership or logs.",
   "icon": "assets/icon-180.png",
   "author": "momiji-gz302ea <2648863351@qq.com>",
@@ -58,6 +58,7 @@
       "platform": "web",
       "inject": [
         "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-renderer",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-modules",

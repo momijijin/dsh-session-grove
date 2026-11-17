@@ -4,6 +4,11 @@ import {
   API_ERRORS,
   COMMIT_PATH,
   LOAD_PATH,
+  ORGANIZE_APPLY_PATH,
+  ORGANIZE_CANCEL_PATH,
+  ORGANIZE_ESTIMATE_PATH,
+  ORGANIZE_PLAN_PATH,
+  ORGANIZE_STATUS_PATH,
   PROFILES_ACTIVATE_PATH,
   PROFILES_ARCHIVE_PATH,
   PROFILES_CREATE_PATH,
@@ -311,4 +316,242 @@ test('profile network failure classifies without throwing', async () => {
   assert.equal(result.ok, false)
   assert.equal(result.code, API_ERRORS.NETWORK)
   assert.equal(result.profilesAvailable, undefined)
+})
+
+// ---------------------------------------------------------------------------
+// Smart organize routes (spec §3.15)
+// ---------------------------------------------------------------------------
+test('organizeStatus GETs the probe and preserves model/counts/reason', async () => {
+  const fetchImpl = fakeFetch((url) => {
+    assert.equal(url, 'http://x/dsh-session-grove/organize/status')
+    return response(200, {
+      ok: true,
+      enabled: true,
+      available: true,
+      reason: null,
+      model: { provider: 'deepseek', model: 'chat' },
+      counts: { eligibleTotal: 4, candidates: 3, empty: 1, unverified: 0, running: 1, groups: 2 },
+    })
+  })
+  const api = createApi({ fetchImpl, baseURI: 'http://x/' })
+  const result = await api.organizeStatus()
+  assert.equal(result.ok, true)
+  assert.equal(result.enabled, true)
+  assert.equal(result.available, true)
+  assert.deepEqual(result.model, { provider: 'deepseek', model: 'chat' })
+  assert.equal(result.counts.candidates, 3)
+  assert.match(fetchImpl.calls[0].url, new RegExp(ORGANIZE_STATUS_PATH))
+  assert.equal(fetchImpl.calls[0].init.method, 'GET')
+})
+
+test('organizeStatus 403 keeps organize-disabled and unavailable reasons', async () => {
+  const disabled = fakeFetch(() => response(403, { ok: false, code: 'organize-disabled', message: 'off' }))
+  const disabledResult = await createApi({ fetchImpl: disabled, baseURI: 'http://x/' }).organizeStatus()
+  assert.equal(disabledResult.ok, false)
+  assert.equal(disabledResult.code, API_ERRORS.ORGANIZE_DISABLED)
+
+  const unavailable = fakeFetch(() =>
+    response(200, { ok: true, enabled: true, available: false, reason: 'no-registry', model: null, counts: null }),
+  )
+  const unavailableResult = await createApi({ fetchImpl: unavailable, baseURI: 'http://x/' }).organizeStatus()
+  assert.equal(unavailableResult.ok, true)
+  assert.equal(unavailableResult.available, false)
+  assert.equal(unavailableResult.reason, 'no-registry')
+  assert.equal(unavailableResult.counts, null)
+})
+
+test('organizeStatus on an old host is a non-JSON 404 without crashing', async () => {
+  const fetchImpl = fakeFetch(() => response(404, undefined, 'text/html'))
+  const result = await createApi({ fetchImpl, baseURI: 'http://x/' }).organizeStatus()
+  assert.equal(result.ok, false)
+  assert.equal(result.code, API_ERRORS.NOT_JSON)
+})
+
+test('organizeEstimate posts the documented body and returns estimate+counts', async () => {
+  const fetchImpl = fakeFetch((url, init) => {
+    assert.equal(url, 'http://x/dsh-session-grove/organize/estimate')
+    const payload = JSON.parse(init.body)
+    assert.deepEqual(payload, {
+      profileId: 'default',
+      mode: 'quick',
+      logic: { preset: 'topic', text: '' },
+      updatedAtById: { s1: 10 },
+      currentSessionId: 's1',
+    })
+    return response(200, {
+      ok: true,
+      estimate: { calls: 1, inputTokens: 100, outputTokens: 20, totalTokens: 120, timeMs: 3000 },
+      counts: { eligibleTotal: 2, candidates: 1, empty: 1, unverified: 0, groups: 0 },
+    })
+  })
+  const api = createApi({ fetchImpl, baseURI: 'http://x/' })
+  const result = await api.organizeEstimate({
+    profileId: 'default',
+    mode: 'quick',
+    logic: { preset: 'topic', text: '' },
+    updatedAtById: { s1: 10 },
+    currentSessionId: 's1',
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.estimate.totalTokens, 120)
+  assert.equal(result.counts.candidates, 1)
+  assert.match(fetchImpl.calls[0].url, new RegExp(ORGANIZE_ESTIMATE_PATH))
+  assert.equal(fetchImpl.calls[0].init.method, 'POST')
+})
+
+test('organizePlan posts allowOverLimit/runId and returns the plan contract', async () => {
+  const fetchImpl = fakeFetch((url, init) => {
+    assert.equal(url, 'http://x/dsh-session-grove/organize/plan')
+    const payload = JSON.parse(init.body)
+    assert.equal(payload.allowOverLimit, true)
+    assert.equal(payload.runId, 'orgRun-1')
+    assert.equal(payload.currentSessionId, null, 'explicit null hints stay in the body')
+    return response(200, {
+      ok: true,
+      planId: 'plan-1',
+      snapshot: { profileId: 'default', docRevision: 5, capturedAt: 1 },
+      items: [
+        {
+          sessionId: 's1',
+          title: 'One',
+          updatedAt: 10,
+          current: true,
+          running: false,
+          confidence: 'high',
+          selected: true,
+          pending: false,
+          target: { kind: 'new', ref: 'n1' },
+          reason: 'fits',
+          warnings: [],
+        },
+      ],
+      groups: [{ ref: 'n1', name: 'New', parentId: null, sessionIds: ['s1'] }],
+      estimate: { calls: 1, inputTokens: 100, outputTokens: 20, totalTokens: 120, timeMs: 3000 },
+      usage: { calls: 1, inputTokens: 100, outputTokens: 20, totalTokens: 120, timeMs: 3000, source: 'actual' },
+      warnings: [{ code: 'merged-duplicate' }],
+    })
+  })
+  const api = createApi({ fetchImpl, baseURI: 'http://x/' })
+  const result = await api.organizePlan({
+    profileId: 'default',
+    mode: 'deep',
+    logic: { preset: '', text: '' },
+    allowOverLimit: true,
+    updatedAtById: {},
+    currentSessionId: null,
+    runId: 'orgRun-1',
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.planId, 'plan-1')
+  assert.equal(result.items[0].target.ref, 'n1')
+  assert.equal(result.groups[0].sessionIds[0], 's1')
+  assert.equal(result.usage.source, 'actual')
+  assert.deepEqual(result.warnings, [{ code: 'merged-duplicate' }])
+  assert.match(fetchImpl.calls[0].url, new RegExp(ORGANIZE_PLAN_PATH))
+})
+
+test('organizeApply posts groups/assignments/allowChanged and returns the candidate doc', async () => {
+  const next = { ...doc, revision: 5, groups: [{ id: 'g-new', name: 'New', parentId: null, sessionIds: ['s1'], icon: 'hash', color: 'blue' }] }
+  const fetchImpl = fakeFetch((url, init) => {
+    assert.equal(url, 'http://x/dsh-session-grove/organize/apply')
+    assert.deepEqual(JSON.parse(init.body), {
+      profileId: 'default',
+      planId: 'plan-1',
+      baseRevision: 5,
+      groups: [{ ref: 'n1', name: 'New', parentId: null }],
+      assignments: [{ sessionId: 's1', target: { kind: 'new', ref: 'n1' } }],
+      allowChanged: ['s1'],
+    })
+    return response(200, {
+      ok: true,
+      doc: next,
+      baseRevision: 5,
+      applied: [{ sessionId: 's1', groupId: 'g-new' }],
+      skipped: [{ sessionId: 's2', reason: 'titleChanged' }],
+      groups: [{ ref: 'n1', name: 'New', parentId: null, sessionIds: ['s1'] }],
+      warnings: [],
+    })
+  })
+  const api = createApi({ fetchImpl, baseURI: 'http://x/' })
+  const result = await api.organizeApply({
+    profileId: 'default',
+    planId: 'plan-1',
+    baseRevision: 5,
+    groups: [{ ref: 'n1', name: 'New', parentId: null }],
+    assignments: [{ sessionId: 's1', target: { kind: 'new', ref: 'n1' } }],
+    allowChanged: ['s1'],
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.doc, next)
+  assert.equal(result.baseRevision, 5)
+  assert.equal(result.applied[0].groupId, 'g-new')
+  assert.equal(result.skipped[0].reason, 'titleChanged')
+  assert.match(fetchImpl.calls[0].url, new RegExp(ORGANIZE_APPLY_PATH))
+})
+
+test('organizeApply stale and llm failures keep their codes and reason/docRevision', async () => {
+  const stale = fakeFetch(() =>
+    response(409, { ok: false, code: 'organize-stale', docRevision: 9, message: 'moved' }),
+  )
+  const staleResult = await createApi({ fetchImpl: stale, baseURI: 'http://x/' }).organizeApply({
+    profileId: 'default',
+    planId: 'p',
+    baseRevision: 5,
+    groups: [],
+    assignments: [],
+    allowChanged: [],
+  })
+  assert.equal(staleResult.ok, false)
+  assert.equal(staleResult.code, API_ERRORS.ORGANIZE_STALE)
+  assert.equal(staleResult.docRevision, 9)
+
+  const failed = fakeFetch(() =>
+    response(502, { ok: false, code: 'organize-llm-failed', reason: 'quota', message: 'quota' }),
+  )
+  const failedResult = await createApi({ fetchImpl: failed, baseURI: 'http://x/' }).organizeApply({
+    profileId: 'default',
+    planId: 'p',
+    baseRevision: 5,
+    groups: [],
+    assignments: [],
+    allowChanged: [],
+  })
+  assert.equal(failedResult.code, API_ERRORS.ORGANIZE_LLM_FAILED)
+  assert.equal(failedResult.reason, 'quota')
+
+  const expired = fakeFetch(() => response(409, { ok: false, code: 'organize-plan-expired', message: 'gone' }))
+  const expiredResult = await createApi({ fetchImpl: expired, baseURI: 'http://x/' }).organizeApply({
+    profileId: 'default',
+    planId: 'p',
+    baseRevision: 5,
+    groups: [],
+    assignments: [],
+    allowChanged: [],
+  })
+  assert.equal(expiredResult.code, API_ERRORS.ORGANIZE_PLAN_EXPIRED)
+})
+
+test('organizeCancel posts only the planId and is idempotent', async () => {
+  const fetchImpl = fakeFetch((url, init) => {
+    assert.equal(url, 'http://x/dsh-session-grove/organize/cancel')
+    assert.deepEqual(JSON.parse(init.body), { planId: 'plan-1' })
+    return response(200, { ok: true })
+  })
+  const result = await createApi({ fetchImpl, baseURI: 'http://x/' }).organizeCancel({ planId: 'plan-1' })
+  assert.equal(result.ok, true)
+  assert.match(fetchImpl.calls[0].url, new RegExp(ORGANIZE_CANCEL_PATH))
+})
+
+test('the organize surface never exposes a signal route', () => {
+  for (const path of [
+    LOAD_PATH,
+    COMMIT_PATH,
+    ORGANIZE_STATUS_PATH,
+    ORGANIZE_ESTIMATE_PATH,
+    ORGANIZE_PLAN_PATH,
+    ORGANIZE_APPLY_PATH,
+    ORGANIZE_CANCEL_PATH,
+  ]) {
+    assert.equal(path.includes('signal'), false)
+  }
 })

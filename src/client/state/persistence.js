@@ -38,6 +38,23 @@ export const ENTRY_HINT_KEY = 'dsh-session-grove.entry.v1'
 /** Host default profile id (mirrors `src/host/constants.js` on the wire). */
 export const DEFAULT_PROFILE_ID = 'default'
 
+/** Per-profile grouping-logic memory for smart organize (spec §3.6). */
+export const ORGANIZE_LOGIC_KEY = 'dsh-session-grove.organize.logic.v1'
+/** Per-profile first-use acknowledgement for smart organize (spec §3.13). */
+export const ORGANIZE_ONBOARDED_KEY = 'dsh-session-grove.organize.onboarded.v1'
+/** Cross-window single-task lock record for smart organize (spec §3.12). */
+export const ORGANIZE_LOCK_KEY = 'dsh-session-grove.organize.lock.v1'
+
+/** Valid `logic.preset` values (spec §3.6); `''` means "no preset". */
+export const ORGANIZE_LOGIC_PRESETS = Object.freeze([
+  '',
+  'project-stage',
+  'work-item',
+  'topic',
+  'time',
+  'existing-only',
+])
+
 /** Safe localStorage accessor (SSR / tests / disabled storage return null). */
 export const safeStorage = () => {
   try {
@@ -222,6 +239,83 @@ export const readEntryHintDone = (storage = safeStorage()) => {
 export const writeEntryHintDone = (storage = safeStorage()) => {
   try {
     storage?.setItem(ENTRY_HINT_KEY, '1')
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Normalize one grouping-logic value; invalid presets fall back to "no preset". */
+const normalizeOrganizeLogic = (value) => {
+  const preset = ORGANIZE_LOGIC_PRESETS.includes(value?.preset) ? value.preset : ''
+  const text = typeof value?.text === 'string' ? value.text.slice(0, 500) : ''
+  return { preset, text }
+}
+
+/** Read the whole grouping-logic table (`{[profileId]: {preset, text}}`). */
+export const readOrganizeLogicTable = (storage = safeStorage()) => {
+  try {
+    const raw = storage?.getItem(ORGANIZE_LOGIC_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const table = {}
+    for (const [profileId, value] of Object.entries(parsed)) {
+      if (!profileId) continue
+      const logic = normalizeOrganizeLogic(value)
+      if (logic.preset !== '' || logic.text !== '') table[profileId] = logic
+    }
+    return table
+  } catch {
+    return {}
+  }
+}
+
+/** Read one profile's grouping logic; missing entries mean "no preset, no text". */
+export const readOrganizeLogic = (storage = safeStorage(), profileId = DEFAULT_PROFILE_ID) => {
+  const table = readOrganizeLogicTable(storage)
+  return table[profileId] ?? { preset: '', text: '' }
+}
+
+/** Persist one profile's grouping logic, preserving every other profile's entry. */
+export const writeOrganizeLogic = (logic, storage = safeStorage(), profileId = DEFAULT_PROFILE_ID) => {
+  try {
+    const table = readOrganizeLogicTable(storage)
+    const normalized = normalizeOrganizeLogic(logic)
+    if (normalized.preset === '' && normalized.text === '') delete table[profileId]
+    else table[profileId] = normalized
+    storage?.setItem(ORGANIZE_LOGIC_KEY, JSON.stringify(table))
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Whether the smart-organize first-use explanation was acknowledged for a
+ * profile (spec §3.13). Per-profile so a fresh profile sees it again.
+ */
+export const readOrganizeOnboarded = (storage = safeStorage(), profileId = DEFAULT_PROFILE_ID) => {
+  try {
+    const raw = storage?.getItem(ORGANIZE_ONBOARDED_KEY)
+    if (!raw) return false
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
+    return parsed[profileId] === true
+  } catch {
+    return false
+  }
+}
+
+/** Persist the first-use acknowledgement for one profile (best effort). */
+export const writeOrganizeOnboarded = (storage = safeStorage(), profileId = DEFAULT_PROFILE_ID) => {
+  try {
+    const raw = storage?.getItem(ORGANIZE_ONBOARDED_KEY)
+    let table = {}
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) table = parsed
+    }
+    table[profileId] = true
+    storage?.setItem(ORGANIZE_ONBOARDED_KEY, JSON.stringify(table))
   } catch {
     /* ignore */
   }

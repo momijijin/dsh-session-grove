@@ -1,0 +1,362 @@
+/**
+ * Auto-organize candidate enumeration (spec §3.2).
+ *
+ * One `sessionQuery.listSessions()` call plus in-memory projection reads: live
+ * rows use `sessionProjections.snapshot` / `stateOf` / `sessionTitle.get` and
+ * `session.seq`; cold rows use `sessionProjectionCache.cachedSnapshot` /
+ * `cachedPredecessorTitle` and `sessionPersistence.stat`. Session logs are
+ * never read — `readTitleSnapshots`, `readSession` and `open().read()` are
+ * deliberately absent (spec §1.2 / §3.2, test-pinned).
+ *
+ * Capability probing is fail-closed: a missing service yields a stable reason
+ * instead of an empty candidate list (never "0 candidates").
+ */
+
+import {
+  classifyCandidate,
+  deriveUpdatedAt,
+  firstTextOf,
+  isEligibleCandidate,
+  runAvailable,
+  summarizeCounts,
+} from '../core/organize-candidates.js'
+import { fingerprintOf } from '../core/organize-reconcile.js'
+import { emptyDoc } from '../shared/model.js'
+import { probeLlm } from './organize-llm.js'
+
+/** Projection units read per session; never includes `titleInput` (no wire). */
+const PROJECTION_KEYS = Object.freeze(['title', 'turnOutline', 'sessionStats', 'sessionListMetadata'])
+
+const serviceOf = (getService, name) => {
+  try {
+    return getService(name) ?? null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Full capability probe: the four LLM layers plus every host service the
+ * organizer needs (spec §3.13). Returns `{available, reason, model}` and never
+ * throws. `no-projections` here means the projection *service* is missing; the
+ * projection-row variant is produced by enumeration (`no-projections` too).
+ *
+ * @param {(name: string) => any} getService
+ */
+export const probeOrganize = async (getService) => {
+  const llm = await probeLlm(getService)
+  if (!llm.available) return { available: false, reason: llm.reason, model: null }
+  const model = llm.model
+  const unavailable = (reason) => ({ available: false, reason, model })
+  const query = serviceOf(getService, 'sessionQuery')
+  if (typeof query?.listSessions !== 'function') return unavailable('no-query')
+  const sessions = serviceOf(getService, 'sessions')
+  if (typeof sessions?.get !== 'function') return unavailable('no-query')
+  const cache = serviceOf(getService, 'sessionProjectionCache')
+  if (typeof cache?.cachedSnapshot !== 'function' || typeof cache?.cachedPredecessorTitle !== 'function') {
+    return unavailable('no-cache')
+  }
+  const projections = serviceOf(getService, 'sessionProjections')
+  if (typeof projections?.snapshot !== 'function' || typeof projections?.stateOf !== 'function') {
+    return unavailable('no-projections')
+  }
+  const agents = serviceOf(getService, 'agents')
+  if (typeof agents?.get !== 'function') return unavailable('no-agent')
+  const registry = serviceOf(getService, 'workspaceRegistry')
+  if (!Array.isArray(registry?.archivedSessionIds)) return unavailable('no-registry')
+  return { available: true, reason: null, model }
+}
+
+/**
+ * Enumerator over one profile manager. `enumerate()` returns the candidate
+ * snapshot plus `all`, the header-keyed reconciliation view (spec §3.10).
+ *
+ * @param {{profileManager: object, getService: (name: string) => any}} options
+ */
+export const createOrganizeEnumerator = ({ profileManager, getService } = {}) => {
+  const titleOf = (liveSession, projection) => {
+    if (liveSession !== null && liveSession !== undefined) {
+      try {
+        const title = serviceOf(getService, 'sessionTitle')?.get?.(liveSession)?.title
+        if (typeof title === 'string') return title
+      } catch {
+        /* title service is optional (spec §3.2 degradation) */
+      }
+    }
+    const projected = projection?.values?.title
+    return typeof projected === 'string' ? projected : null
+  }
+
+  const predecessorTitleOf = (header) => {
+    try {
+      const predecessor = serviceOf(getService, 'sessionProjectionCache')?.cachedPredecessorTitle?.(header)
+      const title = predecessor?.values?.title
+      return typeof title === 'string' ? title : null
+    } catch {
+      return null
+    }
+  }
+
+  const coldStatOf = (sessionId) => {
+    const persistence = serviceOf(getService, 'sessionPersistence')
+    if (typeof persistence?.stat !== 'function') return undefined
+    try {
+      return persistence.stat(sessionId) ?? undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  const liveSessionOf = (sessionId) => {
+    try {
+      return serviceOf(getService, 'sessions')?.get?.(sessionId) ?? null
+    } catch {
+      return null
+    }
+  }
+
+  const liveProjectionOf = (liveSession) => {
+    try {
+      return serviceOf(getService, 'sessionProjections')?.snapshot?.(liveSession, PROJECTION_KEYS) ?? undefined
+    } catch {
+      // A live expand failure means "cannot tell", never "empty" (spec §3.2).
+      return undefined
+    }
+  }
+
+  const coldProjectionOf = (header) => {
+    try {
+      return serviceOf(getService, 'sessionProjectionCache')?.cachedSnapshot?.(header, PROJECTION_KEYS) ?? undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  const firstTextOfRow = (liveSession, outlinePrompt) => {
+    let raw
+    if (liveSession !== null && liveSession !== undefined) {
+      try {
+        raw = serviceOf(getService, 'sessionProjections')?.stateOf?.(liveSession, 'titleInput')?.first?.text
+      } catch {
+        raw = undefined
+      }
+    }
+    return firstTextOf({ live: liveSession !== null && liveSession !== undefined, rawFirstText: raw, outlinePrompt })
+  }
+
+  const runningOf = (sessionId) => {
+    try {
+      return serviceOf(getService, 'agents')?.get?.(sessionId)?.status === 'running'
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * @param {{mode?: 'quick'|'deep', hint?: object, probe?: object}} options
+   */
+  const enumerate = async ({ mode = 'quick', hint = {}, probe: knownProbe } = {}) => {
+    const capability = knownProbe ?? (await probeOrganize(getService))
+    const profileId = await profileManager.activeId()
+    if (!capability.available) {
+      return {
+        available: false,
+        reason: capability.reason,
+        model: capability.model,
+        profileId,
+        doc: null,
+        docRevision: null,
+        counts: null,
+        candidates: [],
+        all: new Map(),
+      }
+    }
+    const peek = await profileManager.peekFor(profileId)
+    let doc
+    let docRevision
+    if (peek.kind === 'ok') {
+      doc = peek.doc
+      docRevision = peek.revision
+    } else if (peek.kind === 'missing') {
+      doc = emptyDoc()
+      docRevision = 0
+    } else {
+      return {
+        available: false,
+        reason: 'profile-unavailable',
+        model: capability.model,
+        profileId,
+        doc: null,
+        docRevision: null,
+        counts: null,
+        candidates: [],
+        all: new Map(),
+      }
+    }
+    let archivedIds
+    try {
+      archivedIds = serviceOf(getService, 'workspaceRegistry')?.archivedSessionIds
+    } catch {
+      archivedIds = undefined
+    }
+    if (!Array.isArray(archivedIds)) {
+      // Fail closed: treating a missing registry as "no archived sessions"
+      // would silently re-organize archived conversations (spec §3.2/§3.16).
+      return {
+        available: false,
+        reason: 'no-registry',
+        model: capability.model,
+        profileId,
+        doc,
+        docRevision,
+        counts: null,
+        candidates: [],
+        all: new Map(),
+      }
+    }
+    let records
+    try {
+      records = await serviceOf(getService, 'sessionQuery')?.listSessions?.()
+    } catch {
+      records = null
+    }
+    if (!Array.isArray(records)) {
+      return {
+        available: false,
+        reason: 'no-query',
+        model: capability.model,
+        profileId,
+        doc,
+        docRevision,
+        counts: null,
+        candidates: [],
+        all: new Map(),
+      }
+    }
+    const assigned = new Map()
+    for (const group of doc.groups) {
+      for (const sessionId of Array.isArray(group.sessionIds) ? group.sessionIds : []) {
+        if (!assigned.has(sessionId)) assigned.set(sessionId, group.id)
+      }
+    }
+    const archived = new Set(archivedIds.filter((id) => typeof id === 'string' && id !== ''))
+    const rows = []
+    const candidates = []
+    const all = new Map()
+    let running = 0
+    for (const record of records) {
+      const header = record?.header
+      if (header === null || typeof header !== 'object' || typeof header.id !== 'string') continue
+      const id = header.id
+      const live = record.live === true
+      const groupId = assigned.get(id) ?? null
+      const archivedFlag = archived.has(id)
+      if (!isEligibleCandidate({ origin: header.origin, archived: archivedFlag, assigned: groupId !== null })) {
+        all.set(id, {
+          exists: true,
+          origin: header.origin ?? null,
+          archived: archivedFlag,
+          groupId,
+          title: null,
+          fingerprint: null,
+          live,
+        })
+        continue
+      }
+      const liveSession = live ? liveSessionOf(id) : null
+      const isLive = live && liveSession !== null
+      const projection = isLive ? liveProjectionOf(liveSession) : coldProjectionOf(header)
+      const liveSnapshotFailed = isLive && projection === undefined
+      const stat = isLive ? undefined : coldStatOf(id)
+      const title = isLive
+        ? titleOf(liveSession, projection)
+        : titleOf(null, projection) ?? predecessorTitleOf(header)
+      const outline = projection?.values?.turnOutline?.turns
+      const turns = Array.isArray(outline) ? outline : []
+      const stats = projection?.values?.sessionStats
+      const blank = projection?.values?.sessionListMetadata?.blank
+      const fingerprint = fingerprintOf({
+        mode,
+        title,
+        live: isLive,
+        seq: isLive ? liveSession?.seq : undefined,
+        stat,
+      })
+      all.set(id, {
+        exists: true,
+        origin: header.origin ?? null,
+        archived: archivedFlag,
+        groupId,
+        title,
+        fingerprint,
+        live: isLive,
+      })
+      const classification = classifyCandidate({
+        live: isLive,
+        liveSnapshotFailed,
+        blank,
+        hasOutlineRow: projection?.values?.turnOutline !== undefined,
+        hasStatsRow: stats !== undefined,
+        outlineTurns: turns.length,
+        statsTurns: Number.isFinite(stats?.turns) ? stats.turns : undefined,
+        coldStat: stat,
+      })
+      rows.push(classification)
+      if (classification.kind !== 'candidate') continue
+      const runningFlag = runningOf(id)
+      if (runningFlag) running += 1
+      const text = firstTextOfRow(isLive ? liveSession : null, turns[0]?.prompt ?? '')
+      candidates.push({
+        id,
+        title,
+        live: isLive,
+        turns: Number.isFinite(stats?.turns) ? stats.turns : turns.length,
+        steps: Number.isFinite(stats?.steps) ? stats.steps : 0,
+        firstText: text.text,
+        firstTextSource: text.source,
+        firstTextDegraded: text.degraded,
+        current: id === hint.currentSessionId,
+        running: runningFlag,
+        cwd: typeof header.cwd === 'string' ? header.cwd : null,
+        updatedAt: deriveUpdatedAt({
+          createdAt: header.createdAt,
+          lastPromptAt: projection?.values?.sessionListMetadata?.lastPromptAt,
+          hintedAt: hint.updatedAtById?.[id],
+        }),
+        groupId: null,
+        archived: false,
+        fingerprint,
+        outlineHead: turns[0] ?? null,
+        outlineTail: turns.length > 1 ? turns[turns.length - 1] : null,
+      })
+    }
+    const counts = { ...summarizeCounts(rows), groups: doc.groups.length, running }
+    const verdict = runAvailable(counts)
+    if (!verdict.available) {
+      return {
+        available: false,
+        reason: verdict.reason,
+        model: capability.model,
+        profileId,
+        doc,
+        docRevision,
+        counts,
+        candidates: [],
+        all,
+      }
+    }
+    return {
+      available: true,
+      reason: null,
+      model: capability.model,
+      profileId,
+      doc,
+      docRevision,
+      counts,
+      candidates,
+      all,
+    }
+  }
+
+  return { probe: () => probeOrganize(getService), enumerate }
+}

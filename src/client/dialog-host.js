@@ -9,6 +9,7 @@ import { dialogConfirmPayload, initialDialogSelection, isSelectionDialog, select
 import { MAX_GROUP_NAME, PLUGIN_VERSION } from '../shared/constants.js'
 import { isColorHex } from '../shared/model.js'
 import { DIALOG_KEYS, groupDialogBody } from './dialog-bodies.js'
+import { OrganizeDialog } from './organize-dialog.js'
 import { centeredDialogRect, clampDialogRect, dialogRectFromElement, dragDialogRect, readDialogGeometries, resolveDialogRect, resizeDialogRect, saveDialogGeometry } from './dialog-geometry.js'
 import { createDialogGestureFrame } from './dialog-frame.js'
 import { createFrameBatch } from './frame-batch.js'
@@ -135,8 +136,23 @@ export const DialogHost = ({ store, props, sessionsById }) => {
 
   useEffect(() => {
     if (!dialog) return undefined
+    const dialogIsOrganize = dialogKind === 'organize'
+    // SPEC §3.12: closing the organize modal is a cancellation (confirm first
+    // while a run is in flight); never drop the dialog without releasing the
+    // lock/plan through the controller. The shell closes any open dialog from
+    // its own document-capture Escape listener and same-node listeners ignore
+    // stopPropagation, so organize Escape is captured one level earlier on
+    // window and stopped before the document listeners run. Non-organize
+    // dialogs keep the previous document-capture behavior.
+    const onWindowEscape = (event) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      rt()?.organize?.requestClose?.()
+    }
     const onKeyDown = (event) => {
       if (event.key === 'Escape') {
+        if (dialogIsOrganize) return
         event.preventDefault()
         event.stopPropagation()
         // SPEC §9.5: the rename/archive confirm dialogs return to the manage
@@ -170,7 +186,11 @@ export const DialogHost = ({ store, props, sessionsById }) => {
       }
     }
     globalThis.document?.addEventListener('keydown', onKeyDown, true)
-    return () => globalThis.document?.removeEventListener('keydown', onKeyDown, true)
+    if (dialogIsOrganize) globalThis.addEventListener?.('keydown', onWindowEscape, true)
+    return () => {
+      globalThis.document?.removeEventListener('keydown', onKeyDown, true)
+      if (dialogIsOrganize) globalThis.removeEventListener?.('keydown', onWindowEscape, true)
+    }
   }, [dialog])
 
   // Measure the natural dialog once when there is no saved geometry; after that
@@ -464,6 +484,9 @@ export const DialogHost = ({ store, props, sessionsById }) => {
     perfSample('dialogRenderMs', perfNow() - perfRenderStart)
   }
   if (!dialog) return null
+  // Smart organize owns a self-contained full-screen modal (no drag/resize,
+  // whole-view lock through the backdrop); the generic chrome below is skipped.
+  if (dialogKind === 'organize') return h(OrganizeDialog, { store, t })
   const close = () => {
     // SPEC §9.5: cancel/Escape on the rename/archive confirm returns to manage.
     dispatch('dialog', {

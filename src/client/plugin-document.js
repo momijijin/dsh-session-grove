@@ -175,6 +175,13 @@ export const createDocumentSync = ({ store, api, queue, diag, onProfileUnavailab
   const isPending = () => queue?.isPending() === true
 
   /**
+   * Drain every queued/in-flight optimistic write (spec §3.10): smart organize
+   * calls this before reading the revision that becomes the plan snapshot and
+   * again before the apply request, so `baseRevision` matches the applied doc.
+   */
+  const flushOptimistic = () => queue?.flush() ?? Promise.resolve()
+
+  /**
    * Store-publish hook owned by the host mount wiring: an optimistic write that
    * settles may have left a deferred refresh behind.
    */
@@ -221,6 +228,7 @@ export const createDocumentSync = ({ store, api, queue, diag, onProfileUnavailab
     commitDoc,
     commitOptimistic,
     isPending,
+    flushOptimistic,
     onStorePublish,
     applyEpoch,
     invalidate,

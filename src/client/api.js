@@ -28,6 +28,16 @@ export const PROFILES_RENAME_PATH = 'dsh-session-grove/profiles/rename'
 export const PROFILES_ARCHIVE_PATH = 'dsh-session-grove/profiles/archive'
 /** Activate route (SPEC §5.8). */
 export const PROFILES_ACTIVATE_PATH = 'dsh-session-grove/profiles/activate'
+/** Smart-organize capability/count probe (spec §3.15). */
+export const ORGANIZE_STATUS_PATH = 'dsh-session-grove/organize/status'
+/** Smart-organize cost estimate (no model call). */
+export const ORGANIZE_ESTIMATE_PATH = 'dsh-session-grove/organize/estimate'
+/** Smart-organize plan generation (may call the host model). */
+export const ORGANIZE_PLAN_PATH = 'dsh-session-grove/organize/plan'
+/** Smart-organize apply: returns the next candidate doc, never writes it. */
+export const ORGANIZE_APPLY_PATH = 'dsh-session-grove/organize/apply'
+/** Smart-organize plan release (profile-agnostic, idempotent). */
+export const ORGANIZE_CANCEL_PATH = 'dsh-session-grove/organize/cancel'
 
 /** Error codes surfaced to the shell (all non-ok outcomes). */
 export const API_ERRORS = Object.freeze({
@@ -50,6 +60,14 @@ export const API_ERRORS = Object.freeze({
   PROFILE_NAME_DUPLICATE: 'profile-name-duplicate',
   REGISTRY_UNHEALTHY: 'registry-unhealthy',
   PROFILE_IN_USE: 'profile-in-use',
+  // Smart-organize surface (spec §3.15); host codes pass through unchanged.
+  ORGANIZE_DISABLED: 'organize-disabled',
+  ORGANIZE_UNAVAILABLE: 'organize-unavailable',
+  ORGANIZE_TOO_LARGE: 'organize-too-large',
+  ORGANIZE_STALE: 'organize-stale',
+  ORGANIZE_PLAN_EXPIRED: 'organize-plan-expired',
+  ORGANIZE_INVALID: 'organize-invalid',
+  ORGANIZE_LLM_FAILED: 'organize-llm-failed',
 })
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -87,6 +105,8 @@ const ERROR_DETAIL_FIELDS = Object.freeze([
   'field',
   'unarchivedCount',
   'version',
+  // Smart-organize failures carry the reconcile revision and the upstream reason.
+  'docRevision',
 ])
 
 const errorDetail = (body) => {
@@ -199,7 +219,7 @@ export const createApi = ({
   }
 
   /** Classify one profile-route response (all success shapes differ from /load). */
-  const classifyProfile = (raw) => {
+  const classifyPayload = (raw) => {
     if (raw.networkError) return { ok: false, code: API_ERRORS.NETWORK, message: raw.networkError }
     const body = isObject(raw.body) ? raw.body : null
     if (body === null) {
@@ -248,7 +268,7 @@ export const createApi = ({
   const listProfiles = async ({ includeArchived = false } = {}) => {
     const path = includeArchived ? `${PROFILES_PATH}?includeArchived=1` : PROFILES_PATH
     const raw = await getJson(path)
-    const result = classifyProfile(raw)
+    const result = classifyPayload(raw)
     if (!result.ok && result.code === API_ERRORS.NOT_JSON && raw.status === 404) {
       // Old host: the profile surface was never registered. This is a normal
       // single-profile downgrade, not an error to show in the main view.
@@ -260,24 +280,95 @@ export const createApi = ({
   /** GET one read-only profile preview plus its TOCTOU token (SPEC §5.4). */
   const previewProfile = async (id) => {
     const path = `${PROFILES_PREVIEW_PATH}?id=${encodeURIComponent(String(id ?? ''))}`
-    return classifyProfile(await getJson(path))
+    return classifyPayload(await getJson(path))
   }
 
   /** POST save-as; the host clones the active document and activates the copy. */
   const createProfile = async ({ name, baseRevision } = {}) =>
-    classifyProfile(await postJson(PROFILES_CREATE_PATH, { baseRevision, name }))
+    classifyPayload(await postJson(PROFILES_CREATE_PATH, { baseRevision, name }))
 
   /** POST rename. */
   const renameProfile = async ({ id, name, baseRevision } = {}) =>
-    classifyProfile(await postJson(PROFILES_RENAME_PATH, { id, name, baseRevision }))
+    classifyPayload(await postJson(PROFILES_RENAME_PATH, { id, name, baseRevision }))
 
   /** POST archive (the host keeps the file; only `archivedAt` changes). */
   const archiveProfile = async ({ id, baseRevision } = {}) =>
-    classifyProfile(await postJson(PROFILES_ARCHIVE_PATH, { id, baseRevision }))
+    classifyPayload(await postJson(PROFILES_ARCHIVE_PATH, { id, baseRevision }))
 
   /** POST activate with the preview token (SPEC §5.8). */
   const activateProfile = async ({ id, previewToken } = {}) =>
-    classifyProfile(await postJson(PROFILES_ACTIVATE_PATH, { id, previewToken }))
+    classifyPayload(await postJson(PROFILES_ACTIVATE_PATH, { id, previewToken }))
 
-  return { load, commit, listProfiles, previewProfile, createProfile, renameProfile, archiveProfile, activateProfile, url }
+  // --- smart organize (spec §3.15) -----------------------------------------
+  // The host validates all five body shapes; the client only builds the
+  // documented payload and forwards the stable error codes unchanged.
+  /** GET the organize capability probe, model pair and live counts. */
+  const organizeStatus = async () => classifyPayload(await getJson(ORGANIZE_STATUS_PATH))
+
+  /** POST the cost estimate for one mode/logic combination. */
+  const organizeEstimate = async ({ profileId, mode, logic, updatedAtById, currentSessionId } = {}) =>
+    classifyPayload(
+      await postJson(ORGANIZE_ESTIMATE_PATH, {
+        profileId,
+        mode,
+        logic,
+        ...(updatedAtById === undefined ? {} : { updatedAtById }),
+        ...(currentSessionId === undefined ? {} : { currentSessionId }),
+      }),
+    )
+
+  /** POST a plan request; `runId` lets a deep retry reuse cached summaries. */
+  const organizePlan = async ({
+    profileId,
+    mode,
+    logic,
+    allowOverLimit,
+    updatedAtById,
+    currentSessionId,
+    runId,
+  } = {}) =>
+    classifyPayload(
+      await postJson(ORGANIZE_PLAN_PATH, {
+        profileId,
+        mode,
+        logic,
+        allowOverLimit: allowOverLimit === true,
+        ...(updatedAtById === undefined ? {} : { updatedAtById }),
+        ...(currentSessionId === undefined ? {} : { currentSessionId }),
+        ...(typeof runId === 'string' && runId !== '' ? { runId } : {}),
+      }),
+    )
+
+  /** POST an apply request; the host returns the next doc and never writes it. */
+  const organizeApply = async ({ profileId, planId, baseRevision, groups, assignments, allowChanged } = {}) =>
+    classifyPayload(
+      await postJson(ORGANIZE_APPLY_PATH, {
+        profileId,
+        planId,
+        baseRevision,
+        groups: Array.isArray(groups) ? groups : [],
+        assignments: Array.isArray(assignments) ? assignments : [],
+        allowChanged: Array.isArray(allowChanged) ? allowChanged : [],
+      }),
+    )
+
+  /** POST release one cached plan (idempotent, profile-agnostic). */
+  const organizeCancel = async ({ planId } = {}) => classifyPayload(await postJson(ORGANIZE_CANCEL_PATH, { planId }))
+
+  return {
+    load,
+    commit,
+    listProfiles,
+    previewProfile,
+    createProfile,
+    renameProfile,
+    archiveProfile,
+    activateProfile,
+    organizeStatus,
+    organizeEstimate,
+    organizePlan,
+    organizeApply,
+    organizeCancel,
+    url,
+  }
 }

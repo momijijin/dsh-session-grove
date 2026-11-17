@@ -31,7 +31,7 @@ import { createChangeHub } from './host/change-hub.js'
 import { removeManagedSkill, repairManagedSkill } from './host/skill-install.js'
 import { createControlTool } from './host/tool.js'
 import { inspectStorageHealth } from './host/storage-health.js'
-import { HOST_REQUIRED, SUPPORTED_DSH_RANGE, compatibilityReport, detectHostCapabilities } from './adapters/dsh-capabilities.js'
+import { HOST_ORGANIZE_REQUIRED, HOST_REQUIRED, SUPPORTED_DSH_RANGE, compatibilityReport, detectHostCapabilities } from './adapters/dsh-capabilities.js'
 import { resolveDshVersion, selectDshAdapter } from './adapters/dsh-selector.js'
 import { PLUGIN_VERSION, PERF_MEASURE_BUILD } from './shared/constants.js'
 
@@ -75,6 +75,14 @@ export const Config = z.object({
     .default(false)
     .volatile()
     .description('Enable the local perf capture route (off by default; the client needs its own opt-in too)'),
+  // 0.4.0-beta.67 auto-organize (spec §3.13): default off, volatile so the
+  // settings card can toggle it without a restart. Turning it off disables the
+  // entry point; the routes stay mounted and answer 403 organize-disabled.
+  organize: z
+    .boolean()
+    .default(false)
+    .volatile()
+    .description('Enable AI organize (host model calls, preview then one commit); default off'),
 })
 
 /**
@@ -183,6 +191,7 @@ export const apply = (ctx, config = {}) => {
     controlApiEnabled: () => readFlag('controlApi'),
     controlDestructiveEnabled: () => readFlag('controlDestructive'),
     controlSessionsEnabled: () => readFlag('controlSessions'),
+    organizeEnabled: () => readFlag('organize'),
     controlToken,
     skillDshHome: dshHome,
     changeHub,
@@ -201,6 +210,7 @@ export const apply = (ctx, config = {}) => {
     const probe = probeConnection(ctx)
     const liveHostCapabilities = detectHostCapabilities(ctx)
     const liveHostCompatibility = compatibilityReport(liveHostCapabilities, requiredHost)
+    const organizeCompatibility = compatibilityReport(liveHostCapabilities, HOST_ORGANIZE_REQUIRED)
     let storageHealth
     try {
       storageHealth = await inspectStorageHealth(record.filePath)
@@ -229,6 +239,10 @@ export const apply = (ctx, config = {}) => {
         required: [...requiredHost],
         compatibility: liveHostCompatibility,
         startupCompatibility: hostCompatibility,
+        organize: {
+          required: [...HOST_ORGANIZE_REQUIRED],
+          compatibility: organizeCompatibility,
+        },
         connection: probe.connection === undefined ? 'deferred' : 'present',
         webServerPort: Number.isInteger(ctx?.webServer?.port) ? ctx.webServer.port : null,
       },

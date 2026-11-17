@@ -30,6 +30,7 @@ import { dirname } from 'node:path'
 import { repairManagedSkill } from './skill-install.js'
 import { registerSessionRoutes } from './session-routes.js'
 import { registerControlRoutes } from './control-routes.js'
+import { registerOrganizeRoutes } from './organize-routes.js'
 import { registerProfileRoutes } from './profile-routes.js'
 import { COMMIT_PATH, DEBUG_PATH, DIAGNOSTICS_PATH, LOAD_PATH, MAX_BODY_BYTES, MAX_CONTROL_BODY_BYTES, MAX_DIAGNOSTICS_BODY_BYTES, MAX_DIAGNOSTICS_FILE_BYTES, MAX_PERF_BODY_BYTES, MAX_PERF_FILE_BYTES, PERF_PATH, SKILL_REPAIR_PATH, DEFAULT_PROFILE_ID } from './constants.js'
 import { fenceRequest, probeConnection } from './fence.js'
@@ -111,6 +112,9 @@ export const registerRoutes = (ctx, store, options = {}) => {
   const controlDestructiveEnabled = () => (typeof options.controlDestructiveEnabled === 'function' ? options.controlDestructiveEnabled() === true : options.controlDestructiveEnabled === true)
   const controlSessionsEnabled = () => (typeof options.controlSessionsEnabled === 'function' ? options.controlSessionsEnabled() === true : options.controlSessionsEnabled === true)
   const skillDshHome = typeof options.skillDshHome === 'string' && options.skillDshHome.length > 0 ? options.skillDshHome : null
+  const organizeEnabled = () =>
+    typeof options.organizeEnabled === 'function' ? options.organizeEnabled() === true : options.organizeEnabled === true
+  const now = typeof options.now === 'function' ? options.now : () => Date.now()
   const changeHub = options.changeHub ?? null
   const publishChange = (revision, source, profileId = DEFAULT_PROFILE_ID) => {
     try {
@@ -622,6 +626,19 @@ export const registerRoutes = (ctx, store, options = {}) => {
     `dsh-session-grove: POST ${DEBUG_PATH}`,
   )
 
+  // 0.4.0-beta.67 auto-organize: mounted after the debug probe and before the
+  // control surface (plan §2.2). The routes stay registered and read the
+  // `organize` config flag per request, exactly like the perf capture.
+  const organizeRoutes = registerOrganizeRoutes({
+    register,
+    profileManager,
+    getService,
+    organizeEnabled,
+    fenceDenied,
+    effect: (body, label) => ctx.effect(body, label),
+    now,
+  })
+
   let controlStatePath = null
   let controlCatalogPath = null
   let controlDoctorPath = null
@@ -747,6 +764,11 @@ const sessionRoutes = registerSessionRoutes({
       perfPath,
       ...(eventsPath === null ? [] : [eventsPath]),
       debugPath,
+      organizeRoutes.statusPath,
+      organizeRoutes.estimatePath,
+      organizeRoutes.planPath,
+      organizeRoutes.applyPath,
+      organizeRoutes.cancelPath,
       ...(controlDoctorPath === null ? [] : [controlDoctorPath]),
       ...(controlStatePath === null ? [] : [controlStatePath, controlCatalogPath, controlResolvePath, controlPlanPath, controlApplyPath]),
       ...(sessionInspectPath === null ? [] : [sessionInspectPath, sessionRenamePath, sessionArchivePath]),

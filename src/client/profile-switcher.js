@@ -8,7 +8,7 @@
 import { createElement, useEffect, useRef } from 'react'
 import { clientRuntime as rt } from '../adapters/client-runtime.js'
 import { MAX_PROFILES } from '../shared/profile-limits.js'
-import { renderGlyph } from './icons.js'
+import { renderGlyph, renderIcon } from './icons.js'
 import { useFloatingPanel } from './floating-panel.js'
 import { StatusSpinner, TextButton } from './components-primitives.js'
 import { profileLabel, recoverProfile } from './profile-switch.js'
@@ -63,6 +63,9 @@ const ProfileMenu = ({ store, handlers, open = false, onOpenChange, onBeforeOpen
   useEffect(() => {
     if (!open) return
     rt()?.refreshProfiles?.({ background: true })
+    // Smart-organize capability/count probe (spec §3.13): re-probe on every
+    // open so a host that gained/lost a model updates the entry tooltip.
+    rt()?.organize?.refreshStatus?.()
   }, [open])
   if (!available) return null
   const closePopover = () => {
@@ -262,6 +265,81 @@ const ProfilePopover = ({ store, handlers, onClose, triggerRef }) => {
       )
     )
   }
+  // SPEC §3.14: two smart-organize rows below the profile list and above the
+  // footer, after a menu separator. The entry always renders; the disabled
+  // matrix comes from the controller snapshot and drives title/aria-disabled.
+  const runtime = rt()
+  const organizeSnapshot = runtime?.organize?.getSnapshot?.() ?? null
+  const organizeEntry = organizeSnapshot?.entry ?? null
+  const organizeDisabled = organizeEntry?.disabled === true
+  const organizeTitle = organizeDisabled
+    ? t(organizeEntry.key ?? 'organize.disabled.noService', organizeEntry.params ?? undefined)
+    : t('organize.entry')
+  const undoSnapshot = organizeSnapshot?.undo ?? null
+  const undoDisabled = undoSnapshot?.available !== true
+  const undoTitle = undoDisabled ? t('organize.undoUnavailable') : t('organize.undoEntry')
+  children.push(
+    h('div', {
+      key: 'organize-separator',
+      class: 'dsg-menu-separator',
+      role: 'separator',
+      'data-testid': 'session-groups-profile-separator',
+    }),
+  )
+  children.push(
+    h(
+      'button',
+      {
+        key: 'organize-entry',
+        type: 'button',
+        role: 'menuitem',
+        class: 'dsg-profile-item dsg-profile-organize',
+        'data-testid': 'session-groups-organize-entry',
+        'aria-disabled': organizeDisabled ? 'true' : 'false',
+        title: organizeTitle,
+        ...(organizeDisabled ? { disabled: true, 'data-disabled': 'true' } : {}),
+        onClick: (event) => {
+          event.stopPropagation()
+          if (organizeDisabled) return
+          onClose?.({ restoreFocus: true })
+          runtime?.organize?.open?.()
+        },
+      },
+      h('span', { class: 'dsg-profile-item-icon', 'aria-hidden': 'true' }, renderIcon(h, 'bulb', 16)),
+      h(
+        'span',
+        { class: 'dsg-profile-item-text' },
+        h('span', { class: 'dsg-profile-item-label' }, t('organize.entry')),
+      ),
+    ),
+  )
+  children.push(
+    h(
+      'button',
+      {
+        key: 'organize-undo',
+        type: 'button',
+        role: 'menuitem',
+        class: 'dsg-profile-item dsg-profile-organize',
+        'data-testid': 'session-groups-organize-undo-entry',
+        'aria-disabled': undoDisabled ? 'true' : 'false',
+        title: undoTitle,
+        ...(undoDisabled ? { disabled: true, 'data-disabled': 'true' } : {}),
+        onClick: (event) => {
+          event.stopPropagation()
+          if (undoDisabled) return
+          onClose?.({ restoreFocus: true })
+          runtime?.organize?.undo?.()
+        },
+      },
+      h('span', { class: 'dsg-profile-item-icon', 'aria-hidden': 'true' }, renderGlyph(h, 'restore', 16)),
+      h(
+        'span',
+        { class: 'dsg-profile-item-text' },
+        h('span', { class: 'dsg-profile-item-label' }, t('organize.undoEntry')),
+      ),
+    ),
+  )
   // SPEC §9.2 footer (S7): save-as + manage sit below the divider. Both are
   // disabled for a degraded registry or while a switch/write is in flight; the
   // 20-profile cap only disables save-as (manage must stay reachable so a slot

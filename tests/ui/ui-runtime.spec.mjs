@@ -52,6 +52,10 @@ const uiModules = [
   'components-resize-handle.js',
   'dialog-host.js',
   'dialog-bodies.js',
+  'organize-dialog.js',
+  'organize-preview.js',
+  'organize-lock.js',
+  'organize-undo.js',
   'session-menu.js',
   'docs-card.js',
   'scroll-area.js',
@@ -69,7 +73,7 @@ const uiModules = [
 ]
 
 test('client UI modules execute under a test React peer', async () => {
-  assert.equal(uiModules.length, 28)
+  assert.equal(uiModules.length, 32)
   for (const file of uiModules) {
     const module = await import(new URL(`../../src/client/${file}`, import.meta.url))
     assert.ok(module && typeof module === 'object', `${file} did not load`)
@@ -1572,9 +1576,16 @@ test('single-line labels and menu rows keep a title and a label span', async () 
   assert.equal(optionLabels.length, 7)
   for (const label of optionLabels) assert.equal(label.props.title, label.props.children)
 
-  // 2) Profile rows: the visible label and the full title always agree.
+  // 2) Profile rows: the visible label and the full title always agree. The two
+  //    smart-organize rows below the list are not profile rows, so they are
+  //    filtered out by their own test id before the label check.
   const profile = ProfilePopover({ store: profileSnapshot(), handlers: {}, onClose: () => {} })
-  const profileLabels = flatten(profile).filter((node) => node.props?.class === 'dsg-profile-item-label')
+  const profileRows = flatten(profile).filter(
+    (node) => node.props?.['data-testid'] === 'session-groups-profile-item'
+  )
+  const profileLabels = profileRows.flatMap((row) =>
+    flatten(row).filter((node) => node.props?.class === 'dsg-profile-item-label')
+  )
   assert.equal(profileLabels.length, 2)
   for (const label of profileLabels) assert.equal(label.props.title, label.props.children)
 
@@ -1618,4 +1629,498 @@ test('single-line labels and menu rows keep a title and a label span', async () 
   )
   assert.equal(statusTriggers.length, 3)
   for (const trigger of statusTriggers) assert.equal(typeof trigger.props.title, 'string')
+})
+
+// ---------------------------------------------------------------------------
+// 0.4.0-beta.67 smart organize (spec §3.8/§3.12/§3.14)
+// ---------------------------------------------------------------------------
+const organizeItem = (sessionId, overrides = {}) => ({
+  sessionId,
+  title: `Title ${sessionId}`,
+  updatedAt: 1000,
+  current: false,
+  running: false,
+  confidence: 'high',
+  selected: true,
+  pending: false,
+  skipped: false,
+  allowed: false,
+  wasSelected: false,
+  blocked: false,
+  changed: false,
+  selectable: true,
+  target: { kind: 'new', ref: 'n1' },
+  reason: '',
+  warnings: [],
+  ...overrides,
+})
+
+const organizeSnapshot = (overrides = {}) => ({
+  state: 'idle',
+  open: true,
+  firstUse: false,
+  mode: 'quick',
+  logic: { preset: '', text: '' },
+  entry: { disabled: false, key: null, params: null },
+  model: { provider: 'deepseek', model: 'chat' },
+  counts: { eligibleTotal: 4, candidates: 3, empty: 1, unverified: 0, groups: 1 },
+  estimate: { calls: 1, inputTokens: 120, outputTokens: 20, totalTokens: 140, timeMs: 4000 },
+  usage: null,
+  overLimit: false,
+  confirm: null,
+  plan: {
+    planId: 'plan-1',
+    snapshot: { profileId: 'default', docRevision: 2, capturedAt: 1 },
+    estimate: null,
+    usage: { source: 'estimated' },
+    warnings: [],
+  },
+  preview: {
+    groups: [],
+    existing: [],
+    pending: [],
+    warnings: [],
+    empty: false,
+    logicUsed: 'T:organize.logic.hint',
+    limitHint: false,
+  },
+  applied: [],
+  skipped: [],
+  error: null,
+  undo: { available: false, reason: 'empty' },
+  cancelPrompt: false,
+  canApply: false,
+  selectedCount: 0,
+  ...overrides,
+})
+
+const fakeOrganize = (snapshot, calls = []) => ({
+  getSnapshot: () => snapshot,
+  subscribe: () => () => {},
+  open: () => calls.push('open'),
+  undo: () => calls.push('undo'),
+  requestClose: () => calls.push('requestClose'),
+  confirmCancel: () => calls.push('confirmCancel'),
+  dismissCancel: () => calls.push('dismissCancel'),
+  ackFirstUse: () => calls.push('ack'),
+  setMode: (mode) => calls.push(`mode:${mode}`),
+  setLogic: (logic) => calls.push(`logic:${JSON.stringify(logic)}`),
+  start: () => calls.push('start'),
+  confirm: () => calls.push('confirm'),
+  apply: () => calls.push('apply'),
+  regenerate: () => calls.push('regenerate'),
+  toggleItem: (sessionId) => calls.push(`toggle:${sessionId}`),
+  toggleGroup: (key) => calls.push(`group:${key}`),
+  setTarget: (sessionId, target) => calls.push(`target:${sessionId}:${JSON.stringify(target)}`),
+  renameGroup: (ref, name) => calls.push(`rename:${ref}:${name}`),
+  setParent: (ref, parentId) => calls.push(`parent:${ref}:${parentId}`),
+  mergeGroup: (ref, target) => calls.push(`merge:${ref}:${JSON.stringify(target)}`),
+  skipItem: (sessionId) => calls.push(`skip:${sessionId}`),
+  allowChanged: (sessionId) => calls.push(`allow:${sessionId}`),
+})
+
+const organizeT = (key, params) => (params ? `T:${key}:${JSON.stringify(params)}` : `T:${key}`)
+
+const renderOrganize = async (snapshot, calls = []) => {
+  const { OrganizeDialog } = await import(new URL('../../src/client/organize-dialog.js', import.meta.url))
+  const controller = fakeOrganize(snapshot, calls)
+  const store = {
+    doc: {
+      groups: [{ id: 'g-1', name: 'Existing', parentId: null, sessionIds: [], icon: 'hash', color: 'blue' }],
+      ungrouped: [],
+    },
+  }
+  return { tree: expand(OrganizeDialog({ store, t: organizeT, controller })), calls, controller }
+}
+
+test('ProfilePopover renders the organize separator, entry and undo rows with tooltips', async () => {
+  const calls = []
+  installClientRuntime({
+    t: (key) => 'T:' + key,
+    organize: fakeOrganize(organizeSnapshot({ undo: { available: true, reason: null } }), calls),
+  })
+  const { ProfilePopover } = await import(new URL('../../src/client/profile-switcher.js', import.meta.url))
+  const tree = ProfilePopover({ store: profileSnapshot(), handlers: {}, onClose: () => calls.push('close') })
+  assert.ok(byTestId(tree, 'session-groups-profile-separator'))
+  const entry = byTestId(tree, 'session-groups-organize-entry')
+  assert.equal(entry.props.role, 'menuitem')
+  assert.equal(entry.props.title, 'T:organize.entry')
+  assert.equal(entry.props['aria-disabled'], 'false')
+  assert.equal(flatten(entry).some((node) => node.props?.class === 'dsg-icon'), true, '16px bulb icon, no emoji')
+  entry.props.onClick({ stopPropagation() {} })
+  const undo = byTestId(tree, 'session-groups-organize-undo-entry')
+  assert.equal(undo.props.title, 'T:organize.undoEntry')
+  assert.equal(flatten(undo).some((node) => node.props?.class === 'dsg-glyph'), true, 'restore glyph')
+  undo.props.onClick({ stopPropagation() {} })
+  assert.deepEqual(calls, ['close', 'open', 'close', 'undo'])
+
+  // The same rows are disabled with a reason tooltip when the controller says so.
+  installClientRuntime({
+    t: (key) => 'T:' + key,
+    organize: fakeOrganize(
+      organizeSnapshot({
+        entry: { disabled: true, key: 'organize.disabled.needsEnable', params: null },
+        undo: { available: false, reason: 'empty' },
+      }),
+    ),
+  })
+  const disabledTree = ProfilePopover({ store: profileSnapshot(), handlers: {}, onClose: () => {} })
+  const disabledEntry = byTestId(disabledTree, 'session-groups-organize-entry')
+  assert.equal(disabledEntry.props.disabled, true)
+  assert.equal(disabledEntry.props['data-disabled'], 'true')
+  assert.equal(disabledEntry.props['aria-disabled'], 'true')
+  assert.equal(disabledEntry.props.title, 'T:organize.disabled.needsEnable')
+  const disabledUndo = byTestId(disabledTree, 'session-groups-organize-undo-entry')
+  assert.equal(disabledUndo.props.disabled, true)
+  assert.equal(disabledUndo.props.title, 'T:organize.undoUnavailable')
+})
+
+test('OrganizeDialog renders the idle mode cards, logic input and estimate summary', async () => {
+  const { tree, calls } = await renderOrganize(organizeSnapshot())
+  assert.equal(byTestId(tree, 'session-groups-organize').props['data-state'], 'idle')
+  const modes = flatten(tree).filter((node) => node.props?.['data-testid'] === 'session-groups-organize-mode')
+  assert.equal(modes.length, 2)
+  assert.equal(modes[0].props['data-mode'], 'quick')
+  assert.equal(modes[0].props['data-selected'], 'true')
+  assert.equal(modes[1].props['data-selected'], 'false')
+  modes[1].props.onClick()
+  assert.deepEqual(calls, ['mode:deep'])
+  const preset = byTestId(tree, 'session-groups-organize-logic-preset')
+  preset.props.onChange({ target: { value: 'topic' } })
+  const text = byTestId(tree, 'session-groups-organize-logic-text')
+  text.props.onChange({ target: { value: 'my topic' } })
+  assert.deepEqual(calls, ['mode:deep', 'logic:{"preset":"topic","text":""}', 'logic:{"preset":"","text":"my topic"}'])
+  assert.ok(byTestId(tree, 'session-groups-organize-estimate'))
+  assert.ok(byTestId(tree, 'session-groups-organize-start'))
+  byTestId(tree, 'session-groups-organize-start').props.onClick()
+  assert.equal(calls.at(-1), 'start')
+})
+
+test('OrganizeDialog shows the deep/over-limit confirmation and dispatches confirm/cancel', async () => {
+  const snapshot = organizeSnapshot({
+    state: 'confirming',
+    mode: 'deep',
+    overLimit: true,
+    confirm: { deep: true, overLimit: true },
+    estimate: { calls: 3, inputTokens: 80_000, outputTokens: 30_000, totalTokens: 110_000, timeMs: 30_000 },
+  })
+  const { tree, calls } = await renderOrganize(snapshot)
+  const strings = flatten(tree)
+    .map((node) => node.props?.children)
+    .filter((child) => typeof child === 'string')
+  assert.ok(strings.includes('T:organize.estimate.overLimitTitle'), 'an over-limit run keeps the large-run heading')
+  assert.ok(strings.includes('T:organize.mode.deepConfirmBody'))
+  assert.ok(strings.includes('T:organize.estimate.overLimitBody'))
+  assert.ok(strings.some((value) => value.startsWith('T:organize.estimate.tokens')))
+  byTestId(tree, 'session-groups-organize-confirm').props.onClick()
+  byTestId(tree, 'session-groups-organize-cancel').props.onClick()
+  assert.deepEqual(calls, ['confirm', 'requestClose'])
+
+  // A deep run below the token gate gets the deep-mode title, never "Large run".
+  const deepOnly = await renderOrganize(
+    organizeSnapshot({ state: 'confirming', mode: 'deep', overLimit: false, confirm: { deep: true, overLimit: false } }),
+  )
+  const deepStrings = flatten(deepOnly.tree)
+    .map((node) => node.props?.children)
+    .filter((child) => typeof child === 'string')
+  assert.ok(deepStrings.includes('T:organize.mode.deep'))
+  assert.equal(deepStrings.includes('T:organize.estimate.overLimitTitle'), false)
+})
+
+test('OrganizePreview renders groups, pending rows and current/running badges', async () => {
+  const snapshot = organizeSnapshot({
+    state: 'ready',
+    canApply: true,
+    selectedCount: 2,
+    preview: {
+      groups: [
+        {
+          ref: 'n1',
+          name: 'New One',
+          parentId: null,
+          singleSession: true,
+          selectedCount: 1,
+          items: [organizeItem('s-high', { current: true, running: true })],
+        },
+      ],
+      existing: [
+        {
+          id: 'g-1',
+          name: 'Existing',
+          selectedCount: 1,
+          items: [organizeItem('s-med', { target: { kind: 'existing', id: 'g-1' }, confidence: 'medium' })],
+        },
+      ],
+      pending: [
+        organizeItem('s-low', { selected: false, pending: true, confidence: 'low', running: true, target: { kind: 'new', ref: 'n2' } }),
+        organizeItem('s-none', { selected: false, pending: true, confidence: 'low', target: null, selectable: false }),
+      ],
+      warnings: [{ key: 'organize.warning.titleChanged', sessionId: 's-med', params: null }],
+      empty: false,
+      logicUsed: 'T:organize.logic.hint',
+      limitHint: false,
+    },
+  })
+  const { tree, calls } = await renderOrganize(snapshot)
+  assert.ok(byTestId(tree, 'session-groups-organize-preview'))
+  assert.ok(byTestId(tree, 'session-groups-organize-estimate'), 'the estimate stays visible in the preview')
+  const group = byTestId(tree, 'session-groups-organize-group')
+  assert.equal(group.props['data-ref'], 'n1')
+  assert.equal(group.props['data-single-session'], 'true')
+  assert.ok(byTestId(tree, 'session-groups-organize-pending'))
+  assert.ok(byTestId(tree, 'session-groups-organize-warnings'))
+  const items = flatten(tree).filter((node) => node.props?.['data-testid'] === 'session-groups-organize-item')
+  const high = items.find((item) => item.props['data-session-id'] === 's-high')
+  assert.equal(high.props['data-current'], 'true')
+  assert.equal(high.props['data-running'], 'true')
+  assert.equal(high.props['data-selected'], 'true')
+  assert.equal(high.props['data-single-session'], 'true')
+  const low = items.find((item) => item.props['data-session-id'] === 's-low')
+  assert.equal(low.props['data-pending'], 'true')
+  assert.equal(low.props['data-running'], 'true')
+  assert.equal(low.props['data-selected'], 'false')
+  assert.equal(high.props['data-pending'], 'false')
+  const apply = byTestId(tree, 'session-groups-organize-apply')
+  assert.equal(apply.props.disabled, false)
+  apply.props.onClick()
+  assert.deepEqual(calls, ['apply'])
+})
+
+test('OrganizePreview wires selection, targets, rename, parent, merge, skip and allow', async () => {
+  const changed = organizeItem('s-high', {
+    selected: false,
+    changed: true,
+    selectable: false,
+    warnings: ['titleChanged'],
+    target: { kind: 'new', ref: 'n1' },
+  })
+  const snapshot = organizeSnapshot({
+    state: 'ready',
+    preview: {
+      groups: [{ ref: 'n1', name: 'New One', parentId: null, singleSession: false, selectedCount: 1, items: [changed] }],
+      existing: [],
+      pending: [organizeItem('s-low', { selected: false, pending: true, confidence: 'low', target: null, selectable: false })],
+      warnings: [],
+      empty: false,
+      logicUsed: 'T:organize.logic.hint',
+      limitHint: true,
+    },
+  })
+  const { tree, calls } = await renderOrganize(snapshot)
+  const group = byTestId(tree, 'session-groups-organize-group')
+  flatten(group)
+    .filter((node) => node.type === 'input' && node.props?.type === 'checkbox')
+    .at(0)
+    .props.onChange()
+  const item = flatten(tree).find((node) => node.props?.['data-testid'] === 'session-groups-organize-item')
+  const itemCheckbox = flatten(item).find((node) => node.type === 'input' && node.props?.type === 'checkbox')
+  assert.equal(itemCheckbox.props.disabled, true, 'a changed row stays locked until allowChanged')
+  itemCheckbox.props.onChange()
+  byTestId(tree, 'session-groups-organize-target').props.onChange({ target: { value: 'existing:g-1' } })
+  byTestId(tree, 'session-groups-organize-target').props.onChange({ target: { value: '' } })
+  byTestId(tree, 'session-groups-organize-rename').props.onBlur({ target: { value: 'Renamed' } })
+  byTestId(tree, 'session-groups-organize-rename').props.onKeyDown({ key: 'Enter', target: { value: 'Renamed 2' } })
+  byTestId(tree, 'session-groups-organize-parent').props.onChange({ target: { value: 'g-1' } })
+  byTestId(tree, 'session-groups-organize-parent').props.onChange({ target: { value: '' } })
+  byTestId(tree, 'session-groups-organize-merge').props.onChange({ target: { value: 'existing:g-1' } })
+  byTestId(tree, 'session-groups-organize-skip').props.onClick()
+  byTestId(tree, 'session-groups-organize-allow').props.onClick()
+  assert.ok(byTestId(tree, 'session-groups-organize-limit'))
+  assert.deepEqual(calls, [
+    'group:new:n1',
+    'toggle:s-high',
+    'target:s-high:{"kind":"existing","id":"g-1"}',
+    'target:s-high:null',
+    'rename:n1:Renamed',
+    'rename:n1:Renamed 2',
+    'parent:n1:g-1',
+    'parent:n1:null',
+    'merge:n1:{"kind":"existing","id":"g-1"}',
+    'skip:s-high',
+    'allow:s-high',
+  ])
+})
+
+test('OrganizeDialog renders the done/failed pages and wires undo, retry and close', async () => {
+  const done = organizeSnapshot({
+    state: 'done',
+    applied: [
+      { sessionId: 's1', groupId: 'g-1' },
+      { sessionId: 's2', groupId: 'g-1' },
+    ],
+    skipped: [{ sessionId: 's3', reason: 'titleChanged' }],
+    usage: { calls: 1, inputTokens: 120, outputTokens: 20, totalTokens: 140, timeMs: 4000, source: 'actual' },
+    undo: { available: true, reason: null },
+  })
+  const doneRender = await renderOrganize(done)
+  const doneBody = byTestId(doneRender.tree, 'session-groups-organize-done')
+  assert.ok(textOf(doneBody).includes('T:organize.done.summary'))
+  const usage = byTestId(doneRender.tree, 'session-groups-organize-usage')
+  assert.ok(textOf(usage).includes('T:organize.estimate.actual'), 'the actual/estimated label survives to the done page')
+  const undo = byTestId(doneRender.tree, 'session-groups-organize-undo')
+  assert.equal(undo.props.disabled, false)
+  undo.props.onClick()
+  assert.deepEqual(doneRender.calls, ['undo'])
+
+  const stale = organizeSnapshot({
+    state: 'failed',
+    error: { code: 'organize-stale', key: 'organize.apply.stale', params: null },
+  })
+  const staleRender = await renderOrganize(stale)
+  assert.equal(
+    textOf(byTestId(staleRender.tree, 'session-groups-organize-failed')),
+    'T:organize.apply.stale',
+  )
+  byTestId(staleRender.tree, 'session-groups-organize-regenerate').props.onClick()
+  byTestId(staleRender.tree, 'session-groups-organize-close').props.onClick()
+  assert.deepEqual(staleRender.calls, ['regenerate', 'requestClose'])
+
+  const failure = await renderOrganize(
+    organizeSnapshot({ state: 'failed', error: { code: 'io', key: 'organize.failed.body', params: null } }),
+  )
+  byTestId(failure.tree, 'session-groups-organize-retry').props.onClick()
+  assert.deepEqual(failure.calls, ['start'])
+})
+
+test('OrganizeDialog cancel confirmation is two-step and close stays blocked while applying', async () => {
+  const running = await renderOrganize(organizeSnapshot({ state: 'running', cancelPrompt: true }))
+  byTestId(running.tree, 'session-groups-organize-cancel-dismiss').props.onClick()
+  byTestId(running.tree, 'session-groups-organize-cancel-confirm').props.onClick()
+  assert.deepEqual(running.calls, ['dismissCancel', 'confirmCancel'])
+  const applying = await renderOrganize(organizeSnapshot({ state: 'applying' }))
+  byTestId(applying.tree, 'session-groups-organize-request-close').props.onClick()
+  assert.deepEqual(applying.calls, ['requestClose'])
+  assert.ok(byTestId(applying.tree, 'session-groups-organize-applying'))
+
+  // DialogHost delegates `kind: 'organize'` to the self-contained full-screen
+  // modal (no drag/resize chrome) instead of the generic dialog shell.
+  //
+  // B1 regression: the shell closes any open dialog from its own
+  // document-capture Escape listener (plugin-host.js), and same-node listeners
+  // ignore stopPropagation. Organize Escape must therefore be captured one
+  // level earlier on window and stop the immediate propagation, so the modal
+  // survives and the controller can raise its cancel prompt.
+  const { DialogHost } = await import(new URL('../../src/client/dialog-host.js', import.meta.url))
+  const hostSnapshot = organizeSnapshot()
+  const hostCalls = []
+  const hostController = fakeOrganize(hostSnapshot, hostCalls)
+  hostController.requestClose = () => {
+    hostCalls.push('requestClose')
+    hostSnapshot.cancelPrompt = true
+    return true
+  }
+  const hostStore = {
+    dialog: { kind: 'organize', titleKey: 'organize.title' },
+    dispatchCalls: [],
+    dispatch(action, payload) {
+      this.dispatchCalls.push([action, payload])
+      if (action === 'dialog') this.dialog = payload.dialog
+    },
+    getSnapshot() {
+      return this
+    },
+  }
+  const windowTarget = new EventTarget()
+  const documentTarget = new EventTarget()
+  const previousDocument = globalThis.document
+  const previousAddEventListener = globalThis.addEventListener
+  const previousRemoveEventListener = globalThis.removeEventListener
+  globalThis.document = documentTarget
+  // Node's EventTarget does not match a boolean capture flag on removal, so
+  // normalize to the object form for registration and removal alike.
+  const captureOf = (options) => (typeof options === 'boolean' ? { capture: options } : options)
+  globalThis.addEventListener = (type, listener, options) =>
+    windowTarget.addEventListener(type, listener, captureOf(options))
+  globalThis.removeEventListener = (type, listener, options) =>
+    windowTarget.removeEventListener(type, listener, captureOf(options))
+  let shellCloses = 0
+  const shellClose = (event) => {
+    if (event.key !== 'Escape') return
+    shellCloses += 1
+    hostStore.dispatch('dialog', { dialog: null })
+  }
+  documentTarget.addEventListener('keydown', shellClose, true)
+  const effectCleanups = []
+  globalThis.__DSG_REACT_TEST_EFFECTS__ = effectCleanups
+  class KeydownEvent extends Event {
+    constructor(init) {
+      super('keydown', init)
+      this.key = init.key
+    }
+  }
+  const dispatchEscape = () => {
+    const event = new KeydownEvent({ key: 'Escape', cancelable: true })
+    // Real capture order: window runs first, then document unless propagation
+    // was stopped on the way down.
+    windowTarget.dispatchEvent(event)
+    if (!event.cancelBubble) documentTarget.dispatchEvent(event)
+    return event
+  }
+  installClientRuntime({ t: organizeT, organize: hostController })
+  let hostTree
+  try {
+    hostTree = expand(DialogHost({ store: hostStore, t: organizeT, sessionsById: {} }))
+    assert.ok(byTestId(hostTree, 'session-groups-organize-backdrop'))
+    assert.ok(byTestId(hostTree, 'session-groups-organize'))
+    assert.equal(byTestId(hostTree, 'session-groups-organize').props['data-state'], 'idle')
+    assert.equal(byTestId(hostTree, 'session-groups-dialog'), undefined, 'the generic dialog shell is skipped')
+
+    let laterWindowListeners = 0
+    windowTarget.addEventListener(
+      'keydown',
+      () => {
+        laterWindowListeners += 1
+      },
+      true
+    )
+    const escapeEvent = dispatchEscape()
+    assert.equal(escapeEvent.defaultPrevented, true)
+    assert.equal(laterWindowListeners, 0, 'stopImmediatePropagation blocks later window-capture listeners')
+    assert.equal(shellCloses, 0, 'the shell document listener must not see organize Escape')
+    assert.deepEqual(hostStore.dispatchCalls, [], 'the shell must not dispatch a null dialog')
+    assert.ok(hostStore.dialog, 'the organize dialog stays mounted')
+    assert.deepEqual(hostCalls, ['requestClose'], 'Escape reaches the controller exactly once')
+    assert.equal(hostSnapshot.cancelPrompt, true, 'the controller raised the cancel prompt')
+
+    // Applying still refuses the close (requestClose returns false); the modal
+    // survives because the shell listener never ran.
+    hostSnapshot.state = 'applying'
+    hostSnapshot.cancelPrompt = false
+    hostController.requestClose = () => {
+      hostCalls.push('requestClose:applying')
+      return false
+    }
+    dispatchEscape()
+    assert.equal(shellCloses, 0)
+    assert.ok(hostStore.dialog)
+    assert.deepEqual(hostStore.dispatchCalls, [])
+    assert.deepEqual(hostCalls, ['requestClose', 'requestClose:applying'])
+  } finally {
+    for (const cleanup of effectCleanups.reverse()) {
+      if (typeof cleanup === 'function') cleanup()
+    }
+    delete globalThis.__DSG_REACT_TEST_EFFECTS__
+    if (previousDocument === undefined) delete globalThis.document
+    else globalThis.document = previousDocument
+    globalThis.addEventListener = previousAddEventListener
+    globalThis.removeEventListener = previousRemoveEventListener
+  }
+
+  // The cancel confirmation is the only close path while the controller owns
+  // the lock: dismiss keeps the run, confirm releases it.
+  hostSnapshot.state = 'running'
+  hostSnapshot.cancelPrompt = true
+  const cancelTree = expand(DialogHost({ store: hostStore, t: organizeT, sessionsById: {} }))
+  assert.ok(byTestId(cancelTree, 'session-groups-organize-cancel-confirm'))
+  byTestId(cancelTree, 'session-groups-organize-cancel-dismiss').props.onClick()
+  byTestId(cancelTree, 'session-groups-organize-cancel-confirm').props.onClick()
+  assert.deepEqual(hostCalls, ['requestClose', 'requestClose:applying', 'dismissCancel', 'confirmCancel'])
+
+  // The effect cleanup above removed both capture listeners: once the modal is
+  // gone, a shell Escape reaches document again instead of being intercepted.
+  const unmountedEscape = new KeydownEvent({ key: 'Escape', cancelable: true })
+  windowTarget.dispatchEvent(unmountedEscape)
+  if (!unmountedEscape.cancelBubble) documentTarget.dispatchEvent(unmountedEscape)
+  assert.equal(shellCloses, 1, 'the organize window listener was removed with the dialog')
+  assert.equal(hostStore.dialog, null)
 })

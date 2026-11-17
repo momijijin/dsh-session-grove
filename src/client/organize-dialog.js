@@ -1,0 +1,497 @@
+/**
+ * Smart-organize modal (spec §3.6/§3.8/§3.10-§3.14).
+ *
+ * Self-contained full-screen dialog: the backdrop blocks the whole groups view
+ * while a run is open (the "全界面锁" of spec §3.12) and the dialog has no
+ * drag/resize affordances. It reads the controller snapshot through
+ * `useSyncExternalStore` so a controller publish re-renders only this modal.
+ *
+ * Every state of the machine gets one body block; all mutations go through the
+ * controller handlers, never through local component state, so the UI runtime
+ * tests can call the pure views directly.
+ */
+import { createElement, useCallback, useSyncExternalStore } from 'react'
+import { clientRuntime as rt } from '../adapters/client-runtime.js'
+import { renderGlyph } from './icons.js'
+import { OrganizePreview } from './organize-preview.js'
+import { StatusSpinner } from './components-primitives.js'
+
+const h = createElement
+
+const PRESET_OPTIONS = Object.freeze([
+  ['project-stage', 'organize.logic.preset.projectStage'],
+  ['work-item', 'organize.logic.preset.workItem'],
+  ['topic', 'organize.logic.preset.topic'],
+  ['time', 'organize.logic.preset.time'],
+  ['existing-only', 'organize.logic.preset.existingOnly'],
+])
+
+const EMPTY_SNAPSHOT = Object.freeze({
+  state: 'idle',
+  open: false,
+  firstUse: false,
+  mode: 'quick',
+  logic: { preset: '', text: '' },
+  entry: { disabled: true, key: null, params: null },
+  model: null,
+  counts: null,
+  estimate: null,
+  usage: null,
+  overLimit: false,
+  confirm: null,
+  plan: null,
+  preview: { groups: [], existing: [], pending: [], warnings: [], empty: false, logicUsed: '', limitHint: false },
+  applied: [],
+  skipped: [],
+  error: null,
+  undo: { available: false, reason: null },
+  cancelPrompt: false,
+  canApply: false,
+  selectedCount: 0,
+})
+
+const modelLabel = (model) =>
+  model && typeof model.provider === 'string' && typeof model.model === 'string'
+    ? `${model.provider}/${model.model}`
+    : '—'
+
+const estimateText = (t, estimate, usage) => {
+  if (!estimate) return null
+  const tokens = t('organize.estimate.tokens', { count: estimate.totalTokens ?? 0 })
+  const seconds = t('organize.estimate.time', { seconds: Math.max(1, Math.round((estimate.timeMs ?? 0) / 1000)) })
+  const actual = usage?.source === 'actual' ? ` · ${t('organize.estimate.actual')}` : ''
+  return `${tokens} · ${seconds}${actual}`
+}
+
+const countsText = (t, counts) => {
+  if (!counts) return null
+  return t('organize.candidates.count', { n: counts.candidates ?? 0 })
+}
+
+const CountsBlock = ({ t, counts }) => {
+  if (!counts) return null
+  const rows = [h('div', { key: 'count', class: 'dsg-organize-counts' }, countsText(t, counts))]
+  if (counts.unverified > 0) {
+    rows.push(
+      h(
+        'div',
+        { key: 'unverified', class: 'dsg-organize-counts-muted', 'data-testid': 'session-groups-organize-unverified' },
+        t('organize.candidates.unverified', { count: counts.unverified }),
+      ),
+    )
+  }
+  if (counts.empty > 0) {
+    rows.push(
+      h(
+        'div',
+        { key: 'empty', class: 'dsg-organize-counts-muted', 'data-testid': 'session-groups-organize-empty-count' },
+        t('organize.candidates.empty'),
+      ),
+    )
+  }
+  return rows
+}
+
+const modeCard = ({ value, labelKey, hintKey, selected, t, onSelect }) =>
+  h(
+    'button',
+    {
+      type: 'button',
+      class: 'dsg-organize-mode',
+      'data-testid': 'session-groups-organize-mode',
+      'data-mode': value,
+      'data-selected': selected ? 'true' : 'false',
+      'aria-pressed': selected ? 'true' : 'false',
+      onClick: () => onSelect?.(value),
+    },
+    h('span', { class: 'dsg-organize-mode-title' }, t(labelKey)),
+    h('span', { class: 'dsg-organize-mode-hint' }, t(hintKey)),
+  )
+
+const LogicField = ({ t, snapshot, editable, onLogic }) =>
+  h(
+    'div',
+    { class: 'dsg-organize-logic-field', 'data-testid': 'session-groups-organize-logic' },
+    h('div', { class: 'dsg-organize-label' }, t('organize.logic.label')),
+    h(
+      'div',
+      { class: 'dsg-organize-logic-row' },
+      h(
+        'select',
+        {
+          class: 'dsg-organize-select',
+          'data-testid': 'session-groups-organize-logic-preset',
+          'aria-label': t('organize.logic.label'),
+          value: snapshot.logic?.preset ?? '',
+          disabled: !editable,
+          onChange: (event) => onLogic?.({ preset: event.target.value, text: snapshot.logic?.text ?? '' }),
+        },
+        h('option', { value: '' }, t('organize.logic.label')),
+        ...PRESET_OPTIONS.map(([value, key]) => h('option', { key: value, value }, t(key))),
+      ),
+      h('input', {
+        type: 'text',
+        class: 'dsg-dialog-input dsg-organize-logic-text',
+        'data-testid': 'session-groups-organize-logic-text',
+        'aria-label': t('organize.logic.placeholder'),
+        placeholder: t('organize.logic.placeholder'),
+        maxlength: '500',
+        value: snapshot.logic?.text ?? '',
+        disabled: !editable,
+        onChange: (event) => onLogic?.({ preset: snapshot.logic?.preset ?? '', text: event.target.value }),
+      }),
+    ),
+    h('div', { class: 'dsg-organize-hint' }, t('organize.logic.hint')),
+  )
+
+const ErrorBlock = ({ t, error }) =>
+  error
+    ? h(
+        'div',
+        { class: 'dsg-dialog-error dsg-organize-error', role: 'alert', 'data-testid': 'session-groups-organize-error' },
+        t(error.key, error.params ?? undefined),
+      )
+    : null
+
+const FirstUse = ({ t, snapshot, onAck }) =>
+  h(
+    'div',
+    { class: 'dsg-organize-first', 'data-testid': 'session-groups-organize-first' },
+    h('div', { class: 'dsg-organize-title' }, t('organize.first.title')),
+    h(
+      'div',
+      { class: 'dsg-organize-body' },
+      t('organize.first.body', { model: modelLabel(snapshot.model) }),
+    ),
+    h('div', { class: 'dsg-organize-body' }, t('organize.first.scopeQuick')),
+    h('div', { class: 'dsg-organize-body' }, t('organize.first.scopeDeep')),
+    h(
+      'button',
+      {
+        type: 'button',
+        class: 'dsg-dialog-confirm',
+        'data-testid': 'session-groups-organize-first-ack',
+        onClick: () => onAck?.(),
+      },
+      t('organize.first.ack'),
+    ),
+  )
+
+const IdleBody = ({ t, snapshot, editable, handlers }) => [
+  h(
+    'div',
+    { key: 'modes', class: 'dsg-organize-modes' },
+    modeCard({
+      value: 'quick',
+      labelKey: 'organize.mode.quick',
+      hintKey: 'organize.mode.quickHint',
+      selected: snapshot.mode !== 'deep',
+      t,
+      onSelect: handlers?.setMode,
+    }),
+    modeCard({
+      value: 'deep',
+      labelKey: 'organize.mode.deep',
+      hintKey: 'organize.mode.deepHint',
+      selected: snapshot.mode === 'deep',
+      t,
+      onSelect: handlers?.setMode,
+    }),
+  ),
+  h(LogicField, { key: 'logic', t, snapshot, editable, onLogic: handlers?.setLogic }),
+  snapshot.estimate
+    ? h(
+        'div',
+        { key: 'estimate', class: 'dsg-organize-estimate', 'data-testid': 'session-groups-organize-estimate' },
+        estimateText(t, snapshot.estimate, snapshot.plan?.usage),
+      )
+    : null,
+  ...(CountsBlock({ t, counts: snapshot.counts }) ?? []),
+  snapshot.overLimit
+    ? h(
+        'div',
+        { key: 'overlimit', class: 'dsg-organize-limit' },
+        h('div', { class: 'dsg-organize-title' }, t('organize.estimate.overLimitTitle')),
+        h('div', { class: 'dsg-organize-body' }, t('organize.estimate.overLimitBody')),
+      )
+    : null,
+  h(ErrorBlock, { key: 'error', t, error: snapshot.error }),
+]
+
+const ConfirmingBody = ({ t, snapshot }) => [
+  // Only an over-limit run gets the "Large run" heading; a plain deep run keeps
+  // the deep-mode title already used by its card (no new key).
+  h(
+    'div',
+    { key: 'title', class: 'dsg-organize-title' },
+    t(snapshot.confirm?.overLimit ? 'organize.estimate.overLimitTitle' : 'organize.mode.deep'),
+  ),
+  snapshot.confirm?.deep
+    ? h('div', { key: 'deep', class: 'dsg-organize-body' }, t('organize.mode.deepConfirmBody'))
+    : null,
+  snapshot.confirm?.overLimit
+    ? h('div', { key: 'over', class: 'dsg-organize-body' }, t('organize.estimate.overLimitBody'))
+    : null,
+  snapshot.estimate
+    ? h('div', { key: 'estimate', class: 'dsg-organize-estimate' }, estimateText(t, snapshot.estimate, null))
+    : null,
+  ...(CountsBlock({ t, counts: snapshot.counts }) ?? []),
+]
+
+const RunningBody = ({ t, snapshot }) => [
+  h(
+    'div',
+    { key: 'progress', class: 'dsg-organize-progress', 'data-testid': 'session-groups-organize-progress' },
+    h(StatusSpinner),
+    h('span', null, t('organize.starting')),
+  ),
+  snapshot.estimate
+    ? h('div', { key: 'estimate', class: 'dsg-organize-estimate' }, estimateText(t, snapshot.estimate, null))
+    : null,
+  ...(CountsBlock({ t, counts: snapshot.counts }) ?? []),
+]
+
+const DoneBody = ({ t, snapshot }) => [
+  h('div', { key: 'title', class: 'dsg-organize-title' }, t('organize.done.title')),
+  h(
+    'div',
+    { key: 'summary', class: 'dsg-organize-body', 'data-testid': 'session-groups-organize-done' },
+    t('organize.done.summary', { n: snapshot.applied.length }),
+  ),
+  snapshot.estimate
+    ? h(
+        'div',
+        { key: 'estimate', class: 'dsg-organize-estimate', 'data-testid': 'session-groups-organize-usage' },
+        estimateText(t, snapshot.estimate, snapshot.usage),
+      )
+    : null,
+  ...(Array.isArray(snapshot.skipped) && snapshot.skipped.length > 0
+    ? [
+        h(
+          'div',
+          { key: 'skipped', class: 'dsg-organize-skipped' },
+          ...snapshot.skipped.map((entry) =>
+            h(
+              'div',
+              { key: entry.sessionId, class: 'dsg-organize-skipped-row' },
+              t('organize.apply.skipped', { reason: entry.reason ?? '' }),
+            ),
+          ),
+        ),
+      ]
+    : []),
+]
+
+const FailedBody = ({ t, snapshot }) => [
+  h('div', { key: 'title', class: 'dsg-organize-title' }, t('organize.failed.title')),
+  h(
+    'div',
+    { key: 'body', class: 'dsg-organize-body', 'data-testid': 'session-groups-organize-failed' },
+    t(snapshot.error?.key ?? 'organize.failed.body', snapshot.error?.params ?? undefined),
+  ),
+]
+
+const CancelPrompt = ({ t }) => [h('div', { key: 'title', class: 'dsg-organize-title' }, t('organize.cancel'))]
+
+const actionsFor = ({ t, snapshot, service }) => {
+  const buttons = []
+  const button = (key, label, testId, onClick, options = {}) =>
+    h(
+      'button',
+      {
+        key,
+        type: 'button',
+        class: options.className ?? 'dsg-dialog-cancel',
+        'data-testid': testId,
+        disabled: options.disabled === true,
+        onClick,
+      },
+      label,
+    )
+  if (snapshot.cancelPrompt) {
+    return [
+      button('dismiss', t('dialog.cancel'), 'session-groups-organize-cancel-dismiss', () => service?.dismissCancel?.()),
+      button('confirm-cancel', t('organize.cancel'), 'session-groups-organize-cancel-confirm', () => service?.confirmCancel?.(), {
+        className: 'dsg-dialog-confirm',
+      }),
+    ]
+  }
+  switch (snapshot.state) {
+    case 'idle':
+      buttons.push(button('cancel', t('organize.cancel'), 'session-groups-organize-cancel', () => service?.requestClose?.()))
+      buttons.push(
+        button('start', t('organize.start'), 'session-groups-organize-start', () => service?.start?.(), {
+          className: 'dsg-dialog-confirm',
+          disabled: snapshot.firstUse === true || snapshot.entry?.disabled === true,
+        }),
+      )
+      break
+    case 'estimating':
+      buttons.push(button('cancel', t('organize.cancel'), 'session-groups-organize-cancel', () => service?.requestClose?.()))
+      break
+    case 'confirming':
+      buttons.push(button('cancel', t('organize.cancel'), 'session-groups-organize-cancel', () => service?.requestClose?.()))
+      buttons.push(
+        button('confirm', t('organize.start'), 'session-groups-organize-confirm', () => service?.confirm?.(), {
+          className: 'dsg-dialog-confirm',
+        }),
+      )
+      break
+    case 'running':
+      buttons.push(button('cancel', t('organize.cancel'), 'session-groups-organize-cancel', () => service?.requestClose?.()))
+      break
+    case 'ready':
+      buttons.push(button('cancel', t('organize.cancel'), 'session-groups-organize-cancel', () => service?.requestClose?.()))
+      buttons.push(
+        button('regenerate', t('organize.regenerate'), 'session-groups-organize-regenerate', () => service?.regenerate?.()),
+      )
+      buttons.push(
+        button('apply', t('organize.apply'), 'session-groups-organize-apply', () => service?.apply?.(), {
+          className: 'dsg-dialog-confirm',
+          disabled: snapshot.canApply !== true,
+        }),
+      )
+      break
+    case 'applying':
+      buttons.push(
+        button('applying', t('organize.applying'), 'session-groups-organize-applying', null, {
+          className: 'dsg-dialog-confirm',
+          disabled: true,
+        }),
+      )
+      break
+    case 'done':
+      buttons.push(button('close', t('dialog.cancel'), 'session-groups-organize-close', () => service?.requestClose?.()))
+      buttons.push(
+        button('undo', t('organize.done.undo'), 'session-groups-organize-undo', () => service?.undo?.(), {
+          className: 'dsg-dialog-confirm',
+          disabled: snapshot.undo?.available !== true,
+        }),
+      )
+      break
+    case 'failed': {
+      buttons.push(button('close', t('dialog.cancel'), 'session-groups-organize-close', () => service?.requestClose?.()))
+      const stale = snapshot.error?.code === 'organize-stale' || snapshot.error?.code === 'organize-plan-expired'
+      buttons.push(
+        button(
+          'retry',
+          stale ? t('organize.regenerate') : t('organize.failed.retry'),
+          stale ? 'session-groups-organize-regenerate' : 'session-groups-organize-retry',
+          () => (stale ? service?.regenerate?.() : service?.start?.()),
+          { className: 'dsg-dialog-confirm' },
+        ),
+      )
+      break
+    }
+    default:
+      buttons.push(button('close', t('dialog.cancel'), 'session-groups-organize-close', () => service?.requestClose?.()))
+      break
+  }
+  return buttons
+}
+
+/**
+ * Render the smart-organize modal.
+ *
+ * @param {{ store?: object, t?: Function, controller?: object }} props
+ */
+const OrganizeDialog = ({ store, t: tProp, controller } = {}) => {
+  const runtime = rt()
+  const service = controller ?? runtime?.organize ?? null
+  const t = tProp ?? runtime?.t ?? ((key) => key)
+  const subscribe = useCallback((listener) => service?.subscribe?.(listener) ?? (() => {}), [service])
+  const getSnapshot = useCallback(() => service?.getSnapshot?.() ?? EMPTY_SNAPSHOT, [service])
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot) ?? EMPTY_SNAPSHOT
+  const editable = snapshot.state === 'idle' || snapshot.state === 'failed'
+  const handlers = {
+    setMode: (value) => service?.setMode?.(value),
+    setLogic: (value) => service?.setLogic?.(value),
+    ackFirstUse: () => service?.ackFirstUse?.(),
+    toggleItem: (sessionId) => service?.toggleItem?.(sessionId),
+    toggleGroup: (key) => service?.toggleGroup?.(key),
+    setTarget: (sessionId, target) => service?.setTarget?.(sessionId, target),
+    renameGroup: (ref, name) => service?.renameGroup?.(ref, name),
+    setParent: (ref, parentId) => service?.setParent?.(ref, parentId),
+    mergeGroup: (ref, target) => service?.mergeGroup?.(ref, target),
+    skipItem: (sessionId) => service?.skipItem?.(sessionId),
+    allowChanged: (sessionId) => service?.allowChanged?.(sessionId),
+  }
+  let body = []
+  if (snapshot.firstUse && snapshot.state === 'idle') {
+    body = [FirstUse({ t, snapshot, onAck: () => service?.ackFirstUse?.() })]
+  } else if (snapshot.state === 'idle') {
+    body = IdleBody({ t, snapshot, editable, handlers })
+  } else if (snapshot.state === 'estimating') {
+    body = [RunningBody({ t, snapshot })[0]]
+  } else if (snapshot.state === 'confirming') {
+    body = ConfirmingBody({ t, snapshot })
+  } else if (snapshot.state === 'running') {
+    body = RunningBody({ t, snapshot })
+  } else if (snapshot.state === 'ready') {
+    body = [
+      h(ErrorBlock, { key: 'error', t, error: snapshot.error }),
+      snapshot.estimate
+        ? h(
+            'div',
+            { key: 'estimate', class: 'dsg-organize-estimate', 'data-testid': 'session-groups-organize-estimate' },
+            estimateText(t, snapshot.estimate, snapshot.usage),
+          )
+        : null,
+      h(OrganizePreview, { key: 'preview', store, t, snapshot, handlers }),
+    ]
+  } else if (snapshot.state === 'applying') {
+    body = [
+      h(
+        'div',
+        { key: 'applying', class: 'dsg-organize-progress', 'data-testid': 'session-groups-organize-applying' },
+        h(StatusSpinner),
+        h('span', null, t('organize.applying')),
+      ),
+      ...(CountsBlock({ t, counts: snapshot.counts }) ?? []),
+    ]
+  } else if (snapshot.state === 'done') {
+    body = DoneBody({ t, snapshot })
+  } else if (snapshot.state === 'failed') {
+    body = FailedBody({ t, snapshot })
+  } else {
+    body = [h('div', { key: 'cancelled', class: 'dsg-organize-body' }, t('organize.cancel'))]
+  }
+  if (snapshot.cancelPrompt) body = CancelPrompt({ t })
+  return h(
+    'div',
+    { class: 'dsg-dialog-backdrop dsg-organize-backdrop', 'data-testid': 'session-groups-organize-backdrop' },
+    h(
+      'div',
+      {
+        class: 'dsg-dialog dsg-organize-dialog',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-labelledby': 'dsg-organize-title',
+        tabindex: '-1',
+        'data-testid': 'session-groups-organize',
+        'data-state': snapshot.state,
+      },
+      h(
+        'div',
+        { class: 'dsg-dialog-titlebar dsg-organize-titlebar' },
+        h('div', { id: 'dsg-organize-title', class: 'dsg-dialog-title' }, t('organize.title')),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'dsg-organize-close',
+            'data-testid': 'session-groups-organize-request-close',
+            'aria-label': t('dialog.cancel'),
+            onClick: () => service?.requestClose?.(),
+          },
+          renderGlyph(h, 'close', 14),
+        ),
+      ),
+      h('div', { class: 'dsg-dialog-content dsg-organize-content' }, ...body),
+      h('div', { class: 'dsg-dialog-actions dsg-organize-actions' }, ...actionsFor({ t, snapshot, service })),
+    ),
+  )
+}
+
+// Re-export form keeps the dead-export guard scoped to declaration lines.
+export { OrganizeDialog }

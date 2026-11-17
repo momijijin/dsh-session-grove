@@ -4,6 +4,8 @@
  * Frozen contract: docs/CONTRACTS.md §2.
  */
 
+import { ORGANIZE_LIMITS } from '../core/organize-limits.js'
+
 export const BASE_PATH = '/dsh-session-grove'
 
 export const LOAD_PATH = `${BASE_PATH}/load`
@@ -76,6 +78,40 @@ export const DEFAULT_PROFILE_ID = 'default'
  * re-exported here for the existing host importers.
  */
 export { MAX_PROFILE_NAME, MAX_PROFILES } from '../shared/profile-limits.js'
+
+/**
+ * 0.4.0-beta.67 auto-organize surface (spec §3.15). Five exact paths, additive
+ * only: there is deliberately **no** `/organize/signal` route (spec §3.12 — the
+ * change hub has no arbitrary event channel, so cross-window consistency rides
+ * on `storage` events plus a `visibilitychange` re-read).
+ *
+ * The numeric contract is taken from the core limit table so prompt budget,
+ * preview hint and estimate can never drift apart (plan §2.2 / R2).
+ */
+export const ORGANIZE_BASE_PATH = `${BASE_PATH}/organize`
+export const ORGANIZE_STATUS_PATH = `${ORGANIZE_BASE_PATH}/status`
+export const ORGANIZE_ESTIMATE_PATH = `${ORGANIZE_BASE_PATH}/estimate`
+export const ORGANIZE_PLAN_PATH = `${ORGANIZE_BASE_PATH}/plan`
+export const ORGANIZE_APPLY_PATH = `${ORGANIZE_BASE_PATH}/apply`
+export const ORGANIZE_CANCEL_PATH = `${ORGANIZE_BASE_PATH}/cancel`
+
+/** Organize request bodies are preview payloads, so 64 KiB is generous (spec §3.15). */
+export const MAX_ORGANIZE_BODY_BYTES = 64 * 1024
+
+/** A generated plan stays replayable for 15 minutes (spec §3.10). */
+export const ORGANIZE_PLAN_TTL_MS = 15 * 60 * 1000
+
+/** `organize/status` enumeration cache: profileId + doc revision, 30 seconds (spec §3.2). */
+export const ORGANIZE_STATUS_CACHE_MS = 30 * 1000
+
+/** Deep summary calls run three at a time (spec §3.4, core limit table). */
+export const ORGANIZE_DEEP_CONCURRENCY = ORGANIZE_LIMITS.ORGANIZE_CONCURRENCY
+
+/** One quick/cluster call is abandoned after 90 seconds (spec §3.3). */
+export const ORGANIZE_QUICK_DEADLINE_MS = 90 * 1000
+
+/** One deep per-session summary is abandoned after 45 seconds (spec §3.4). */
+export const ORGANIZE_SUMMARY_DEADLINE_MS = 45 * 1000
 
 /** Wire body ceiling from the contract: 256 KiB. */
 export const MAX_BODY_BYTES = 256 * 1024

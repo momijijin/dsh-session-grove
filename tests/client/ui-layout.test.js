@@ -1776,3 +1776,28 @@ test('0.4.0-beta.66 §12: a width drag suspends chrome layout reads but keeps na
   assert.match(chromeEffect, /measureChromeRef\.current = measure/)
   assert.match(components, /useEffect\(\(\) => \{\r?\n\s+measureChromeRef\.current\?\.\(\)\r?\n\s+\}, \[chrome\.narrow\]\)/)
 })
+test('0.4.0-beta.67 smart organize: preview rows, groups, pending and warning surfaces exist', () => {
+  for (const selector of [
+    '.dsg-organize-preview',
+    '.dsg-organize-group',
+    '.dsg-organize-item',
+    '.dsg-organize-pending',
+    '.dsg-organize-warnings',
+  ]) {
+    assert.ok(CSS.includes(selector + ' {'), `${selector} must exist`)
+  }
+  assert.match(CSS, /\.dsg-organize-preview \{ display: flex; flex-direction: column; gap: 10px; \}/)
+  assert.match(CSS, /\.dsg-organize-item-title \{[^}]*text-overflow: ellipsis/s)
+  assert.match(CSS, /\.dsg-organize-pending \{[^}]*border: 0\.5px dashed/s)
+  assert.match(CSS, /\.dsg-organize-warnings \{[^}]*var\(--dsw-alias-state-warning/s)
+  assert.match(CSS, /\.dsg-organize-item \{[^}]*border-top:/s)
+})
+
+test('0.4.0-beta.67 smart organize: modal reuse and RTL alignment are declared additively', () => {
+  assert.match(CSS, /\.dsg-organize-dialog \{\r?\n  width: min\(760px, calc\(100vw - 32px\)\);/)
+  assert.match(CSS, /\.dsg-organize-titlebar \{ cursor: default;/)
+  assert.match(CSS, /\.dsg-root\[dir="rtl"\] \.dsg-organize-item-title/)
+  assert.match(CSS, /\.dsg-organize-close \{/)
+  // New rules live at the end of the stylesheet; earlier selectors are untouched.
+  assert.ok(CSS.indexOf('.dsg-organize-dialog {') > CSS.indexOf('.dsg-profile-item-check'))
+})

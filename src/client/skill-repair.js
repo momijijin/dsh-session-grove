@@ -16,6 +16,7 @@ const CONFIG_FIELDS = [
   ['controlApi', 'config.controlApi', 'config.controlApiHint', 'config.details.controlApi'],
   ['controlSessions', 'config.controlSessions', 'config.controlSessionsHint', 'config.details.controlSessions'],
   ['controlDestructive', 'config.controlDestructive', 'config.controlDestructiveHint', 'config.details.controlDestructive'],
+  ['organize', 'config.organize', 'config.organizeHint', 'config.details.organize'],
 ]
 
 const readFormValue = (form) => {

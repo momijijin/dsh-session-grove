@@ -250,6 +250,8 @@ export const mountRoutes = async (options = {}) => {
     controlApiEnabled: options.controlApiEnabled,
     controlDestructiveEnabled: options.controlDestructiveEnabled,
     controlSessionsEnabled: options.controlSessionsEnabled,
+    organizeEnabled: options.organizeEnabled,
+    now: options.now,
     controlToken: options.controlToken,
     skillDshHome: options.skillDshHome,
     changeHub: options.changeHub,
