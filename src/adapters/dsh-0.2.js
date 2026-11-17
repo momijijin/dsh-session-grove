@@ -6,8 +6,11 @@
  * client/host business flow.
  */
 import {
+  CLIENT_ORGANIZE_REQUIRED,
   CLIENT_REQUIRED,
+  HOST_ORGANIZE_REQUIRED,
   HOST_REQUIRED,
+  TESTED_DSH_VERSION,
   detectClientCapabilities,
   detectHostCapabilities,
 } from './dsh-capabilities.js'
@@ -15,8 +18,11 @@ import {
 export const DSH_0_2_ADAPTER = Object.freeze({
   id: 'dsh-0.2',
   range: '>=0.2.0-rc.2 <0.3.0',
+  tested: TESTED_DSH_VERSION,
   requiredHost: HOST_REQUIRED,
   requiredClient: CLIENT_REQUIRED,
+  requiredOrganizeHost: HOST_ORGANIZE_REQUIRED,
+  requiredOrganizeClient: CLIENT_ORGANIZE_REQUIRED,
   detectHost: detectHostCapabilities,
   detectClient: detectClientCapabilities,
   supports(version) {

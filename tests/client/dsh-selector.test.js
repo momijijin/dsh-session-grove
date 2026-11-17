@@ -6,7 +6,9 @@ import { DSH_ADAPTERS, resolveDshVersion, selectDshAdapter } from '../../src/ada
 
 test('DSH 0.2 adapter supports the current prerelease and patch line', () => {
   assert.equal(DSH_0_2_ADAPTER.id, 'dsh-0.2')
+  assert.equal(DSH_0_2_ADAPTER.tested, '0.2.2-rc.1')
   assert.equal(DSH_0_2_ADAPTER.supports('0.2.1-rc.2'), true)
+  assert.equal(DSH_0_2_ADAPTER.supports('0.2.2-rc.1'), true)
   assert.equal(DSH_0_2_ADAPTER.supports('0.2.99'), true)
   assert.equal(DSH_0_2_ADAPTER.supports('0.3.0'), false)
   assert.equal(DSH_0_2_ADAPTER.supports('0.1.99'), false)
@@ -15,6 +17,7 @@ test('DSH 0.2 adapter supports the current prerelease and patch line', () => {
 
 test('selector returns one exact adapter and rejects unsupported/unknown versions', () => {
   assert.equal(selectDshAdapter('0.2.1-rc.2'), DSH_0_2_ADAPTER)
+  assert.equal(selectDshAdapter('0.2.2-rc.1'), DSH_0_2_ADAPTER)
   assert.equal(selectDshAdapter('0.2.0'), DSH_0_2_ADAPTER)
   assert.equal(selectDshAdapter('0.3.0'), null)
   assert.equal(selectDshAdapter('1.0.0'), null)

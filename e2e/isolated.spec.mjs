@@ -296,6 +296,13 @@ const TIER_A_VIEWPORTS = [
 const narrowCellKey = (width, viewport) => `${width}x${viewport.width}x${viewport.height}`
 const narrowViewportLabel = (viewport) => `${viewport.width}x${viewport.height}`
 const narrowMatrix = { passed: 0, skipped: new Set(), failures: [] }
+/**
+ * Host-side inset between the stored sidebar width and the plugin root.
+ * community 2.0.18 uses 12px; the 0.14.0 / DSH 0.2.2 shell uses 8px. The
+ * measured title box therefore has 4px more room at the 300px Tier D cell,
+ * which leaves it in the documented 42–50px title-collapse hysteresis band.
+ */
+let hostInset = 12
 
 /** Wait for two animation frames so a layout-effect correction has landed. */
 const nextFrame = (targetPage) =>
@@ -351,6 +358,12 @@ const setSidebarWidth = async (targetPage, width) => {
     await targetPage.locator('[data-testid="session-groups-onboarding-dismiss"]').click().catch(() => {})
     await onboarding.waitFor({ state: 'detached' }).catch(() => {})
   }
+  const measuredInset = await targetPage.evaluate(() => {
+    const stored = Number(localStorage.getItem('dsh-session-grove.width.v1') ?? '0')
+    const root = Number(document.querySelector('.dsg-root')?.getAttribute('data-width') ?? '0')
+    return Number.isFinite(stored) && stored > 0 && Number.isFinite(root) && root > 0 ? stored - root : null
+  })
+  if (measuredInset !== null) hostInset = measuredInset
   await waitForChrome(targetPage)
 }
 
@@ -461,10 +474,9 @@ const requireExpandedGroupsView = async (key, sidebarWidth = NaN) => {
     return false
   }
   if (Number.isFinite(sidebarWidth)) {
-    // Wait for the committed layout before the compact flags are trusted: the
-    // isolated host insets the plugin root by 12px, so `data-width` settles
-    // near `sidebarWidth - 12` after the width controller applied the track.
-    await waitForRootWidth(page, sidebarWidth - 12)
+    // Wait for the committed layout before the compact flags are trusted. The
+    // host inset is measured by setSidebarWidth (12px on 2.0.18, 8px on 0.14.0).
+    await waitForRootWidth(page, sidebarWidth - hostInset)
     await nextFrame(page)
   }
   return true
@@ -1336,7 +1348,11 @@ try {
       await prepareMatrixCell(page, cell.width, viewport)
       if (!(await requireExpandedGroupsView(key, cell.width))) return 'skip'
       await waitForChromeFlag(page, 'data-narrow', 'true')
-      await waitForChromeFlag(page, 'data-title-collapsed', cell.collapsed)
+      // 0.14.0's 8px host inset leaves the 300px title box in the 42–50px
+      // collapse hysteresis band; it therefore keeps the expanded title. The
+      // 12px community host lands just below 42px and collapses it.
+      const expectedCollapsed = cell.width === 300 && hostInset <= 8 ? 'false' : cell.collapsed
+      await waitForChromeFlag(page, 'data-title-collapsed', expectedCollapsed)
       console.log(`narrow chrome: ${key} ${JSON.stringify(await readChrome(page))}`)
     })
   }
