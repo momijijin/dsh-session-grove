@@ -5,7 +5,7 @@
  * strip shown when the active profile cannot be loaded. The switch sequence
  * lives in 'profile-switch.js'; this module only renders and forwards clicks.
  */
-import { createElement, useEffect, useRef } from 'react'
+import { createElement, useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
 import { clientRuntime as rt } from '../adapters/client-runtime.js'
 import { MAX_PROFILES } from '../shared/profile-limits.js'
 import { renderGlyph, renderIcon } from './icons.js'
@@ -119,6 +119,29 @@ const profileItemCheck = (active, switchingHere) => {
 }
 
 /**
+ * Subscribe the popover to the organize controller.
+ *
+ * Opening the menu calls `refreshStatus()`, but that probe is asynchronous. A
+ * plain `getSnapshot()` read during render leaves the menu on the pre-probe
+ * disabled snapshot until the whole view remounts. Subscribing here makes the
+ * row flip from disabled to enabled as soon as the probe publishes.
+ */
+const useOrganizeSnapshot = () => {
+  const organize = rt()?.organize ?? null
+  const subscribe = useCallback(
+    (onChange) => {
+      if (typeof organize?.subscribe !== 'function') return () => {}
+      const unsubscribe = organize.subscribe(onChange)
+      return typeof unsubscribe === 'function' ? unsubscribe : () => {}
+    },
+    [organize]
+  )
+  const getSnapshot = useCallback(() => organize?.getSnapshot?.() ?? null, [organize])
+  const getServerSnapshot = useCallback(() => null, [])
+  return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)
+}
+
+/**
  * Registry-backed list. Rows are `menuitemradio`; the active row gets a check
  * and bold text, every row carries the `N groups · M sessions` second line.
  * Degraded registries show a warning and keep rows visible (default is a no-op).
@@ -129,6 +152,7 @@ const profileItemCheck = (active, switchingHere) => {
  */
 const ProfilePopover = ({ store, handlers, onClose, triggerRef }) => {
   const t = rt()?.t ?? ((key) => key)
+  const organizeSnapshot = useOrganizeSnapshot()
   // ProfileMenu only renders the popover while it is open, so `open` is a
   // constant here; the controller owns placement and `data-placement`.
   const panel = useFloatingPanel({
@@ -269,7 +293,6 @@ const ProfilePopover = ({ store, handlers, onClose, triggerRef }) => {
   // footer, after a menu separator. The entry always renders; the disabled
   // matrix comes from the controller snapshot and drives title/aria-disabled.
   const runtime = rt()
-  const organizeSnapshot = runtime?.organize?.getSnapshot?.() ?? null
   const organizeEntry = organizeSnapshot?.entry ?? null
   const organizeDisabled = organizeEntry?.disabled === true
   const organizeTitle = organizeDisabled
