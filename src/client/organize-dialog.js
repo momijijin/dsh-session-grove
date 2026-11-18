@@ -367,7 +367,10 @@ const FailedBody = ({ t, snapshot }) => {
   ]
 }
 
-const CancelPrompt = ({ t }) => [h('div', { key: 'title', class: 'dsg-organize-title' }, t('organize.cancel'))]
+const CancelPrompt = ({ t }) => [
+  h('div', { key: 'title', class: 'dsg-organize-title' }, t('organize.cancel.title')),
+  h('div', { key: 'body', class: 'dsg-organize-body' }, t('organize.cancel.body')),
+]
 
 const STAGES = Object.freeze([
   ['scan', 'organize.stage.scan'],
@@ -546,8 +549,8 @@ const actionsFor = ({ t, snapshot, service }) => {
     )
   if (snapshot.cancelPrompt) {
     return [
-      button('dismiss', t('dialog.cancel'), 'session-groups-organize-cancel-dismiss', () => service?.dismissCancel?.()),
-      button('confirm-cancel', t('organize.cancel'), 'session-groups-organize-cancel-confirm', () => service?.confirmCancel?.(), {
+      button('dismiss', t('organize.cancel.keep'), 'session-groups-organize-cancel-dismiss', () => service?.dismissCancel?.()),
+      button('confirm-cancel', t('organize.cancel.confirm'), 'session-groups-organize-cancel-confirm', () => service?.confirmCancel?.(), {
         className: 'dsg-dialog-confirm',
       }),
     ]

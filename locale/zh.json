@@ -446,6 +446,10 @@
   "organize.apply.stale": "计划与当前分组不一致，请重新生成。",
   "organize.applying": "应用中…",
   "organize.cancel": "取消",
+  "organize.cancel.title": "取消本次整理？",
+  "organize.cancel.body": "当前计划会被丢弃，不会写入分组。",
+  "organize.cancel.keep": "继续整理",
+  "organize.cancel.confirm": "取消整理",
   "organize.candidates.count": {
     "one": "有 {n} 个会话可整理",
     "other": "有 {n} 个会话可整理"

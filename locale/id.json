@@ -446,6 +446,10 @@
   "organize.apply.stale": "Rencana tidak lagi cocok dengan grup saat ini. Buat ulang.",
   "organize.applying": "Menerapkan…",
   "organize.cancel": "Batal",
+  "organize.cancel.title": "Batalkan pengaturan ini?",
+  "organize.cancel.body": "Rencana saat ini akan dibuang; tidak ada grup yang ditulis.",
+  "organize.cancel.keep": "Lanjutkan",
+  "organize.cancel.confirm": "Batalkan pengaturan",
   "organize.candidates.count": {
     "one": "{n} sesi dapat dirapikan",
     "other": "{n} sesi dapat dirapikan"

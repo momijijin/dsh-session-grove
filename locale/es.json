@@ -446,6 +446,10 @@
   "organize.apply.stale": "El plan ya no coincide con los grupos actuales. Genéralo de nuevo.",
   "organize.applying": "Aplicando…",
   "organize.cancel": "Cancelar",
+  "organize.cancel.title": "¿Cancelar esta organización?",
+  "organize.cancel.body": "El plan actual se descartará; no se escribirán grupos.",
+  "organize.cancel.keep": "Seguir organizando",
+  "organize.cancel.confirm": "Cancelar organización",
   "organize.candidates.count": {
     "one": "{n} sesión se puede organizar",
     "other": "{n} sesiones se pueden organizar"

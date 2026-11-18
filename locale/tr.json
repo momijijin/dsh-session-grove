@@ -446,6 +446,10 @@
   "organize.apply.stale": "Plan artık mevcut gruplarla eşleşmiyor. Yeniden oluşturun.",
   "organize.applying": "Uygulanıyor…",
   "organize.cancel": "İptal",
+  "organize.cancel.title": "Bu düzenlemeyi iptal et?",
+  "organize.cancel.body": "Geçerli plan atılacak; hiçbir grup yazılmayacak.",
+  "organize.cancel.keep": "Devam et",
+  "organize.cancel.confirm": "Düzenlemeyi iptal et",
   "organize.candidates.count": {
     "one": "{n} oturum düzenlenebilir",
     "other": "{n} oturum düzenlenebilir"

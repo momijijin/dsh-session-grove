@@ -446,6 +446,10 @@
   "organize.apply.stale": "Kế hoạch không còn khớp với các nhóm hiện tại. Hãy tạo lại.",
   "organize.applying": "Đang áp dụng…",
   "organize.cancel": "Hủy",
+  "organize.cancel.title": "Hủy sắp xếp này?",
+  "organize.cancel.body": "Kế hoạch hiện tại sẽ bị hủy; không nhóm nào được ghi.",
+  "organize.cancel.keep": "Tiếp tục",
+  "organize.cancel.confirm": "Hủy sắp xếp",
   "organize.candidates.count": {
     "one": "Có thể sắp xếp {n} phiên",
     "other": "Có thể sắp xếp {n} phiên"

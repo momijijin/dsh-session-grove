@@ -446,6 +446,10 @@
   "organize.apply.stale": "The plan no longer matches the current groups. Generate it again.",
   "organize.applying": "Applying…",
   "organize.cancel": "Cancel",
+  "organize.cancel.title": "Cancel this organize run?",
+  "organize.cancel.body": "The current plan will be discarded; no groups will be written.",
+  "organize.cancel.keep": "Keep organizing",
+  "organize.cancel.confirm": "Cancel organize",
   "organize.candidates.count": {
     "one": "{n} session can be organized",
     "other": "{n} sessions can be organized"

@@ -224,6 +224,20 @@ const normalizeOrganizeOutput = (raw, input = {}) => {
     if (group && typeof group.id === 'string' && !existingById.has(group.id)) existingById.set(group.id, group)
   }
   const promptIds = new Set(promptGroups(doc).map((group) => group.id))
+  const promptByName = new Map()
+  for (const group of promptGroups(doc)) {
+    for (const alias of [group.id, group.name, group.path]) {
+      const key = normalizeGroupName(alias)
+      if (key === '') continue
+      const list = promptByName.get(key) ?? []
+      if (!list.includes(group.id)) list.push(group.id)
+      promptByName.set(key, list)
+    }
+  }
+  const resolveExistingAlias = (value) => {
+    const hits = promptByName.get(normalizeGroupName(value)) ?? []
+    return hits.length === 1 ? hits[0] : null
+  }
 
   // Steps 2-3: repair parents against the declared ref set / existing ids,
   // then normalize names in declaration order.
@@ -281,15 +295,22 @@ const normalizeOrganizeOutput = (raw, input = {}) => {
     let resolved = null
     if (target !== '' && declarationsByRef.has(target)) {
       const declaration = declarationsByRef.get(target)
-      if (declaration.usable) resolved = { kind: 'new', ref: target }
-      else unassign(sessionId, 'invalid-group')
+      if (!declaration.usable) {
+        unassign(sessionId, 'invalid-group')
+        continue
+      }
+      resolved = { kind: 'new', ref: target }
     } else if (target !== '' && promptIds.has(target)) {
       resolved = { kind: 'existing', id: target }
-    } else {
+    } else if (target !== '') {
+      const aliasId = resolveExistingAlias(target)
+      if (aliasId !== null) resolved = { kind: 'existing', id: aliasId }
+    }
+    if (resolved === null) {
       unassign(sessionId, 'invalid-target')
       warn('invalid-target', { sessionId })
+      continue
     }
-    if (!resolved) continue
     unassignedById.delete(sessionId)
     assignmentBySession.set(sessionId, {
       sessionId,

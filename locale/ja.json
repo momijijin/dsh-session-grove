@@ -446,6 +446,10 @@
   "organize.apply.stale": "計画が現在のグループと一致しません。再生成してください。",
   "organize.applying": "適用中…",
   "organize.cancel": "キャンセル",
+  "organize.cancel.title": "この整理をキャンセルしますか？",
+  "organize.cancel.body": "現在のプランは破棄され、グループには書き込まれません。",
+  "organize.cancel.keep": "整理を続ける",
+  "organize.cancel.confirm": "整理をキャンセル",
   "organize.candidates.count": {
     "one": "{n} 件のセッションを整理できます",
     "other": "{n} 件のセッションを整理できます"

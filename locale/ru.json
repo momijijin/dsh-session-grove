@@ -472,6 +472,10 @@
   "organize.apply.stale": "План больше не соответствует текущим группам. Сформируйте его заново.",
   "organize.applying": "Применение…",
   "organize.cancel": "Отмена",
+  "organize.cancel.title": "Отменить упорядочивание?",
+  "organize.cancel.body": "Текущий план будет отброшен; группы не будут записаны.",
+  "organize.cancel.keep": "Продолжить",
+  "organize.cancel.confirm": "Отменить упорядочивание",
   "organize.candidates.count": {
     "one": "Можно организовать {n} сессию",
     "few": "Можно организовать {n} сессии",

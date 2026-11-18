@@ -369,6 +369,25 @@ test('normalizeOrganizeOutput resolves new groups, existing targets and parents'
   assert.deepEqual(result.warnings, [])
 })
 
+test('normalizeOrganizeOutput resolves a unique group name or path target', () => {
+  const doc = fixtureDoc()
+  const childId = idOf(doc, 'Child')
+  const byPath = normalize(
+    { groups: [], assignments: [rawAssignment('s1', 'Work / Child', 'high')] },
+    { doc, candidates: ['s1'] },
+  )
+  assert.deepEqual(byPath.assignments, [
+    { sessionId: 's1', target: { kind: 'existing', id: childId }, confidence: 'high', reason: 'because' },
+  ])
+  assert.deepEqual(byPath.unassigned, [])
+
+  const byName = normalize(
+    { groups: [], assignments: [rawAssignment('s1', 'Ideas', 'medium')] },
+    { doc, candidates: ['s1'] },
+  )
+  assert.equal(byName.assignments[0].target.id, idOf(doc, 'Ideas'))
+})
+
 test('normalizeOrganizeOutput repairs parents (new ref, invented id, archived, too deep)', () => {
   const doc = fixtureDoc()
   const oldId = idOf(doc, 'Old')

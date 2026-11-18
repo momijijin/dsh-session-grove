@@ -446,6 +446,10 @@
   "organize.apply.stale": "योजना अब मौजूदा समूहों से मेल नहीं खाती। इसे फिर से बनाएं।",
   "organize.applying": "लागू हो रहा है…",
   "organize.cancel": "रद्द करें",
+  "organize.cancel.title": "यह व्यवस्थित करना रद्द करें?",
+  "organize.cancel.body": "मौजूदा योजना त्याग दी जाएगी; कोई समूह नहीं लिखा जाएगा।",
+  "organize.cancel.keep": "जारी रखें",
+  "organize.cancel.confirm": "व्यवस्थित करना रद्द करें",
   "organize.candidates.count": {
     "one": "{n} सत्र व्यवस्थित किया जा सकता है",
     "other": "{n} सत्र व्यवस्थित किए जा सकते हैं"

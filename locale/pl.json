@@ -472,6 +472,10 @@
   "organize.apply.stale": "Plan nie odpowiada już bieżącym grupom. Wygeneruj go ponownie.",
   "organize.applying": "Zastosowywanie…",
   "organize.cancel": "Anuluj",
+  "organize.cancel.title": "Anulować tę organizację?",
+  "organize.cancel.body": "Bieżący plan zostanie odrzucony; grupy nie zostaną zapisane.",
+  "organize.cancel.keep": "Kontynuuj",
+  "organize.cancel.confirm": "Anuluj organizację",
   "organize.candidates.count": {
     "one": "Można uporządkować {n} sesję",
     "few": "Można uporządkować {n} sesje",

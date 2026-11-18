@@ -498,6 +498,10 @@
   "organize.apply.stale": "لم تعد الخطة تطابق المجموعات الحالية. أعد إنشاءها.",
   "organize.applying": "جارٍ التطبيق…",
   "organize.cancel": "إلغاء",
+  "organize.cancel.title": "إلغاء هذا التنظيم؟",
+  "organize.cancel.body": "سيتم تجاهل الخطة الحالية؛ لن تتم كتابة أي مجموعات.",
+  "organize.cancel.keep": "متابعة",
+  "organize.cancel.confirm": "إلغاء التنظيم",
   "organize.candidates.count": {
     "zero": "{n} جلسة قابلة للتنظيم",
     "one": "{n} جلسة قابلة للتنظيم",

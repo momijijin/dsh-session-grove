@@ -10,6 +10,7 @@
  */
 import { createElement } from 'react'
 import { effectiveArchived } from '../shared/archive.js'
+import { groupPath } from '../core/tree.js'
 
 const h = createElement
 
@@ -27,18 +28,21 @@ const WARNING_KEYS = Object.freeze({
 })
 
 /** Build `<select>` options for "change target": existing groups + new groups. */
-const targetOptions = (store, preview) => {
+const targetOptions = (store, preview, t) => {
   const options = []
   const doc = store?.doc
   if (doc && Array.isArray(doc.groups)) {
     for (const group of doc.groups) {
       if (!group || typeof group.id !== 'string') continue
       if (effectiveArchived(doc, group.id)) continue
-      options.push({ value: `existing:${group.id}`, label: group.name })
+      options.push({ value: `existing:${group.id}`, label: groupPath(doc, group.id) || group.name })
     }
   }
   for (const group of preview?.groups ?? []) {
-    options.push({ value: `new:${group.ref}`, label: group.name })
+    options.push({
+      value: `new:${group.ref}`,
+      label: `${t?.('organize.preview.newGroup') ?? 'New group'} · ${group.name}`,
+    })
   }
   return options
 }
@@ -271,13 +275,13 @@ const GroupSection = ({ group, kind, targets, parentOptions, mergeOptions, t, ha
  */
 const OrganizePreview = ({ store, t, snapshot, handlers }) => {
   const preview = snapshot?.preview ?? { groups: [], existing: [], pending: [], warnings: [], empty: false }
-  const targets = targetOptions(store, preview)
+  const targets = targetOptions(store, preview, t)
   const existingGroups = (() => {
     const doc = store?.doc
     if (!doc || !Array.isArray(doc.groups)) return []
     return doc.groups
       .filter((group) => group && typeof group.id === 'string' && !effectiveArchived(doc, group.id))
-      .map((group) => ({ value: group.id, label: group.name }))
+      .map((group) => ({ value: group.id, label: groupPath(doc, group.id) || group.name }))
   })()
   const mergeOptions = [
     ...preview.groups.map((group) => ({ value: `new:${group.ref}`, label: group.name })),

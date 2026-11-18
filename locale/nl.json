@@ -446,6 +446,10 @@
   "organize.apply.stale": "Het plan komt niet meer overeen met de huidige groepen. Genereer het opnieuw.",
   "organize.applying": "Toepassen…",
   "organize.cancel": "Annuleren",
+  "organize.cancel.title": "Deze organisatie annuleren?",
+  "organize.cancel.body": "Het huidige plan wordt weggegooid; er worden geen groepen geschreven.",
+  "organize.cancel.keep": "Doorgaan",
+  "organize.cancel.confirm": "Organisatie annuleren",
   "organize.candidates.count": {
     "one": "{n} sessie kan worden geordend",
     "other": "{n} sessies kunnen worden geordend"

@@ -62,6 +62,8 @@ export const QUICK_SYSTEM_PROMPT = [
   '6. confidence must be "high", "medium" or "low".',
   '7. Reply with ONE JSON object, no markdown, no prose.',
   '8. When logic.preset is "time", group only by the bucket names carried in input.logic.timeBuckets (today, this-week, this-month, older); never invent time labels.',
+  '9. Use sessions[].cwd and title to infer the project. A generic group name such as "设计中" is not enough by itself.',
+  '10. assignments[].target and groups[].parentId must be an exact input.groups[].id or one of your declared new refs. A group path or name is context, never a target id.',
 ].join('\n')
 
 /** Deep-mode per-session summary prompt (spec §3.4.1 output contract). */

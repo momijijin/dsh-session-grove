@@ -446,6 +446,10 @@
   "organize.apply.stale": "계획이 현재 그룹과 일치하지 않습니다. 다시 생성하세요.",
   "organize.applying": "적용 중…",
   "organize.cancel": "취소",
+  "organize.cancel.title": "이 정리를 취소할까요?",
+  "organize.cancel.body": "현재 계획은 버려지고 그룹에 기록되지 않습니다.",
+  "organize.cancel.keep": "정리 계속",
+  "organize.cancel.confirm": "정리 취소",
   "organize.candidates.count": {
     "one": "세션 {n}개를 정리할 수 있습니다",
     "other": "세션 {n}개를 정리할 수 있습니다"

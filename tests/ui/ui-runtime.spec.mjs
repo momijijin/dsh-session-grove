@@ -2042,6 +2042,9 @@ test('OrganizeDialog renders the done/failed pages and wires undo, retry and clo
 
 test('OrganizeDialog cancel confirmation is two-step and close stays blocked while applying', async () => {
   const running = await renderOrganize(organizeSnapshot({ state: 'running', cancelPrompt: true }))
+  assert.equal(textOf(byTestId(running.tree, 'session-groups-organize-cancel-dismiss')), 'T:organize.cancel.keep')
+  assert.equal(textOf(byTestId(running.tree, 'session-groups-organize-cancel-confirm')), 'T:organize.cancel.confirm')
+  assert.ok(textOf(running.tree).includes('T:organize.cancel.title'))
   byTestId(running.tree, 'session-groups-organize-cancel-dismiss').props.onClick()
   byTestId(running.tree, 'session-groups-organize-cancel-confirm').props.onClick()
   assert.deepEqual(running.calls, ['dismissCancel', 'confirmCancel'])

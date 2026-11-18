@@ -446,6 +446,10 @@
   "organize.apply.stale": "Il piano non corrisponde più ai gruppi attuali. Rigeneralo.",
   "organize.applying": "Applicazione…",
   "organize.cancel": "Annulla",
+  "organize.cancel.title": "Annullare questa organizzazione?",
+  "organize.cancel.body": "Il piano corrente sarà scartato; non verranno scritti gruppi.",
+  "organize.cancel.keep": "Continua",
+  "organize.cancel.confirm": "Annulla organizzazione",
   "organize.candidates.count": {
     "one": "{n} sessione può essere organizzata",
     "other": "{n} sessioni possono essere organizzate"

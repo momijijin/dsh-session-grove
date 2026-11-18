@@ -446,6 +446,10 @@
   "organize.apply.stale": "แผนไม่ตรงกับกลุ่มปัจจุบันแล้ว โปรดสร้างใหม่",
   "organize.applying": "กำลังใช้งาน…",
   "organize.cancel": "ยกเลิก",
+  "organize.cancel.title": "ยกเลิกการจัดระเบียบนี้หรือไม่",
+  "organize.cancel.body": "แผนปัจจุบันจะถูกทิ้ง และจะไม่มีการเขียนกลุ่ม",
+  "organize.cancel.keep": "จัดระเบียบต่อ",
+  "organize.cancel.confirm": "ยกเลิกการจัดระเบียบ",
   "organize.candidates.count": {
     "one": "จัดระเบียบได้ {n} เซสชัน",
     "other": "จัดระเบียบได้ {n} เซสชัน"

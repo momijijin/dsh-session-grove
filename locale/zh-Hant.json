@@ -446,6 +446,10 @@
   "organize.apply.stale": "計畫與目前分組不一致，請重新產生。",
   "organize.applying": "套用中…",
   "organize.cancel": "取消",
+  "organize.cancel.title": "取消本次整理？",
+  "organize.cancel.body": "目前的計畫會被捨棄，不會寫入分組。",
+  "organize.cancel.keep": "繼續整理",
+  "organize.cancel.confirm": "取消整理",
   "organize.candidates.count": {
     "one": "有 {n} 個工作階段可整理",
     "other": "有 {n} 個工作階段可整理"
