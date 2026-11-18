@@ -480,6 +480,7 @@
   "organize.failed.quota": "Kuota penyedia model host habis. Coba lagi nanti.",
   "organize.failed.retry": "Coba lagi",
   "organize.failed.signIn": "Masuk ke penyedia model host, lalu coba lagi.",
+  "organize.failed.truncated": "Output model terpotong. Coba lagi.",
   "organize.failed.title": "Rapikan gagal",
   "organize.first.ack": "Mengerti",
   "organize.first.body": "Ini memakai model host {model}. Proses diperkirakan sebelum dikirim dan selalu meminta konfirmasi untuk proses besar.",

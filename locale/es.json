@@ -480,6 +480,7 @@
   "organize.failed.quota": "El proveedor de modelo del host no tiene cuota. Inténtalo más tarde.",
   "organize.failed.retry": "Reintentar",
   "organize.failed.signIn": "Inicia sesión en el proveedor de modelo del host y vuelve a intentarlo.",
+  "organize.failed.truncated": "La salida del modelo se truncó. Inténtalo de nuevo.",
   "organize.failed.title": "Error de organización",
   "organize.first.ack": "Entendido",
   "organize.first.body": "Usa el modelo del host {model}. La ejecución se estima antes de enviar nada y siempre se pide confirmación en ejecuciones grandes.",

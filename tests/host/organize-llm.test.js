@@ -342,9 +342,13 @@ test('finish.reason.kind covers the five states: stop, max-tokens, tool-calls, e
   const twice = makeSeam({ script: () => finishChunks({ kind: 'max-tokens' }, '{"a"') })
   await assert.rejects(
     () => twice.llm.call({ system: 's', user: 'u', maxTokens: 2048, deadlineMs: deadline }),
-    (error) => error.code === 'organize-llm-failed' && error.reason === 'format',
+    (error) =>
+      error.code === 'organize-llm-failed' &&
+      error.reason === 'format' &&
+      error.truncated === true &&
+      error.finish === 'max-tokens',
   )
-  assert.equal(twice.state.streams.length, 2, 'the 4096 retry happens exactly once')
+  assert.equal(twice.state.streams.length, 2, 'the retry cap is attempted exactly once')
 
   const toolCalls = makeSeam({ script: () => finishChunks({ kind: 'tool-calls' }, 'x') })
   await assert.rejects(
@@ -420,7 +424,7 @@ test('a missing llm service inside call fails closed with organize-unavailable',
   )
 })
 
-test('a call that already spends the 4096 retry budget reports format instead of retrying again', async () => {
+test('a call that already spends the retry budget reports format instead of retrying again', async () => {
   const { llm, state } = makeSeam({ script: () => finishChunks({ kind: 'max-tokens' }, '{"a"') })
   await assert.rejects(
     () => llm.call({ system: 's', user: 'u', maxTokens: ORGANIZE_LIMITS.QUICK_MAX_TOKENS_RETRY, deadlineMs: deadline }),

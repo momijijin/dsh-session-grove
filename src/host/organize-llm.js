@@ -11,7 +11,7 @@
  *   system, signal})`, building the user message locally (the host does not
  *   import `@deepseek-ai/dsh-llm`, so the envelope is spelled out);
  * - `generateJson` adds the spec retry policy (one transient retry, one format
- *   repair, one `max-tokens` escalation to 4096) and never lets a credential
+ *   repair, one `max-tokens` escalation to the retry cap) and never lets a credential
  *   failure be retried;
  * - `summarize` / `cluster` are the deep-mode phases, including the 20% failure
  *   gate denominator (`candidates`, spec §3.2) and the two-level chunking that
@@ -517,20 +517,27 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
   const withCounters = (value, usage) => ({ ...value, calls: value.calls ?? 1, usage: finalizeUsage(usage) })
 
   /**
-   * One logical call: the pinned seam plus the `max-tokens` escalation to 4096
-   * tokens (spec §3.3). Usage from both attempts is reported.
+   * One logical call: the pinned seam plus the `max-tokens` escalation to the
+   * retry cap. Usage from both attempts is reported.
    */
   const call = async (options = {}) => {
     if (options.signal?.aborted === true) throw fail('aborted', 'the run was cancelled')
     const first = await callOnce(options)
     if (first.finish !== 'max-tokens') return first
+    const truncated = (calls) => {
+      const error = fail('format', 'the model reply was truncated twice')
+      error.truncated = true
+      error.finish = 'max-tokens'
+      error.calls = calls
+      return error
+    }
     const current = Number.isFinite(options.maxTokens) ? options.maxTokens : 0
     if (current >= QUICK_MAX_TOKENS_RETRY) {
-      throw withCounters(fail('format', 'the model reply was truncated twice'), first.usage)
+      throw withCounters(truncated(first.calls), first.usage)
     }
     const retried = await callOnce({ ...options, maxTokens: QUICK_MAX_TOKENS_RETRY })
     if (retried.finish === 'max-tokens') {
-      throw withCounters(fail('format', 'the model reply was truncated twice'), addUsage(first.usage, retried.usage))
+      throw withCounters(truncated(first.calls + retried.calls), addUsage(first.usage, retried.usage))
     }
     return {
       ...retried,
@@ -581,6 +588,8 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
           reason: error?.reason ?? 'error',
           code: error?.code ?? null,
           message: asString(error?.message),
+          truncated: error?.truncated === true,
+          finish: error?.finish ?? null,
           elapsedMs: elapsed(),
           calls: error?.calls ?? null,
         })
@@ -590,6 +599,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
             event: 'failed',
             attempt: attempt + 1,
             reason: error?.reason ?? 'error',
+            truncated: error?.truncated === true,
             elapsedMs: elapsed(),
             calls: totals.calls,
             usage: totals.usage,

@@ -480,6 +480,7 @@
   "organize.failed.quota": "Ana makinenin model sağlayıcısının kotası doldu. Daha sonra yeniden deneyin.",
   "organize.failed.retry": "Yeniden dene",
   "organize.failed.signIn": "Ana makinenin model sağlayıcısında oturum açın, sonra yeniden deneyin.",
+  "organize.failed.truncated": "Model çıktısı kesildi. Tekrar deneyin.",
   "organize.failed.title": "Düzenleme başarısız",
   "organize.first.ack": "Anladım",
   "organize.first.body": "Ana makine modeli {model} kullanılır. Çalıştırma göndermeden önce tahmin edilir ve büyük çalıştırmalar için her zaman onay istenir.",

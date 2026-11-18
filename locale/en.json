@@ -480,6 +480,7 @@
   "organize.failed.quota": "The host model provider is out of quota. Try again later.",
   "organize.failed.retry": "Try again",
   "organize.failed.signIn": "Sign in to the host model provider, then try again.",
+  "organize.failed.truncated": "The model output was truncated. Try again.",
   "organize.failed.title": "Organize failed",
   "organize.first.ack": "Got it",
   "organize.first.body": "This uses the host model {model}. The run is estimated before anything is sent and always asks before large runs.",

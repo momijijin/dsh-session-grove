@@ -480,6 +480,7 @@
   "organize.failed.quota": "ホストのモデルプロバイダーのクォータが不足しています。しばらくしてから再試行してください。",
   "organize.failed.retry": "再試行",
   "organize.failed.signIn": "ホストのモデルプロバイダーにサインインしてから再試行してください。",
+  "organize.failed.truncated": "モデル出力が切り詰められました。再試行してください。",
   "organize.failed.title": "整理に失敗しました",
   "organize.first.ack": "了解",
   "organize.first.body": "ホストモデル {model} を使用します。送信前に推定し、大きな実行では必ず確認します。",

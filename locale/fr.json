@@ -480,6 +480,7 @@
   "organize.failed.quota": "Le quota du fournisseur de modèle de l'hôte est épuisé. Réessayez plus tard.",
   "organize.failed.retry": "Réessayer",
   "organize.failed.signIn": "Connectez-vous au fournisseur de modèle de l'hôte, puis réessayez.",
+  "organize.failed.truncated": "La sortie du modèle a été tronquée. Réessayez.",
   "organize.failed.title": "Échec de l'organisation",
   "organize.first.ack": "Compris",
   "organize.first.body": "Utilise le modèle de l'hôte {model}. L'exécution est estimée avant tout envoi et une confirmation est toujours demandée pour les exécutions importantes.",

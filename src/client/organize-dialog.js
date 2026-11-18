@@ -330,6 +330,8 @@ const FailedBody = ({ t, snapshot }) => {
   const error = snapshot.error ?? {}
   const code = typeof error.code === 'string' && error.code !== '' ? error.code : 'organize-failed'
   const reason = typeof error.params?.reason === 'string' && error.params.reason !== '' ? error.params.reason : null
+  const truncated = error.params?.truncated === true
+  const detail = [code, reason, truncated ? 'truncated' : null].filter(Boolean).join(' / ')
   const elapsedSeconds = Number.isFinite(error.elapsedMs) ? Math.max(0, Math.floor(error.elapsedMs / 1000)) : null
   return [
     h('div', { key: 'title', class: 'dsg-organize-title' }, t('organize.failed.title')),
@@ -346,8 +348,9 @@ const FailedBody = ({ t, snapshot }) => {
         'data-testid': 'session-groups-organize-error-detail',
         'data-error-code': code,
         ...(reason === null ? {} : { 'data-error-reason': reason }),
+        ...(truncated ? { 'data-error-truncated': 'true' } : {}),
       },
-      reason === null ? code : `${code} / ${reason}`,
+      detail,
     ),
     elapsedSeconds === null
       ? null

@@ -480,6 +480,7 @@
   "organize.failed.quota": "Il provider del modello dell'host ha esaurito la quota. Riprova più tardi.",
   "organize.failed.retry": "Riprova",
   "organize.failed.signIn": "Accedi al provider del modello dell'host, poi riprova.",
+  "organize.failed.truncated": "L'output del modello è stato troncato. Riprova.",
   "organize.failed.title": "Organizzazione non riuscita",
   "organize.first.ack": "Ho capito",
   "organize.first.body": "Usa il modello dell'host {model}. L'esecuzione viene stimata prima di qualsiasi invio e per quelle grandi viene sempre chiesta conferma.",

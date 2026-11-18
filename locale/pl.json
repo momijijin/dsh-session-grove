@@ -512,6 +512,7 @@
   "organize.failed.quota": "Limit dostawcy modelu hosta został wyczerpany. Spróbuj później.",
   "organize.failed.retry": "Spróbuj ponownie",
   "organize.failed.signIn": "Zaloguj się do dostawcy modelu hosta, a następnie spróbuj ponownie.",
+  "organize.failed.truncated": "Wynik modelu został obcięty. Spróbuj ponownie.",
   "organize.failed.title": "Porządkowanie nie powiodło się",
   "organize.first.ack": "Rozumiem",
   "organize.first.body": "Używany jest model hosta {model}. Uruchomienie jest szacowane przed wysłaniem, a przy dużych uruchomieniach zawsze pojawia się potwierdzenie.",

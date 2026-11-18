@@ -480,6 +480,7 @@
   "organize.failed.quota": "Nhà cung cấp mô hình của máy chủ đã hết hạn mức. Hãy thử lại sau.",
   "organize.failed.retry": "Thử lại",
   "organize.failed.signIn": "Hãy đăng nhập vào nhà cung cấp mô hình của máy chủ rồi thử lại.",
+  "organize.failed.truncated": "Đầu ra mô hình bị cắt. Hãy thử lại.",
   "organize.failed.title": "Sắp xếp thất bại",
   "organize.first.ack": "Đã hiểu",
   "organize.first.body": "Tính năng dùng mô hình máy chủ {model}. Lần chạy được ước tính trước khi gửi và luôn hỏi lại với lần chạy lớn.",

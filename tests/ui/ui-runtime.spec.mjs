@@ -2018,6 +2018,23 @@ test('OrganizeDialog renders the done/failed pages and wires undo, retry and clo
   const failedDetail = byTestId(failure.tree, 'session-groups-organize-error-detail')
   assert.equal(failedDetail.props['data-error-code'], 'io')
   assert.equal(textOf(failedDetail), 'io')
+
+  const truncated = await renderOrganize(
+    organizeSnapshot({
+      state: 'failed',
+      error: {
+        code: 'organize-llm-failed',
+        key: 'organize.failed.truncated',
+        params: { reason: 'format', truncated: true },
+        stage: 'model',
+        elapsedMs: 33000,
+      },
+    }),
+  )
+  assert.ok(textOf(byTestId(truncated.tree, 'session-groups-organize-failed')).startsWith('T:organize.failed.truncated'))
+  const truncatedDetail = byTestId(truncated.tree, 'session-groups-organize-error-detail')
+  assert.equal(truncatedDetail.props['data-error-truncated'], 'true')
+  assert.equal(textOf(truncatedDetail), 'organize-llm-failed / format / truncated')
   assert.equal(byTestId(failure.tree, 'session-groups-organize-error-elapsed').props['data-elapsed-seconds'], 45)
   byTestId(failure.tree, 'session-groups-organize-retry').props.onClick()
   assert.deepEqual(failure.calls, ['start'])

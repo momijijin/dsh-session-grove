@@ -480,6 +480,7 @@
   "organize.failed.quota": "Das Kontingent des Modellanbieters ist erschöpft. Versuche es später erneut.",
   "organize.failed.retry": "Erneut versuchen",
   "organize.failed.signIn": "Melde dich beim Modellanbieter des Hosts an und versuche es erneut.",
+  "organize.failed.truncated": "Die Modellausgabe wurde gekürzt. Bitte erneut versuchen.",
   "organize.failed.title": "Organisieren fehlgeschlagen",
   "organize.first.ack": "Verstanden",
   "organize.first.body": "Dies nutzt das Host-Modell {model}. Der Lauf wird vor dem Senden geschätzt und bei großen Läufen immer nachgefragt.",

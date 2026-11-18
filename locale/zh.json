@@ -480,6 +480,7 @@
   "organize.failed.quota": "宿主模型服务商配额不足，请稍后重试。",
   "organize.failed.retry": "重试",
   "organize.failed.signIn": "请先登录宿主模型服务商，然后重试。",
+  "organize.failed.truncated": "模型输出被截断，请重试。",
   "organize.failed.title": "整理失败",
   "organize.first.ack": "我知道了",
   "organize.first.body": "本次使用宿主模型 {model}。发送前会先预估，较大的运行会再次确认。",

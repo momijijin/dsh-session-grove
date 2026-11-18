@@ -36,8 +36,8 @@ const OUTLINE_RESPONSE_LIMIT = 120
 const SUMMARY_MAX_TOKENS = 320
 
 /** Fast mode output cap, and the retry cap after a max-tokens finish. */
-const QUICK_MAX_TOKENS = 2048
-const QUICK_MAX_TOKENS_RETRY = 4096
+const QUICK_MAX_TOKENS = 8192
+const QUICK_MAX_TOKENS_RETRY = 8192
 
 /** Second confirmation gate for estimated runs above this many tokens. */
 const CONFIRM_TOKEN_LIMIT = 100000

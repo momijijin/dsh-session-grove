@@ -168,6 +168,7 @@ const createOrganizeRun = ({
       code: typeof error?.code === 'string' ? error.code : 'organize-failed',
       key: typeof error?.key === 'string' ? error.key : null,
       reason: typeof error?.params?.reason === 'string' ? error.params.reason : null,
+      truncated: error?.params?.truncated === true,
       stage: typeof error?.stage === 'string' ? error.stage : null,
       elapsedMs: Number.isFinite(error?.elapsedMs) ? error.elapsedMs : null,
     }
@@ -749,10 +750,12 @@ const createOrganizeRun = ({
       return failWith(key, token, { code })
     }
     if (code === API_ERRORS.ORGANIZE_LLM_FAILED) {
-      const key = LLM_ERROR_KEYS[result?.reason] ?? 'organize.failed.body'
+      const truncated = result?.truncated === true
+      const key = truncated ? 'organize.failed.truncated' : LLM_ERROR_KEYS[result?.reason] ?? 'organize.failed.body'
       const params = {
         ...(key === 'organize.failed.partial' ? { n: counts?.candidates ?? 0 } : {}),
         ...(typeof result?.reason === 'string' && result.reason !== '' ? { reason: result.reason } : {}),
+        ...(truncated ? { truncated: true } : {}),
       }
       return failWith(key, token, { code, params })
     }

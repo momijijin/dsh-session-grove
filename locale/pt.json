@@ -480,6 +480,7 @@
   "organize.failed.quota": "O provedor de modelo do host está sem cota. Tente mais tarde.",
   "organize.failed.retry": "Tentar novamente",
   "organize.failed.signIn": "Entre no provedor de modelo do host e tente novamente.",
+  "organize.failed.truncated": "A saída do modelo foi truncada. Tente novamente.",
   "organize.failed.title": "Falha na organização",
   "organize.first.ack": "Entendi",
   "organize.first.body": "Usa o modelo do host {model}. A execução é estimada antes de qualquer envio e execuções grandes sempre pedem confirmação.",

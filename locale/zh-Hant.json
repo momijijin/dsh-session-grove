@@ -480,6 +480,7 @@
   "organize.failed.quota": "宿主模型服務商配額不足，請稍後重試。",
   "organize.failed.retry": "重試",
   "organize.failed.signIn": "請先登入宿主模型服務商，然後重試。",
+  "organize.failed.truncated": "模型輸出被截斷，請重試。",
   "organize.failed.title": "整理失敗",
   "organize.first.ack": "我知道了",
   "organize.first.body": "本次使用宿主模型 {model}。傳送前會先預估，較大的執行會再次確認。",

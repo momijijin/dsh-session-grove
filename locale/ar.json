@@ -544,6 +544,7 @@
   "organize.failed.quota": "نفدت حصة مزوّد النموذج في المضيف. أعد المحاولة لاحقًا.",
   "organize.failed.retry": "إعادة المحاولة",
   "organize.failed.signIn": "سجّل الدخول إلى مزوّد النموذج في المضيف ثم أعد المحاولة.",
+  "organize.failed.truncated": "تم اقتطاع مخرجات النموذج. حاول مرة أخرى.",
   "organize.failed.title": "فشل التنظيم",
   "organize.first.ack": "فهمت",
   "organize.first.body": "يُستخدم نموذج المضيف {model}. يُقدَّر التشغيل قبل الإرسال وتُطلب الموافقة دائمًا للتشغيلات الكبيرة.",

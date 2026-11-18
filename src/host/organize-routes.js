@@ -290,6 +290,7 @@ export const registerOrganizeRoutes = ({
       message: error instanceof Error ? error.message : String(error),
     }
     if (error?.reason !== undefined) body.reason = error.reason
+    if (error?.truncated === true) body.truncated = true
     if (error?.docRevision !== undefined) body.docRevision = error.docRevision
     sendJson(res, status, body)
   }

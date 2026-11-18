@@ -1240,13 +1240,13 @@ export const CSS = `
 .dsg-organize-logic-text { flex: 1 1 240px; min-width: 0; }
 .dsg-organize-select-wrap { position: relative; display: inline-flex; flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .dsg-organize-select {
-  appearance: none;
-  -webkit-appearance: none;
+  appearance: none !important;
+  -webkit-appearance: none !important;
   width: 100%;
   min-width: 190px;
   padding-inline: 10px 30px;
   cursor: pointer;
-  background-image: none;
+  background-image: none !important;
 }
 .dsg-organize-select-chevron {
   position: absolute;

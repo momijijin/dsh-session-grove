@@ -1092,6 +1092,18 @@ test('LLM failures map credential/sign-in/auth/quota/parse/partial/unknown reaso
   }
 })
 
+test('a truncated LLM failure gets a dedicated message and detail flag', async () => {
+  const harness = createHarness({
+    api: { plan: () => ({ ok: false, code: 'organize-llm-failed', status: 502, reason: 'format', truncated: true }) },
+  })
+  await startQuick(harness)
+  const snapshot = harness.run.getSnapshot()
+  assert.equal(snapshot.state, 'failed')
+  assert.equal(snapshot.error.key, 'organize.failed.truncated')
+  assert.deepEqual(snapshot.error.params, { reason: 'format', truncated: true })
+  assert.equal(snapshot.error.stage, 'model')
+})
+
 test('deep organize-too-large falls back to the generic failure body', async () => {
   const harness = createHarness({
     api: { plan: () => ({ ok: false, code: 'organize-too-large', status: 409 }) },

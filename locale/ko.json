@@ -480,6 +480,7 @@
   "organize.failed.quota": "호스트 모델 공급자의 할당량이 부족합니다. 나중에 다시 시도하세요.",
   "organize.failed.retry": "다시 시도",
   "organize.failed.signIn": "호스트 모델 공급자에 로그인한 뒤 다시 시도하세요.",
+  "organize.failed.truncated": "모델 출력이 잘렸습니다. 다시 시도하세요.",
   "organize.failed.title": "정리 실패",
   "organize.first.ack": "확인",
   "organize.first.body": "호스트 모델 {model}을 사용합니다. 전송 전에 예상 사용량을 계산하고 큰 실행은 항상 확인합니다.",
