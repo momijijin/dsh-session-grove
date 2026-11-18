@@ -333,7 +333,7 @@ export const splitClusterBatches = ({ entries, systemText = '', limit } = {}) =>
  * (spec §3.4.3 deterministic merge). Existing-group targets/parents pass
  * through untouched and are re-validated by the normalizer.
  */
-const mergeClusterOutputs = (outputs) => {
+export const mergeClusterOutputs = (outputs) => {
   const warnings = []
   if (outputs.length > 1) warnings.push({ code: 'merged-chunk' })
   const groups = []
@@ -563,9 +563,10 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     phase = 'unknown',
     runId = null,
     itemId = null,
+    candidateCount = null,
   } = {}) => {
     const startedAt = Date.now()
-    const base = { phase, runId, itemId }
+    const base = { phase, runId, itemId, candidateCount }
     const elapsed = () => Math.max(0, Date.now() - startedAt)
     const totals = { calls: 0, usage: zeroUsage() }
     let prompt = asString(user)
@@ -712,6 +713,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
             phase: 'summary',
             runId,
             itemId: asString(candidate?.id),
+            candidateCount: 1,
           })
         } catch (error) {
           totals.usage = addUsage(totals.usage, error?.usage)
@@ -802,6 +804,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
         attempts: 2,
         phase: 'cluster',
         runId,
+        candidateCount: chunk.length,
       })
       totals.usage = addUsage(totals.usage, generated.usage)
       totals.calls += generated.calls

@@ -39,6 +39,11 @@ const SUMMARY_MAX_TOKENS = 320
 const QUICK_MAX_TOKENS = 8192
 const QUICK_MAX_TOKENS_RETRY = 8192
 
+/** Fast-mode candidates per LLM call; keeps one completion from carrying the
+ * whole catalog and bounds hidden reasoning per call. */
+const QUICK_BATCH_SIZE = 16
+const QUICK_BATCH_CONCURRENCY = 2
+
 /** Second confirmation gate for estimated runs above this many tokens. */
 const CONFIRM_TOKEN_LIMIT = 100000
 
@@ -72,6 +77,8 @@ const ORGANIZE_LIMITS = Object.freeze({
   SUMMARY_MAX_TOKENS,
   QUICK_MAX_TOKENS,
   QUICK_MAX_TOKENS_RETRY,
+  QUICK_BATCH_SIZE,
+  QUICK_BATCH_CONCURRENCY,
   CONFIRM_TOKEN_LIMIT,
   MAX_UNANALYZED_RATIO,
   OUTPUT_TOKENS_PER_SECOND,
@@ -96,6 +103,8 @@ export {
   SUMMARY_MAX_TOKENS,
   QUICK_MAX_TOKENS,
   QUICK_MAX_TOKENS_RETRY,
+  QUICK_BATCH_SIZE,
+  QUICK_BATCH_CONCURRENCY,
   CONFIRM_TOKEN_LIMIT,
   MAX_UNANALYZED_RATIO,
   OUTPUT_TOKENS_PER_SECOND,

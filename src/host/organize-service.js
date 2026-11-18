@@ -21,6 +21,8 @@ import { TIME_BUCKETS } from '../core/organize-candidates.js'
 import { estimateCluster, estimateDeep, estimateQuick, sumEstimate } from '../core/organize-estimate.js'
 import {
   CONFIRM_TOKEN_LIMIT,
+  QUICK_BATCH_CONCURRENCY,
+  QUICK_BATCH_SIZE,
   QUICK_INPUT_TOKEN_LIMIT,
   QUICK_MAX_CANDIDATES,
   QUICK_MAX_TOKENS,
@@ -44,6 +46,7 @@ import {
   buildQuickInput,
   buildSummaryInput,
   createOrganizeLlm,
+  mergeClusterOutputs,
   splitClusterBatches,
 } from './organize-llm.js'
 
@@ -77,6 +80,22 @@ const invalid = (reason, message, docRevision) =>
   })
 
 const tooLarge = (message) => fail(409, 'organize-too-large', { message })
+
+const mapLimit = async (items, limit, mapper) => {
+  const results = new Array(items.length)
+  let cursor = 0
+  const worker = async () => {
+    for (;;) {
+      const index = cursor
+      cursor += 1
+      if (index >= items.length) return
+      results[index] = await mapper(items[index], index)
+    }
+  }
+  const workers = Math.max(1, Math.min(Math.floor(limit) || 1, items.length))
+  await Promise.all(Array.from({ length: workers }, () => worker()))
+  return results
+}
 
 const llmFailed = (reason, message) => fail(502, 'organize-llm-failed', { reason, message })
 
@@ -199,7 +218,8 @@ export const createOrganizeService = ({
         inputText: input,
         candidates: candidates.length,
         groups,
-        concurrency: ORGANIZE_DEEP_CONCURRENCY,
+        calls: Math.ceil(candidates.length / QUICK_BATCH_SIZE),
+        concurrency: QUICK_BATCH_CONCURRENCY,
       })
       if (candidates.length > QUICK_MAX_CANDIDATES) {
         throw tooLarge(`fast mode handles at most ${String(QUICK_MAX_CANDIDATES)} candidates; use deep mode`)
@@ -403,18 +423,43 @@ export const createOrganizeService = ({
     let counters = { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 }
     let extraWarnings = []
     if (body.mode === 'quick') {
-      const generated = await llm.generateJson({
-        system: QUICK_SYSTEM_PROMPT,
-        user: buildQuickInput({ doc: snapshot.doc, candidates: snapshot.candidates, logic: body.logic }),
-        maxTokens: QUICK_MAX_TOKENS,
-        deadlineMs: ORGANIZE_QUICK_DEADLINE_MS,
-        model: snapshot.model,
-        attempts: 2,
-        phase: 'quick',
-        runId: body.runId,
-      })
-      raw = generated.value
-      counters = { ...generated.usage, calls: generated.calls }
+      const batches = []
+      for (let index = 0; index < snapshot.candidates.length; index += QUICK_BATCH_SIZE) {
+        batches.push(snapshot.candidates.slice(index, index + QUICK_BATCH_SIZE))
+      }
+      const generatedList = await mapLimit(
+        batches,
+        QUICK_BATCH_CONCURRENCY,
+        (batch) =>
+          llm.generateJson({
+            system: QUICK_SYSTEM_PROMPT,
+            user: buildQuickInput({ doc: snapshot.doc, candidates: batch, logic: body.logic }),
+            maxTokens: QUICK_MAX_TOKENS,
+            deadlineMs: ORGANIZE_QUICK_DEADLINE_MS,
+            model: snapshot.model,
+            attempts: 2,
+            phase: batches.length > 1 ? 'quick-batch' : 'quick',
+            runId: body.runId,
+            candidateCount: batch.length,
+          }),
+      )
+      if (generatedList.length === 1) {
+        raw = generatedList[0].value
+        counters = { ...generatedList[0].usage, calls: generatedList[0].calls }
+      } else {
+        const merged = mergeClusterOutputs(generatedList.map((generated) => generated.value))
+        raw = merged
+        extraWarnings = merged.warnings
+        counters = generatedList.reduce(
+          (sum, generated) => ({
+            calls: sum.calls + generated.calls,
+            inputTokens: sum.inputTokens + generated.usage.inputTokens,
+            outputTokens: sum.outputTokens + generated.usage.outputTokens,
+            totalTokens: sum.totalTokens + generated.usage.totalTokens,
+          }),
+          { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        )
+      }
     } else {
       let analysed = recallSummaryRun(body.runId)
       let summaryUsage = { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 }

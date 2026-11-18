@@ -756,6 +756,25 @@ test('plan prompts the model with the fixed rule 8 time buckets and reports actu
   assert.equal(JSON.stringify(seen[0].input).includes('"today"'), false, 'only the client buckets are sent')
 })
 
+test('quick plan batches large candidate sets and merges the assignments', async (t) => {
+  const sessions = Array.from({ length: 33 }, (_, index) => session({ id: `s-${String(index + 1)}`, title: `会话${String(index + 1)}` }))
+  const host = await makeMounted({ sessions })
+  t.after(host.cleanup)
+  const { res, json } = await post(host.mounted, ORGANIZE_PLAN_PATH, {
+    profileId: 'default',
+    mode: 'quick',
+    logic: { preset: '', text: '' },
+    allowOverLimit: true,
+    runId: 'run-batched',
+  })
+  assert.equal(res.statusCode, 200)
+  assert.equal(host.llmState.streams.length, 3)
+  assert.equal(json.items.length, 33)
+  assert.equal(json.usage.calls, 3)
+  assert.equal(json.groups.length, 1)
+  assert.equal(json.groups[0].sessionIds.length, 33)
+})
+
 test('plan marks unassigned and unknown-target sessions as pending and keeps warnings', async (t) => {
   const reply = () =>
     JSON.stringify({

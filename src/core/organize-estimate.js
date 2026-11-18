@@ -66,12 +66,13 @@ const estimateQuick = ({
   inputText = '',
   candidates = 0,
   groups = 0,
+  calls = 1,
   concurrency,
 } = {}) => {
-  const calls = 1
+  const callCount = Math.max(1, Math.floor(calls) || 1)
   const inputTokens = TOK(systemText) + TOK(inputText)
   const outputTokens = outputFor(candidates, groups)
-  return shape(calls, inputTokens, outputTokens, timeFor(calls, outputTokens, concurrencyOf(concurrency)))
+  return shape(callCount, inputTokens, outputTokens, timeFor(callCount, outputTokens, concurrencyOf(concurrency)))
 }
 
 /**
