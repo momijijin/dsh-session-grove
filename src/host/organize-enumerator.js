@@ -153,11 +153,14 @@ export const createOrganizeEnumerator = ({ profileManager, getService } = {}) =>
   }
 
   /**
-   * @param {{mode?: 'quick'|'deep', hint?: object, probe?: object}} options
+   * @param {{mode?: 'quick'|'deep', hint?: object, probe?: object, signal?: AbortSignal}} options
    */
-  const enumerate = async ({ mode = 'quick', hint = {}, probe: knownProbe } = {}) => {
+  const enumerate = async ({ mode = 'quick', hint = {}, probe: knownProbe, signal } = {}) => {
+    signal?.throwIfAborted()
     const capability = knownProbe ?? (await probeOrganize(getService))
+    signal?.throwIfAborted()
     const profileId = await profileManager.activeId()
+    signal?.throwIfAborted()
     if (!capability.available) {
       return {
         available: false,
@@ -172,6 +175,7 @@ export const createOrganizeEnumerator = ({ profileManager, getService } = {}) =>
       }
     }
     const peek = await profileManager.peekFor(profileId)
+    signal?.throwIfAborted()
     let doc
     let docRevision
     if (peek.kind === 'ok') {
@@ -220,6 +224,7 @@ export const createOrganizeEnumerator = ({ profileManager, getService } = {}) =>
     } catch {
       records = null
     }
+    signal?.throwIfAborted()
     if (!Array.isArray(records)) {
       return {
         available: false,
@@ -244,7 +249,9 @@ export const createOrganizeEnumerator = ({ profileManager, getService } = {}) =>
     const candidates = []
     const all = new Map()
     let running = 0
+    let excluded = 0
     for (const record of records) {
+      signal?.throwIfAborted()
       const header = record?.header
       if (header === null || typeof header !== 'object' || typeof header.id !== 'string') continue
       const id = header.id
@@ -252,6 +259,7 @@ export const createOrganizeEnumerator = ({ profileManager, getService } = {}) =>
       const groupId = assigned.get(id) ?? null
       const archivedFlag = archived.has(id)
       if (!isEligibleCandidate({ origin: header.origin, archived: archivedFlag, assigned: groupId !== null })) {
+        excluded += 1
         all.set(id, {
           exists: true,
           origin: header.origin ?? null,
@@ -330,7 +338,7 @@ export const createOrganizeEnumerator = ({ profileManager, getService } = {}) =>
         outlineTail: turns.length > 1 ? turns[turns.length - 1] : null,
       })
     }
-    const counts = { ...summarizeCounts(rows), groups: doc.groups.length, running }
+    const counts = { ...summarizeCounts(rows), excluded, groups: doc.groups.length, running }
     const verdict = runAvailable(counts)
     if (!verdict.available) {
       return {

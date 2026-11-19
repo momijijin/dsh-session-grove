@@ -4,8 +4,9 @@
  * Owns the host half of the feature and nothing else:
  * - status with a 30 second enumeration cache keyed by profileId + revision;
  * - estimate over the same enumeration (no model calls);
- * - plan with a single cached plan per profile (15 minute TTL, replaced by a
- *   new run), deep-mode run summaries cached by `runId`;
+ * - phased execution that returns a preview draft, with apply eligibility
+ *   granted separately by the ready-run authority (15 minutes from readiness);
+ *   the legacy plan wrapper retains its same-run deep summary cache;
  * - apply that reconciles, intersects the request with the plan snapshot and
  *   returns the next candidate document — it **never** commits (`store.commit`
  *   call count stays 0, spec §3.10);
@@ -82,19 +83,37 @@ const invalid = (reason, message, docRevision) =>
 
 const tooLarge = (message) => fail(409, 'organize-too-large', { message })
 
-const mapLimit = async (items, limit, mapper) => {
+const mapQuickBatches = async (items, { signal, assertCurrent }, mapper) => {
+  const siblings = new AbortController()
+  const shared = signal ? AbortSignal.any([signal, siblings.signal]) : siblings.signal
+  const stop = (error) => siblings.abort(error) // first failure owns the reason
+  const check = async () => {
+    shared.throwIfAborted()
+    try {
+      await assertCurrent()
+    } catch (error) {
+      stop(error)
+      throw error
+    }
+    shared.throwIfAborted()
+  }
   const results = new Array(items.length)
   let cursor = 0
   const worker = async () => {
-    for (;;) {
-      const index = cursor
-      cursor += 1
-      if (index >= items.length) return
-      results[index] = await mapper(items[index], index)
+    try {
+      while (!shared.aborted && cursor < items.length) {
+        const index = cursor++
+        results[index] = await mapper(items[index], { signal: shared, assertCurrent: check, onFailure: stop })
+      }
+    } catch (error) {
+      stop(error)
     }
   }
-  const workers = Math.max(1, Math.min(Math.floor(limit) || 1, items.length))
-  await Promise.all(Array.from({ length: workers }, () => worker()))
+  // Workers catch their own failures, so this is a join, not fail-fast.
+  // An adapter ignoring abort still occupies the slot until its stream settles.
+  await Promise.all(Array.from({ length: Math.min(QUICK_BATCH_CONCURRENCY, items.length) }, worker))
+  signal?.throwIfAborted()
+  siblings.signal.throwIfAborted()
   return results
 }
 
@@ -112,12 +131,49 @@ const countsFor = (snapshot, withRunning) => {
   return counts
 }
 
-const snapshotCounts = (snapshot) => ({
-  eligibleTotal: snapshot.counts?.eligibleTotal ?? 0,
-  candidates: snapshot.counts?.candidates ?? 0,
-  empty: snapshot.counts?.empty ?? 0,
-  unverified: snapshot.counts?.unverified ?? 0,
-})
+const trackExecution = (onProgress) => {
+  let usage = null
+  let reported = 0
+  let complete = 0
+  const enter = (stage, total = null) => {
+    const progress = { total, processed: 0, succeeded: 0, skipped: 0, retrying: 0 }
+    const update = () => onProgress({ stage, progress: { ...progress } })
+    update()
+    return {
+      onTotal(value) {
+        if (value === progress.total) return
+        progress.total = value
+        update()
+      },
+      onRetry(delta) {
+        progress.retrying += delta
+        update()
+      },
+      onItem(ok) {
+        progress.processed += 1
+        progress[ok ? 'succeeded' : 'skipped'] += 1
+        update()
+      },
+      onAttempt(report) {
+        const { inputTokens, outputTokens, totalTokens } = report
+        const known = [inputTokens, outputTokens, totalTokens].filter((value) => value !== null).length
+        if (known > 0) reported += 1
+        if (known === 3) complete += 1
+        const calls = (usage?.calls ?? 0) + 1
+        const sum = (field) => report[field] === null ? usage?.[field] ?? null : (usage?.[field] ?? 0) + report[field]
+        usage = {
+          calls,
+          inputTokens: sum('inputTokens'),
+          outputTokens: sum('outputTokens'),
+          totalTokens: sum('totalTokens'),
+          completeness: complete === calls ? 'reported' : reported > 0 ? 'partial' : 'unreported',
+        }
+        onProgress({ stage, usage: { ...usage } })
+      },
+    }
+  }
+  return { enter, getUsage: () => usage }
+}
 
 /** Placeholder summary text used only while pricing a deep estimate (spec §3.9). */
 const estimatedSummaryText = () => 'a'.repeat(SUMMARY_CHAR_LIMIT)
@@ -179,9 +235,12 @@ export const createOrganizeService = ({
   const llm = createOrganizeLlm({ getService, log })
   /** @type {{profileId: string, revision: number, at: number, payload: object}|null} */
   let statusCache = null
-  /** @type {Map<string, object>} at most one generated plan (spec §3.10) */
+  /** @type {Map<string, object>} at most one applicable plan (spec §3.10) */
   const plans = new Map()
-  /** @type {Map<string, {at: number, value: object}>} runId -> deep summaries */
+  // Draft identity is private to this service and never serialized. In
+  // particular, an ID returned by executePlan is not an apply capability.
+  let drafts = new WeakMap()
+  /** @type {Map<string, {at: number, value: object}>} legacy deep summaries */
   const runSummaries = new Map()
 
   const activeProfileId = async () => profileManager.activeId()
@@ -263,20 +322,12 @@ export const createOrganizeService = ({
     return split.tooLarge ? 1 : split.chunks.length
   }
 
-  const usageFor = (estimate, counters, startedAt) => {
-    const actual = (counters?.inputTokens ?? 0) + (counters?.outputTokens ?? 0) > 0
-    if (!actual) return { ...estimate, source: 'estimated' }
-    const total =
-      Number.isFinite(counters?.totalTokens) && counters.totalTokens > 0
-        ? counters.totalTokens
-        : (counters?.inputTokens ?? 0) + (counters?.outputTokens ?? 0)
+  const legacyUsage = (estimate, usage, startedAt) => {
+    if (!usage || usage.completeness === 'unreported') return { ...estimate, source: 'estimated' }
+    const { calls, inputTokens, outputTokens, totalTokens } = usage
     return {
-      calls: counters?.calls ?? 0,
-      inputTokens: counters?.inputTokens ?? 0,
-      outputTokens: counters?.outputTokens ?? 0,
-      totalTokens: total,
-      timeMs: Math.max(0, now() - startedAt),
-      source: 'actual',
+      calls, inputTokens: inputTokens ?? 0, outputTokens: outputTokens ?? 0, totalTokens: totalTokens ?? 0,
+      timeMs: Math.max(0, now() - startedAt), source: 'actual',
     }
   }
 
@@ -340,9 +391,10 @@ export const createOrganizeService = ({
     return { ok: true, catalog, selection: preferredOrganizeModel(getService, catalog, currentSessionId) }
   }
 
-  const probeForSelection = async (selection) => {
+  const probeForSelection = async (selection, signal) => {
     if (selection === undefined) return undefined // old clients use the existing default-model contract
     const catalog = await catalogOf()
+    signal?.throwIfAborted()
     if (catalog === null) throw unavailable('no-model-catalog')
     const model = modelInCatalog(catalog, selection)
     if (!model) throw unavailable('model-unavailable')
@@ -351,7 +403,7 @@ export const createOrganizeService = ({
     }
     const runtime = getService('llm')
     if (typeof runtime?.prepareCall !== 'function') throw unavailable('no-llm')
-    await llm.preflight(runtime, selection)
+    await llm.preflight(runtime, selection, signal)
     return enumerator.probe({ model: { ...selection, explicit: true } })
   }
 
@@ -431,25 +483,51 @@ export const createOrganizeService = ({
 
   /* --------------------------------------------------------------- plan */
 
-  const plan = async (body) => {
-    const profileId = await activeProfileId()
-    const current = await loadDoc(profileId)
-    if (current === null) throw unavailable('profile-unavailable')
-    if (body.profileId !== profileId) throw stale(current.revision)
-    const startedAt = now()
-    const probe = await probeForSelection(body.modelSelection)
-    const snapshot = await enumerator.enumerate({ mode: body.mode, hint: body.hint, probe })
+  const execute = async (body, { signal, onProgress = () => {}, assertCurrent } = {}, legacy = false) => {
+    const { profileId } = body
+    let docRevision = body.docRevision
+    const check = async () => {
+      signal?.throwIfAborted()
+      if (enabled() !== true) throw fail(403, 'organize-disabled')
+      if (assertCurrent) {
+        await assertCurrent()
+      } else {
+        // Only the legacy route lacks a coordinator-supplied baseline check.
+        const active = await activeProfileId()
+        const current = await loadDoc(active)
+        if (current === null) throw unavailable('profile-unavailable')
+        if (profileId !== active || (docRevision !== undefined && docRevision !== current.revision)) {
+          throw stale(current.revision)
+        }
+        docRevision = current.revision
+      }
+      signal?.throwIfAborted()
+      if (enabled() !== true) throw fail(403, 'organize-disabled')
+    }
+    const { enter, getUsage } = trackExecution(onProgress)
+    enter('preflight')
+    await check()
+    const probe = (await probeForSelection(body.modelSelection, signal)) ?? await enumerator.probe()
+    if (!probe.available) throw unavailable(probe.reason)
+    await check()
+    enter('scan')
+    const snapshot = await enumerator.enumerate({ mode: body.mode, hint: body.hint, probe, signal })
+    await check()
+    if (profileId !== snapshot.profileId || (snapshot.docRevision !== null && docRevision !== snapshot.docRevision)) {
+      throw stale(snapshot.docRevision)
+    }
+    if (snapshot.counts) onProgress({ stage: 'scan', progress: { counts: snapshot.counts } })
     if (!snapshot.available) throw unavailable(snapshot.reason)
     assertTimeBuckets(body.logic, snapshot.candidates)
     const capturedAt = now()
     const base = {
       ok: true,
       planId: null,
-      snapshot: { profileId, docRevision: snapshot.docRevision, capturedAt },
+      snapshot: { profileId, docRevision, capturedAt },
       items: [],
       groups: [],
       estimate: { ...ZERO_ESTIMATE },
-      usage: { ...ZERO_ESTIMATE, source: 'estimated' },
+      usage: null,
       warnings: [],
     }
     if (snapshot.candidates.length === 0) return base
@@ -457,66 +535,51 @@ export const createOrganizeService = ({
     if (estimateValue.totalTokens > CONFIRM_TOKEN_LIMIT && body.allowOverLimit !== true) {
       throw tooLarge(`the run is estimated at more than ${String(CONFIRM_TOKEN_LIMIT)} tokens`)
     }
+    const control = { signal, assertCurrent: check, model: snapshot.model, runId: body.runId }
     let raw
-    let counters = { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 }
     let extraWarnings = []
     if (body.mode === 'quick') {
       const batches = []
       for (let index = 0; index < snapshot.candidates.length; index += QUICK_BATCH_SIZE) {
         batches.push(snapshot.candidates.slice(index, index + QUICK_BATCH_SIZE))
       }
-      const generatedList = await mapLimit(
-        batches,
-        QUICK_BATCH_CONCURRENCY,
-        (batch) =>
-          llm.generateJson({
-            system: QUICK_SYSTEM_PROMPT,
-            user: buildQuickInput({ doc: snapshot.doc, candidates: batch, logic: body.logic }),
-            maxTokens: QUICK_MAX_TOKENS,
-            deadlineMs: ORGANIZE_QUICK_DEADLINE_MS,
-            model: snapshot.model,
-            attempts: 2,
-            phase: batches.length > 1 ? 'quick-batch' : 'quick',
-            runId: body.runId,
-            candidateCount: batch.length,
-          }),
-      )
-      if (generatedList.length === 1) {
-        raw = generatedList[0].value
-        counters = { ...generatedList[0].usage, calls: generatedList[0].calls }
-      } else {
-        const merged = mergeClusterOutputs(generatedList.map((generated) => generated.value))
-        raw = merged
-        extraWarnings = merged.warnings
-        counters = generatedList.reduce(
-          (sum, generated) => ({
-            calls: sum.calls + generated.calls,
-            inputTokens: sum.inputTokens + generated.usage.inputTokens,
-            outputTokens: sum.outputTokens + generated.usage.outputTokens,
-            totalTokens: sum.totalTokens + generated.usage.totalTokens,
-          }),
-          { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-        )
-      }
+      const progress = enter('quick', batches.length)
+      const outputs = await mapQuickBatches(batches, control, async (batch, batchControl) => {
+        const generated = await llm.generateJson({
+          ...control,
+          ...progress,
+          ...batchControl,
+          system: QUICK_SYSTEM_PROMPT,
+          user: buildQuickInput({ doc: snapshot.doc, candidates: batch, logic: body.logic }),
+          maxTokens: QUICK_MAX_TOKENS,
+          deadlineMs: ORGANIZE_QUICK_DEADLINE_MS,
+          attempts: 2,
+          phase: batches.length > 1 ? 'quick-batch' : 'quick',
+          candidateCount: batch.length,
+        })
+        progress.onItem(true)
+        return generated.value
+      })
+      raw = outputs.length === 1 ? outputs[0] : mergeClusterOutputs(outputs)
+      if (outputs.length > 1) extraWarnings = raw.warnings
     } else {
-      const modelCacheKey = typeof body.runId === 'string' && body.runId !== ''
+      const progress = enter('summary', snapshot.candidates.length)
+      const modelCacheKey = legacy && typeof body.runId === 'string' && body.runId !== ''
         ? JSON.stringify([profileId, body.runId, snapshot.model?.provider, snapshot.model?.model,
           snapshot.model?.reasoningEffort, snapshot.model?.explicit === true])
         : null
       let analysed = recallSummaryRun(modelCacheKey)
-      let summaryUsage = { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 }
       if (analysed === null) {
         analysed = await llm.summarize({
+          ...control,
+          ...progress,
           candidates: snapshot.candidates,
-          model: snapshot.model,
           deadlineMs: ORGANIZE_SUMMARY_DEADLINE_MS,
           concurrency: ORGANIZE_DEEP_CONCURRENCY,
-          runId: body.runId,
         })
-        summaryUsage = { ...analysed.usage, calls: analysed.calls }
-        // Cache the run before the 20% gate: the successful summaries must
-        // survive an aborted preview so a same-runId retry reuses them
-        // (spec §3.4.1) instead of paying for every session again.
+        await check()
+        // Keep only the legacy same-runId re-use until that route stops
+        // executing. The coordinator itself deduplicates background runs.
         rememberSummaryRun(modelCacheKey, analysed)
       }
       if (analysed.tooManyFailures === true) {
@@ -525,75 +588,91 @@ export const createOrganizeService = ({
           `${String(analysed.failed.length)} of ${String(snapshot.candidates.length)} deep summaries failed`,
         )
       }
+      await check()
       const clustered = await llm.cluster({
+        ...control,
+        ...enter('cluster'),
         doc: snapshot.doc,
         logic: body.logic,
         entries: analysed.summaries,
-        model: snapshot.model,
         deadlineMs: ORGANIZE_QUICK_DEADLINE_MS,
-        runId: body.runId,
       })
       raw = clustered.raw
       extraWarnings = clustered.warnings
-      counters = {
-        calls: summaryUsage.calls + clustered.calls,
-        inputTokens: summaryUsage.inputTokens + clustered.usage.inputTokens,
-        outputTokens: summaryUsage.outputTokens + clustered.usage.outputTokens,
-        totalTokens: summaryUsage.totalTokens + clustered.usage.totalTokens,
-      }
     }
+    await check()
+    enter('validate')
     const normalized = normalizeOrganizeOutput(raw, {
       doc: snapshot.doc,
       candidates: snapshot.candidates,
       preset: body.logic.preset,
     })
     const planId = randomUUID()
-    const record = {
+    const result = {
+      ...base,
       planId,
-      profileId,
-      docRevision: snapshot.docRevision,
-      capturedAt,
-      mode: body.mode,
-      explicitModel: body.modelSelection !== undefined,
-      snapshot: {
-        profileId,
-        docRevision: snapshot.docRevision,
-        capturedAt,
-        mode: body.mode,
-        counts: snapshotCounts(snapshot),
-        sessions: snapshot.candidates.map((candidate) => ({
-          id: candidate.id,
-          title: candidate.title,
-          live: candidate.live,
-          current: candidate.current,
-          running: candidate.running,
-          turns: candidate.turns,
-          steps: candidate.steps,
-          firstText: candidate.firstText,
-          firstTextSource: candidate.firstTextSource,
-          firstTextDegraded: candidate.firstTextDegraded,
-          fingerprint: candidate.fingerprint,
-        })),
-      },
-      sessionIds: new Set(snapshot.candidates.map((candidate) => candidate.id)),
-      // Generated at the first apply and kept so a replay returns the exact same
-      // document (random group ids never change, spec §3.10 N7).
-      doc: null,
-      response: null,
-      baseRevision: null,
-    }
-    plans.clear()
-    plans.set(planId, record)
-    return {
-      ok: true,
-      planId,
-      snapshot: base.snapshot,
       items: buildItems(snapshot, normalized),
       groups: normalized.groups,
       estimate: estimateValue,
-      usage: usageFor(estimateValue, counters, startedAt),
+      usage: getUsage(),
       warnings: [...normalized.warnings, ...extraWarnings],
     }
+    await check()
+    drafts.set(result, {
+      signal,
+      record: {
+        planId,
+        profileId,
+        docRevision,
+        explicitModel: body.modelSelection !== undefined,
+        snapshot: {
+          mode: body.mode,
+          sessions: snapshot.candidates.map(({ id, title, fingerprint }) => ({ id, title, fingerprint })),
+        },
+        sessionIds: new Set(snapshot.candidates.map(({ id }) => id)),
+        // First apply fixes the random group IDs across candidate replays.
+        response: null,
+      },
+    })
+    return result
+  }
+
+  const executePlan = async (request, controls) => {
+    try {
+      return await execute(request, controls)
+    } catch (error) {
+      controls?.signal?.throwIfAborted()
+      throw error
+    }
+  }
+
+  const cacheDraft = (result, readyAt, assertReady) => {
+    const draft = drafts.get(result)
+    if (!draft || draft.record.planId !== result.planId) throw fail(409, 'organize-plan-expired')
+    drafts.delete(result)
+    draft.signal?.throwIfAborted()
+    const record = { ...draft.record, expiresAt: readyAt + ORGANIZE_PLAN_TTL_MS, assertReady }
+    plans.clear()
+    plans.set(record.planId, record)
+    return () => {
+      if (plans.get(record.planId) === record) plans.delete(record.planId)
+    }
+  }
+
+  // T4 calls this synchronously at the coordinator's ready transition, using
+  // the exact (not cloned) result and the same readyAt that determines its TTL.
+  // assertReady synchronously fences reads/replays; the returned revoker drops
+  // the record on release, expiry, failed publication, or coordinator dispose.
+  const activatePlan = (result, { readyAt, assertReady }) => {
+    if (!Number.isFinite(readyAt) || typeof assertReady !== 'function') throw new TypeError('Missing ready plan authority')
+    return cacheDraft(result, readyAt, assertReady)
+  }
+
+  const plan = async (body) => {
+    const startedAt = now()
+    const result = await execute(body, {}, true)
+    if (result.planId !== null) cacheDraft(result, now())
+    return { ...result, usage: legacyUsage(result.estimate, result.usage, startedAt) }
   }
 
   /* -------------------------------------------------------------- apply */
@@ -603,10 +682,11 @@ export const createOrganizeService = ({
     if (record === undefined) {
       throw fail(409, 'organize-plan-expired', { message: 'the plan is no longer cached; generate it again' })
     }
-    if (now() - record.capturedAt > ORGANIZE_PLAN_TTL_MS) {
+    if (now() >= record.expiresAt) {
       plans.delete(planId)
       throw fail(409, 'organize-plan-expired', { message: 'the plan expired; generate it again' })
     }
+    record.assertReady?.()
     return record
   }
 
@@ -614,6 +694,7 @@ export const createOrganizeService = ({
     const profileId = await activeProfileId()
     const record = planFor(body.planId)
     const current = await loadDoc(profileId)
+    planFor(body.planId)
     if (current === null) throw unavailable('profile-unavailable')
     if (record.profileId !== profileId || body.profileId !== profileId) throw stale(current.revision)
     if (record.docRevision !== body.baseRevision || record.docRevision !== current.revision) {
@@ -621,11 +702,14 @@ export const createOrganizeService = ({
     }
     // Replay: the same planId + baseRevision returns the very first generated
     // document, so its random group ids never change under a retrying client.
-    if (record.response !== null && record.baseRevision === body.baseRevision) return record.response
+    if (record.response !== null) return record.response
     // Applying a finished explicit plan reconciles documents, not models.
     const probe = record.explicitModel ? await enumerator.probe({ model: null }) : undefined
-    const snapshot = await enumerator.enumerate({ mode: record.mode, probe })
+    const snapshot = await enumerator.enumerate({ mode: record.snapshot.mode, probe })
+    planFor(body.planId)
     if (!snapshot.available) throw unavailable(snapshot.reason)
+    if (snapshot.profileId !== profileId || snapshot.docRevision !== current.revision) throw stale(snapshot.docRevision)
+    if (record.response !== null) return record.response
     // R8: the request is intersected with the plan snapshot. A session the plan
     // never saw cannot be written even if the body invents it.
     const known = record.sessionIds
@@ -663,8 +747,7 @@ export const createOrganizeService = ({
       groups: built.groups,
       warnings: built.warnings,
     }
-    record.doc = built.doc
-    record.baseRevision = body.baseRevision
+    planFor(body.planId)
     record.response = response
     return response
   }
@@ -672,15 +755,17 @@ export const createOrganizeService = ({
   /* ------------------------------------------------------------- cancel */
 
   const cancel = (body) => {
-    plans.delete(body.planId)
+    // Legacy cancellation never bypasses a coordinated run's release path.
+    if (plans.get(body.planId)?.assertReady === undefined) plans.delete(body.planId)
     return { ok: true }
   }
 
   const dispose = () => {
     plans.clear()
+    drafts = new WeakMap()
     runSummaries.clear()
     statusCache = null
   }
 
-  return { status, models, estimate, plan, apply, cancel, dispose }
+  return { status, models, estimate, plan, executePlan, activatePlan, apply, cancel, dispose }
 }

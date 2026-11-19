@@ -86,27 +86,46 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 
 const zeroUsage = () => ({ inputTokens: 0, outputTokens: 0, totalTokens: 0 })
 
-/**
- * Accumulate the pinned usage fields. `totalTokens` is summed only when a chunk
- * actually reports it; a chunk that omits it contributes nothing so a provider
- * emitting one cumulative total is never double counted.
- */
-const addUsage = (left, right) => {
-  const source = isObject(right) ? right : {}
-  const number = (value) => (Number.isFinite(value) ? value : 0)
-  return {
-    inputTokens: (left?.inputTokens ?? 0) + number(source.inputTokens),
-    outputTokens: (left?.outputTokens ?? 0) + number(source.outputTokens),
-    totalTokens: (left?.totalTokens ?? 0) + number(source.totalTokens),
-  }
-}
+const TOKEN_FIELDS = ['inputTokens', 'outputTokens', 'totalTokens']
+const isTokenCount = (value) => Number.isSafeInteger(value) && value >= 0
 
-/** Fill `totalTokens` from input+output when no chunk reported a total. */
-const finalizeUsage = (usage) => {
-  const current = isObject(usage) ? usage : zeroUsage()
-  if (current.totalTokens > 0) return current
-  const fallback = current.inputTokens + current.outputTokens
-  return fallback > 0 ? { ...current, totalTokens: fallback } : current
+// The older LLM seam returns numeric counters; the worker receives the
+// nullable, per-dispatch measurements separately and preserves missing fields.
+const addUsage = (left, right) => Object.fromEntries(TOKEN_FIELDS.map((key) => [
+  key, (left?.[key] ?? 0) + (right?.[key] ?? 0),
+]))
+
+const collectUsage = () => {
+  const deltas = {}
+  const final = {}
+  let missingDeltaTotal = false
+  return {
+    record(usage, cumulative = false) {
+      if (!cumulative && !isTokenCount(usage?.totalTokens)
+        && (isTokenCount(usage?.inputTokens) || isTokenCount(usage?.outputTokens))) {
+        missingDeltaTotal = true
+      }
+      for (const key of TOKEN_FIELDS) {
+        const value = usage?.[key]
+        if (!isTokenCount(value)) continue
+        if (cumulative) final[key] = value
+        else deltas[key] = (deltas[key] ?? 0) + value
+      }
+    },
+    report() {
+      const inputTokens = final.inputTokens ?? deltas.inputTokens ?? null
+      const outputTokens = final.outputTokens ?? deltas.outputTokens ?? null
+      const sum = inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : null
+      // A finish rollup replaces earlier totals. Complete delta totals are
+      // authoritative even when billing conventions differ from input+output.
+      // In a mixed report, do not add overlapping totals to component sums.
+      const deltaTotal = deltas.totalTokens ?? null
+      const totalTokens = final.totalTokens ?? (missingDeltaTotal && sum !== null
+        ? Math.max(deltaTotal ?? 0, sum)
+        : deltaTotal ?? sum)
+      return { inputTokens, outputTokens, totalTokens }
+    },
+  }
 }
 
 const TERMINAL_REASONS = new Set(['credential', 'sign-in', 'auth', 'quota', 'model-unavailable', 'invalid-effort'])
@@ -116,7 +135,7 @@ const isTerminal = (error) => TERMINAL_REASONS.has(error?.reason)
 
 /** Reasons that may be retried by the spec retry policy (spec §3.16). */
 const isRetryable = (error) =>
-  error?.code === 'organize-llm-failed' && !isTerminal(error) && error.reason !== 'format'
+  error?.code === 'organize-llm-failed' && !isTerminal(error) && error.reason !== 'format' && error.reason !== 'aborted'
 
 /**
  * Map an upstream failure code onto the pinned reason vocabulary
@@ -416,8 +435,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
       length: value.length,
       startsWithBrace: first.startsWith('{'),
       startsWithFence: first.startsWith('```'),
-      firstChar: first.charAt(0),
-      lastChar: last.charAt(last.length - 1),
+      endsWithBrace: last.endsWith('}'),
       braceDelta: (value.match(/\{/g) ?? []).length - (value.match(/\}/g) ?? []).length,
     }
   }
@@ -441,7 +459,8 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
    * One streaming attempt. Failure classes are pinned: transport/finish errors
    * become `organize-llm-failed` with a reason, never a raw adapter error.
    */
-  const callOnce = async ({ system, user, maxTokens, deadlineMs, signal, model }) => {
+  const callOnce = async ({ system, user, maxTokens, deadlineMs, signal, model, assertCurrent, onAttempt, phase, runId }) => {
+    if (signal?.aborted) throw fail('aborted', 'the run was cancelled')
     const service = (() => {
       try {
         return getService('llm')
@@ -480,7 +499,12 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     } catch (error) {
       if (target.explicit !== true && error?.code === 'UNSUPPORTED_REASONING_EFFORT') {
         // Spec §3.3: omit the field and retry once, changing nothing else.
-        prepared = await service.prepareCall(config, combined)
+        try {
+          combined.throwIfAborted()
+          prepared = await service.prepareCall(config, combined)
+        } catch (fallbackError) {
+          throw mapThrown(fallbackError, { signal })
+        }
       } else {
         throw mapThrown(error, { signal })
       }
@@ -494,35 +518,53 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
       },
     ]
     const options = { ...prepared.config, messages, system: asString(system), signal: combined }
+    const usage = collectUsage()
     let text = ''
-    let usage = zeroUsage()
     let finish = null
+    let problem
+    // Preparation can yield: the coordinator must authorize the exact moment
+    // this prompt leaves the host, on every attempt. Never map a guard error
+    // into a retryable transport failure or open a stream on a stopped signal.
+    await assertCurrent?.()
+    if (combined.aborted) throw mapThrown(combined.reason, { signal })
+    const startedAt = Date.now()
     try {
       for await (const chunk of prepared.stream(options)) {
         if (chunk === null || typeof chunk !== 'object') continue
         if (chunk.type === 'text-delta') text += asString(chunk.text)
-        else if (chunk.type === 'usage') usage = addUsage(usage, chunk.usage)
-        else if (chunk.type === 'finish') finish = chunk.reason ?? null
+        else if (chunk.type === 'usage') {
+          const report = chunk.usage
+          // The adapters can emit a total-only rollup after component deltas.
+          const totalOnly = isTokenCount(report?.totalTokens) && report.inputTokens == null && report.outputTokens == null
+          usage.record(report, totalOnly || chunk.cumulative === true || chunk.final === true)
+        } else if (chunk.type === 'finish') {
+          finish = chunk.reason ?? null
+          usage.record(chunk.usage ?? finish?.usage, true)
+        }
       }
     } catch (error) {
-      throw mapThrown(error, { signal })
+      problem = mapThrown(error, { signal })
     }
-    if (finish === null) throw withCounters(fail('empty', 'the model reply ended without a finish reason'), usage)
+    const report = usage.report()
+    onAttempt?.(report)
+    emitLog({ phase, runId, event: 'stream-settled', elapsedMs: Math.max(0, Date.now() - startedAt), usage: report })
+    if (problem) throw withCounters(problem, report, 1)
+    if (signal?.aborted) throw withCounters(fail('aborted', 'the run was cancelled'), report, 1)
+    if (finish === null) throw withCounters(fail('empty', 'the model reply ended without a finish reason'), report, 1)
     const kind = finish.kind
-    if (kind === 'max-tokens') return withCounters({ text, usage, finish: 'max-tokens', calls: 1 }, usage)
-    if (kind === 'tool-calls') throw withCounters(fail('format', 'the model answered with tool calls'), usage)
+    if (kind === 'max-tokens') return withCounters({ text, finish: 'max-tokens' }, report, 1)
+    if (kind === 'tool-calls') throw withCounters(fail('format', 'the model answered with tool calls'), report, 1)
     if (kind === 'error' || kind === 'aborted') {
-      throw withCounters(
-        fail(reasonOfFailure(finish.failure), `the model call finished with ${String(kind)}`),
-        usage,
-      )
+      const reason = kind === 'aborted' ? 'aborted' : reasonOfFailure(finish.failure)
+      throw withCounters(fail(reason, `the model call finished with ${String(kind)}`), report, 1)
     }
-    if (kind !== 'stop') throw withCounters(fail('empty', 'the model reply had an unknown finish state'), usage)
-    if (text.trim() === '') throw withCounters(fail('empty', 'the model returned an empty reply'), usage)
-    return withCounters({ text, usage, finish: 'stop', calls: 1 }, usage)
+    if (kind !== 'stop') throw withCounters(fail('empty', 'the model reply had an unknown finish state'), report, 1)
+    if (text.trim() === '') throw withCounters(fail('empty', 'the model returned an empty reply'), report, 1)
+    return withCounters({ text, finish: 'stop' }, report, 1)
   }
 
-  const withCounters = (value, usage) => ({ ...value, calls: value.calls ?? 1, usage: finalizeUsage(usage) })
+  const withCounters = (value, usage, calls = value.calls ?? 0) =>
+    Object.assign(value, { calls, usage: addUsage(zeroUsage(), usage) })
 
   /**
    * One logical call: the pinned seam plus the `max-tokens` escalation to the
@@ -543,7 +585,14 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     if (current >= QUICK_MAX_TOKENS_RETRY) {
       throw withCounters(truncated(first.calls), first.usage)
     }
-    const retried = await callOnce({ ...options, maxTokens: QUICK_MAX_TOKENS_RETRY })
+    options.onRetry?.()
+    let retried
+    try {
+      retried = await callOnce({ ...options, maxTokens: QUICK_MAX_TOKENS_RETRY })
+    } catch (error) {
+      if (error?.code !== 'organize-llm-failed') throw error
+      throw withCounters(error, addUsage(first.usage, error.usage), first.calls + (error.calls ?? 0))
+    }
     if (retried.finish === 'max-tokens') {
       throw withCounters(truncated(first.calls + retried.calls), addUsage(first.usage, retried.usage))
     }
@@ -559,7 +608,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
    * parsed-object validation. Usage/counters ride on the thrown error too so a
    * failed plan can still report what was spent.
    */
-  const generateJson = async ({
+  const generateJsonAttempts = async ({
     system,
     user,
     maxTokens = QUICK_MAX_TOKENS,
@@ -572,6 +621,9 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     runId = null,
     itemId = null,
     candidateCount = null,
+    assertCurrent,
+    onAttempt,
+    onRetry,
   } = {}) => {
     const startedAt = Date.now()
     const base = { phase, runId, itemId, candidateCount }
@@ -582,21 +634,22 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     let lastError = null
     const limit = Math.max(1, Math.floor(attempts))
     for (let attempt = 0; attempt < limit; attempt += 1) {
-      if (signal?.aborted === true) throw withCounters(fail('aborted', 'the run was cancelled'), totals.usage)
+      if (signal?.aborted === true) throw withCounters(fail('aborted', 'the run was cancelled'), totals.usage, totals.calls)
+      if (attempt > 0) onRetry?.()
       emitLog({ ...base, event: 'attempt-start', attempt: attempt + 1, maxTokens, promptLength: prompt.length })
       let result
       try {
-        result = await call({ system, user: prompt, maxTokens, deadlineMs, signal, model })
+        result = await call({ system, user: prompt, maxTokens, deadlineMs, signal, model, assertCurrent, onAttempt, onRetry, phase, runId })
       } catch (error) {
-        totals.usage = addUsage(totals.usage, error?.usage)
-        totals.calls += Number.isFinite(error?.calls) ? error.calls : 1
+        if (error?.code !== 'organize-llm-failed') throw error
+        totals.usage = addUsage(totals.usage, error.usage)
+        totals.calls += error.calls ?? 0
         emitLog({
           ...base,
           event: 'attempt-error',
           attempt: attempt + 1,
           reason: error?.reason ?? 'error',
           code: error?.code ?? null,
-          message: asString(error?.message),
           truncated: error?.truncated === true,
           finish: error?.finish ?? null,
           elapsedMs: elapsed(),
@@ -613,7 +666,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
             calls: totals.calls,
             usage: totals.usage,
           })
-          throw withCounters(error, totals.usage)
+          throw withCounters(error, totals.usage, totals.calls)
         }
         lastError = error
         continue
@@ -653,7 +706,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
             calls: totals.calls,
             usage: totals.usage,
           })
-          throw withCounters(fail('format', 'the model reply was not valid JSON'), totals.usage)
+          throw withCounters(fail('format', 'the model reply was not valid JSON'), totals.usage, totals.calls)
         }
         repairsLeft -= 1
         prompt = repairPrompt(asString(user), result.text)
@@ -679,10 +732,26 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
         calls: totals.calls,
         usage: totals.usage,
       })
-      throw withCounters(lastError, totals.usage)
+      throw withCounters(lastError, totals.usage, totals.calls)
     }
     emitLog({ ...base, event: 'failed', reason: 'empty', elapsedMs: elapsed(), calls: totals.calls, usage: totals.usage })
-    throw withCounters(fail('empty', 'the model produced no usable reply'), totals.usage)
+    throw withCounters(fail('empty', 'the model produced no usable reply'), totals.usage, totals.calls)
+  }
+
+  const generateJson = async (options = {}) => {
+    let retrying = false
+    try {
+      return await generateJsonAttempts({ ...options, onRetry: () => {
+        if (retrying) return
+        retrying = true
+        options.onRetry?.(1)
+      } })
+    } catch (error) {
+      options.onFailure?.(error)
+      throw error
+    } finally {
+      if (retrying) options.onRetry?.(-1)
+    }
   }
 
   /**
@@ -696,6 +765,10 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     deadlineMs = ORGANIZE_SUMMARY_DEADLINE_MS,
     concurrency = ORGANIZE_CONCURRENCY,
     runId = null,
+    assertCurrent,
+    onAttempt,
+    onRetry,
+    onItem,
   } = {}) => {
     const list = Array.isArray(candidates) ? candidates : []
     const results = new Map()
@@ -707,6 +780,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
         const index = cursor
         cursor += 1
         if (index >= list.length) return
+        signal?.throwIfAborted()
         const candidate = list[index]
         let generated
         try {
@@ -722,10 +796,15 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
             runId,
             itemId: asString(candidate?.id),
             candidateCount: 1,
+            assertCurrent,
+            onAttempt,
+            onRetry,
           })
         } catch (error) {
-          totals.usage = addUsage(totals.usage, error?.usage)
-          totals.calls += Number.isFinite(error?.calls) ? error.calls : 1
+          signal?.throwIfAborted()
+          if (error?.code !== 'organize-llm-failed') throw error
+          totals.usage = addUsage(totals.usage, error.usage)
+          totals.calls += error.calls ?? 0
           emitLog({
             phase: 'summary',
             runId,
@@ -734,13 +813,15 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
             reason: error?.reason ?? 'error',
             elapsedMs: null,
           })
-          if (isTerminal(error)) throw withCounters(error, totals.usage)
+          onItem?.(false)
+          if (isTerminal(error) || error.reason === 'aborted') throw withCounters(error, totals.usage, totals.calls)
           failed.push(asString(candidate?.id))
           continue
         }
         totals.usage = addUsage(totals.usage, generated.usage)
         totals.calls += generated.calls
         const summary = normalizeSummary(generated.value)
+        onItem?.(summary !== null)
         if (summary === null) {
           // A JSON object without a usable summary body is a failed session, not
           // a run-level format error: the preview simply skips it.
@@ -785,6 +866,11 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     deadlineMs = ORGANIZE_QUICK_DEADLINE_MS,
     limit = ORGANIZE_LIMITS.DEEP_CLUSTER_INPUT_TOKEN_LIMIT,
     runId = null,
+    assertCurrent,
+    onAttempt,
+    onRetry,
+    onItem,
+    onTotal,
   } = {}) => {
     const list = (Array.isArray(entries) ? entries : []).map((entry) => ({
       ...entry,
@@ -798,6 +884,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
         message: 'the cluster input exceeds the per-call token budget even after splitting',
       })
     }
+    onTotal?.(split.chunks.length > 1 ? split.chunks.length : null)
     const outputs = []
     const totals = { calls: 0, usage: zeroUsage() }
     for (let index = 0; index < split.chunks.length; index += 1) {
@@ -813,7 +900,11 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
         phase: 'cluster',
         runId,
         candidateCount: chunk.length,
+        assertCurrent,
+        onAttempt,
+        onRetry,
       })
+      onItem?.(true)
       totals.usage = addUsage(totals.usage, generated.usage)
       totals.calls += generated.calls
       outputs.push(generated.value)
@@ -836,12 +927,17 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     }
   }
 
-  const preflight = async (runtime, selection) => {
+  const preflight = async (runtime, selection, signal) => {
+    const timeout = AbortSignal.timeout(ORGANIZE_SUMMARY_DEADLINE_MS)
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
     try {
       // Preparation can reject unavailable routes/credentials but does not
       // dispatch a completion or receive any session data.
-      await runtime.prepareCall(selection, AbortSignal.timeout(ORGANIZE_SUMMARY_DEADLINE_MS))
+      combined.throwIfAborted()
+      await runtime.prepareCall(selection, combined)
+      combined.throwIfAborted()
     } catch (error) {
+      signal?.throwIfAborted()
       const mapped = mapThrown(error)
       throw fail(mapped.reason ?? 'error', 'the selected model could not be prepared')
     }
@@ -853,14 +949,13 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
 /* ------------------------------------------------------------- internals */
 
 const mapThrown = (error, { signal } = {}) => {
-  if (error?.code === 'organize-llm-failed' || error?.code === 'organize-unavailable') return error
   const name = asString(error?.name)
   if (name === 'TimeoutError') return fail('timeout', 'the model call timed out')
   if (name === 'AbortError') {
     return signal?.aborted === true ? fail('aborted', 'the run was cancelled') : fail('timeout', 'the model call was aborted')
   }
   if (signal?.aborted === true) return fail('aborted', 'the run was cancelled')
-  return fail(reasonOfFailure(error), error instanceof Error ? error.message : String(error))
+  return fail(reasonOfFailure(error), 'the model adapter failed')
 }
 
 const extractFirstJsonObject = (text) => {
