@@ -39,6 +39,7 @@
  * queue semantics are unit-tested without React or the network.
  */
 import { validateDoc } from '../shared/model.js'
+import { DEFAULT_PROFILE_ID } from './state/persistence.js'
 
 /** Mark a persistence failure as already surfaced by the queue. */
 const asReported = (error, code) => {
@@ -329,7 +330,7 @@ export const createOptimisticQueue = ({ store, commit, notify = () => {}, t = (k
       const definiteProfileChange = rejectConflict && result?.commitEnvelope === 'profile-changed' &&
         typeof profileId === 'string' && typeof result.activeId === 'string' && /^[a-z0-9][a-z0-9-]{2,63}$/.test(result.activeId) &&
         result.activeId !== profileId && Object.hasOwn(result, 'revision') &&
-        (result.revision === null || validRevision(result.revision)) &&
+        (validRevision(result.revision) || (result.revision === null && result.activeId !== DEFAULT_PROFILE_ID)) &&
         (!Object.hasOwn(result, 'registryRevision') || validRevision(result.registryRevision))
       const rejected = (code) => Object.assign(asReported(new Error(code), code), { definitive: true })
       const unknown = () => asReported(new Error('organize-commit-unknown'), 'organize-commit-unknown')

@@ -174,6 +174,43 @@ for (const switched of [false, true]) {
   })
 }
 
+for (const switched of [false, true]) {
+  for (const [activeId, revision, expectedCode, definitive] of [
+    ['default', null, 'organize-commit-unknown', undefined],
+    ['default', 0, 'profile-changed', true],
+    ['unhealthy', null, 'profile-changed', true],
+  ]) {
+    test(`T5 round 4: strict profile-changed ${activeId}:${revision} (${switched ? 'switched' : 'current'} view)`, async () => {
+      const base = { ...seedDoc(), revision: 7 }
+      const store = makeStore(base, 7, 'work')
+      const candidate = assignSession(base, 's3', base.groups[0].id)
+      const entered = Promise.withResolvers()
+      const release = Promise.withResolvers()
+      const api = createApi({ fetchImpl: async (url, init) => {
+        entered.resolve({ path: new URL(url).pathname, method: init.method, body: JSON.parse(init.body) })
+        await release.promise
+        return Response.json({ ok: false, code: 'profile-changed', activeId, revision, registryRevision: 3 }, { status: 409 })
+      } })
+      const queue = createOptimisticQueue({ store, commit: api.commit })
+      const writing = queue.commitStrict(candidate, { rejectConflict: true })
+      const result = assert.rejects(writing, (error) => {
+        assert.deepEqual({ code: error.code, definitive: error.definitive }, { code: expectedCode, definitive })
+        return true
+      })
+      const request = await entered.promise
+      if (switched) store.dispatch('load-success', { profileId: 'later', revision: 4, doc: { ...seedDoc(), revision: 4 } })
+      const before = store.getSnapshot()
+      release.resolve()
+      await result
+
+      assert.deepEqual(request, { path: '/dsh-session-grove/commit', method: 'POST', body: { baseRevision: 7, doc: candidate, profileId: 'work' } })
+      const after = store.getSnapshot()
+      if (switched || !definitive) assert.equal(after, before, 'leave the current view untouched')
+      else assert.deepEqual(after, { ...before, banner: { kind: 'warning', code: 'conflict' } })
+    })
+  }
+}
+
 test('optimistic: dispatches the next doc immediately and keeps the confirmed revision', async () => {
   const base = seedDoc()
   const store = makeStore(base, 7)
