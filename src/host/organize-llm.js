@@ -131,6 +131,7 @@ const TERMINAL_REASONS = new Set(['credential', 'sign-in', 'auth', 'quota', 'mod
 
 /** Reasons that are terminal for a whole run (no retry, no per-session skip). */
 const isTerminal = (error) => TERMINAL_REASONS.has(error?.reason)
+const isAuthoritativeFailure = (error) => isTerminal(error) || isBudgetError(error)
 
 /** A provider abort may consume a summary retry; a cancelled signal never may. */
 const isRetryable = (error, signal, phase) =>
@@ -543,22 +544,26 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
         return { ...controls, maxTokens: fit.maxTokens, ...(legacyLow ? { reasoningEffort: 'low' } : {}) }
       })
     }
+    const prepareFailure = (error, stop) => {
+      if (stop?.reason === 'aborted') return stop
+      const mapped = mapThrown(error)
+      return isAuthoritativeFailure(mapped) ? mapped : stop ?? mapped
+    }
     let prepared
     try {
       prepared = await prepare(target.explicit !== true)
     } catch (error) {
       const stop = stopped()
-      if (stop) throw stop
-      if (target.explicit !== true && error?.code === 'UNSUPPORTED_REASONING_EFFORT') {
+      if (!stop && target.explicit !== true && error?.code === 'UNSUPPORTED_REASONING_EFFORT') {
         // Legacy route only: omit the unsupported low effort, but recheck
         // the complete request using the replacement handle's metadata.
         try {
           prepared = await prepare(false)
         } catch (fallbackError) {
-          throw stopped() ?? mapThrown(fallbackError, { signal })
+          throw prepareFailure(fallbackError, stopped())
         }
       } else {
-        throw mapThrown(error, { signal })
+        throw prepareFailure(error, stop)
       }
     }
     if (!fit || prepared?.config?.maxTokens !== fit.maxTokens || prepared.config.provider !== target.provider
@@ -571,7 +576,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     const usage = collectUsage()
     let text = ''
     let finish = null
-    let problem
+    let rejection
     // Preparation can yield: the coordinator must authorize the exact moment
     // this prompt leaves the host, on every attempt. Never map a guard error
     // into a retryable transport failure or open a stream on a stopped signal.
@@ -596,22 +601,26 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
         }
       }
     } catch (error) {
-      problem = mapThrown(error, { signal })
+      rejection = { error }
     }
     const expiredAtSettlement = overdue()
     const report = usage.report()
     onAttempt?.(report)
     emitLog({ phase, runId, event: 'stream-settled', elapsedMs: Math.max(0, Date.now() - startedAt), usage: report })
-    const stop = stopped(expiredAtSettlement) ?? problem
-    if (stop) throw withCounters(stop, report, 1)
+    const stop = stopped(expiredAtSettlement)
+    if (stop?.reason === 'aborted') throw withCounters(stop, report, 1)
+    const kind = finish?.kind
+    const problem = rejection && mapThrown(rejection.error)
+    const finishError = kind === 'error' ? mapThrown(finish.failure) : null
+    // A deadline rejects even a valid stop, but cannot make a definitive
+    // outcome retryable (including one observed before a later drain error).
+    const definitive = stop && [problem, finishError].find(isAuthoritativeFailure)
+    const failure = stop ? definitive ?? (kind === 'max-tokens' ? null : stop) : problem ?? finishError
+    if (failure) throw withCounters(failure, report, 1)
     if (finish === null) throw withCounters(fail('empty', 'the model reply ended without a finish reason'), report, 1)
-    const kind = finish.kind
     if (kind === 'max-tokens') return withCounters({ text, finish: 'max-tokens' }, report, 1)
     if (kind === 'tool-calls') throw withCounters(fail('format', 'the model answered with tool calls'), report, 1)
-    if (kind === 'error' || kind === 'aborted') {
-      const error = kind === 'aborted' ? fail('aborted', 'the model call finished with aborted') : mapThrown(finish.failure)
-      throw withCounters(error, report, 1)
-    }
+    if (kind === 'aborted') throw withCounters(fail('aborted', 'the model call finished with aborted'), report, 1)
     if (kind !== 'stop') throw withCounters(fail('empty', 'the model reply had an unknown finish state'), report, 1)
     if (text.trim() === '') throw withCounters(fail('empty', 'the model returned an empty reply'), report, 1)
     return withCounters({ text, finish: 'stop' }, report, 1)
@@ -984,13 +993,10 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
 
 /* ------------------------------------------------------------- internals */
 
-const mapThrown = (error, { signal } = {}) => {
+const mapThrown = (error) => {
   const name = asString(error?.name)
   if (name === 'TimeoutError') return fail('timeout', 'the model call timed out')
-  if (name === 'AbortError') {
-    return signal?.aborted === true ? fail('aborted', 'the run was cancelled') : fail('timeout', 'the model call was aborted')
-  }
-  if (signal?.aborted === true) return fail('aborted', 'the run was cancelled')
+  if (name === 'AbortError') return fail('timeout', 'the model call was aborted')
   if (isBudgetError(error)) return error
   const code = asString(error?.code).toUpperCase()
   if (code === 'INVALID_MODEL_CONTEXT' || code === 'INVALID_MODEL_MAX_TOKENS') return budgetUnavailable()
