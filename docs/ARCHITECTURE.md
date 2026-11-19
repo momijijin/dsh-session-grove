@@ -1,6 +1,6 @@
 # 架构：纯函数核心 + DSH 适配器
 
-当前实现：**0.4.0-beta.67**（**本地批次，无 tag/Release**；最近发布 `0.4.0-beta.66`，2026-11-16，GitHub Release + npm latest）  
+当前实现：**0.4.0-beta.67**（**本地批次，无 tag/Release**；最近发布 `0.4.0-beta.66`，2026-11-16，GitHub Release + npm latest）<br>
 支持宿主：`@deepseek-ai/dsh` 0.2.1-rc.2 / 0.2.1-rc.5  
 壳验证范围：`.67` 的 2026-11-17 与 2026-11-19 隔离宿主证据均来自社区版 DSH Desktop（各次用包见测试矩阵）；社区 **Stable** 2.0.18（rc.2）为早期记录。官方 DeepSeek Harness 桌面版 0.2.2.0（rc.1）隔离 A+ 为 `.61` 历史证据，0.2.1.0（rc.5）为 `.60` 历史证据；均不是 `.67` 官方宿主或用户桌面验收。<br>
 明确不支持：社区版 DSH Desktop Beta、社区版 DSH NEXT（`-next`）  

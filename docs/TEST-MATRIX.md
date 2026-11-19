@@ -1,6 +1,6 @@
 # Test Matrix
 
-Status: `0.4.0-beta.67`  
+Status: `0.4.0-beta.67`<br>
 `.67` is the auto-organize (range A) batch: smart organize is **default off**
 and calls only the host `ctx.llm`; the host enumerates ungrouped, non-archived
 and non-subagent sessions without reading a session log, and the client
