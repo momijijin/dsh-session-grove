@@ -376,6 +376,51 @@ test('lost Apply response does not bind later edits or an equivalent normalized 
   assert.deepEqual(await fs.readFile(host.temp.filePath), before)
 })
 
+test('mounted Apply gives names that differ only at the length cap one canonical group ID', async (t) => {
+  const host = await makeMounted()
+  t.after(host.cleanup)
+  const plan = await planQuick(host)
+  assert.equal(plan.res.statusCode, 200)
+  const storedName = 'a'.repeat(79)
+  const overlongName = 'a'.repeat(79) + ' b'
+  const groups = [{ ref: 'n1', name: overlongName, parentId: 'g-1' }]
+  const draft = applyBody(plan.json.planId, { groups })
+  const { streams, prepares, listSessions } = host.world.counters
+  const before = await fs.readFile(host.temp.filePath)
+  const apply = async (body) => {
+    const { res, json } = await post(host.mounted, ORGANIZE_APPLY_PATH, body)
+    assert.equal(res.statusCode, 200)
+    assert.equal(json.baseRevision, draft.baseRevision)
+    return json
+  }
+  const first = await apply(draft)
+  const exact = await apply(draft)
+  const equivalent = await apply({ ...draft, groups: [{ ...groups[0], name: storedName }] })
+  const firstGroup = newGroupOf(first.doc)
+  assert.equal(firstGroup.name, storedName)
+  assert.equal(newGroupOf(equivalent.doc).name, storedName)
+  assert.equal(firstGroup.parentId, 'g-1')
+  assert.deepEqual(exact, first)
+  assert.equal(newGroupOf(equivalent.doc).id, firstGroup.id, 'identical stored name and parent must allocate the same ID')
+  assert.deepEqual(equivalent, first)
+
+  const combined = await apply({ ...draft,
+    groups: [...groups, { ref: 'alias', name: storedName, parentId: 'g-1' }],
+    assignments: [draft.assignments[0], { sessionId: 's-2', target: { kind: 'new', ref: 'alias' } }],
+  })
+  assert.equal(combined.doc.groups.length, 2, 'equivalent names in one candidate cannot create duplicate siblings')
+  assert.deepEqual(combined.applied, first.applied)
+  const otherParent = await apply({ ...draft, groups: [{ ...groups[0], name: storedName, parentId: null }] })
+  assert.equal(newGroupOf(otherParent.doc).parentId, null)
+  assert.notEqual(newGroupOf(otherParent.doc).id, firstGroup.id)
+
+  assert.equal(host.world.counters.listSessions, listSessions + 5)
+  assert.equal(host.world.counters.streams, streams)
+  assert.equal(host.world.counters.prepares, prepares)
+  assert.equal(host.commits.count, 0)
+  assert.deepEqual(await fs.readFile(host.temp.filePath), before)
+})
+
 test('same-revision exact deep Apply sees archive, title and content changes', async (t) => {
   const host = await makeMounted({ sessions: ['s-1', 's-2', 's-3', 's-4'].map((id) => session(id)) })
   t.after(host.cleanup)

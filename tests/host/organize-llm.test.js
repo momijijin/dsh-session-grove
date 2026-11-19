@@ -409,6 +409,23 @@ test('caller cancellation wins over a simultaneous deadline and adapter timeout 
   assert.equal(state.streams.length, 1)
 })
 
+test('caller cancellation beats a simultaneous deadline and authoritative budget finish after one usage settlement', async (t) => {
+  let monotonic = 100
+  t.mock.method(performance, 'now', () => monotonic)
+  const caller = new AbortController()
+  const usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+  const measured = []
+  const { llm, state } = makeSeam({ script: () => {
+    monotonic += 51
+    caller.abort()
+    return [{ type: 'usage', usage }, { type: 'finish', reason: { kind: 'error', failure: { code: 'INVALID_REQUEST', status: 413 } } }]
+  } })
+  await assert.rejects(llm.generateJson({ system: 's', user: 'u', deadlineMs: 50, signal: caller.signal,
+    onAttempt: (report) => measured.push(report) }), { code: 'organize-llm-failed', reason: 'aborted', usage, calls: 1 })
+  assert.deepEqual(measured, [usage])
+  assert.equal(state.streams.length, 1)
+})
+
 test('an AbortError that did not come from the caller becomes a timeout', async () => {
   const abortError = new Error('aborted')
   abortError.name = 'AbortError'

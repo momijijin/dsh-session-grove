@@ -119,7 +119,9 @@ const makeFakeLlm = (options = {}) => {
             await options.beforeReply?.(streamOptions)
             yield { type: 'text-delta', index: 0, text }
             yield { type: 'usage', usage: options.usage ?? { inputTokens: 100, outputTokens: 20, totalTokens: 120 } }
-            yield { type: 'finish', reason: { kind: options.finishKind ?? 'stop' } }
+            await options.afterUsage?.()
+            yield { type: 'finish', reason: options.finishReason ?? { kind: options.finishKind ?? 'stop' } }
+            await options.afterFinish?.()
           })()
         },
       }
@@ -392,6 +394,70 @@ test('provider max-tokens is an allowlisted end-to-end truncated failure, with n
   assert.ok(log.some((row) => row.event === 'attempt-error' && row.reason === 'truncated' && row.truncated === true))
   assert.deepEqual(await readFile(host.temp.filePath), before)
 })
+
+const zeroProviderUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+const nativeFailure = (code, status) => ({ code, status, message: 'SYNTHETIC_PRIVATE_PROVIDER_FAILURE' })
+const oversizedFailure = nativeFailure('INVALID_REQUEST', 413)
+
+for (const { name, finishReason, afterFinish, thrown, prepare, cancel, expected } of [
+  { name: 'max-tokens finish', finishReason: { kind: 'max-tokens' }, expected: ['organize-llm-failed', 'truncated'] },
+  { name: 'quota finish', finishReason: { kind: 'error', failure: nativeFailure('ACCOUNT_QUOTA_EXHAUSTED') },
+    expected: ['organize-llm-failed', 'quota'] },
+  { name: 'HTTP 413 finish followed by a transport timeout', finishReason: { kind: 'error', failure: oversizedFailure },
+    afterFinish: () => { throw new DOMException('synthetic timeout', 'TimeoutError') },
+    expected: ['organize-too-large', 'model-budget-exceeded'] },
+  { name: 'thrown auth failure', thrown: nativeFailure('UNAUTHORIZED', 401), expected: ['organize-llm-failed', 'auth'] },
+  { name: 'prepare credential failure', prepare: nativeFailure('MISSING_CREDENTIAL'), expected: ['organize-llm-failed', 'credential'] },
+  { name: 'caller cancellation with HTTP 413 finish', finishReason: { kind: 'error', failure: oversizedFailure }, cancel: true },
+]) {
+  test(`deadline settlement preserves ${name}`, { timeout: 10_000 }, async (t) => {
+    let monotonic = 100
+    const realNow = performance.now.bind(performance)
+    t.mock.method(performance, 'now', () => monotonic)
+    const entered = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const host = await makeMounted({ sessions: [session()], hostOptions: { llmOptions: {
+      usage: zeroProviderUsage,
+      finishReason,
+      afterFinish,
+      afterUsage: async () => {
+        monotonic += 90_001
+        entered.resolve()
+        await release.promise
+        if (thrown) throw Object.assign(new Error(thrown.message), thrown)
+      },
+      onPrepare: (config) => {
+        if (!prepare || config.maxTokens === undefined) return // metadata-only preflight
+        monotonic += 90_001
+        throw Object.assign(new Error(prepare.message), prepare)
+      },
+    } } })
+    t.after(async () => { release.resolve(); await host.cleanup() })
+    const { input } = await admit(host.mounted, 'deadline-terminal')
+    const query = inputQuery(input)
+    const before = await readFile(host.temp.filePath)
+    assert.equal((await postOrganize(host.mounted, organizePaths.start, input)).res.statusCode, 202)
+    if (!prepare) {
+      await entered.promise
+      if (cancel) {
+        const stopping = await postOrganize(host.mounted, organizePaths.cancel, { ...query, action: 'cancel' })
+        assert.equal(stopping.json.run.state, 'cancelling')
+        assert.equal(stopping.json.run.usage, null)
+      }
+      release.resolve()
+    }
+    const { json: { run } } = await waitOrganizeRun(host.mounted, query, realNow)
+    assert.equal(run.state, cancel ? 'cancelled' : 'failed')
+    assert.deepEqual(run.error, cancel ? null : { code: expected[0], reason: expected[1], stage: 'quick' })
+    assert.equal(host.llmState.prepares.filter(({ config }) => config.maxTokens !== undefined).length, 1)
+    assert.equal(host.llmState.streams.length, prepare ? 0 : 1)
+    assert.deepEqual(run.usage, prepare ? null : { ...zeroProviderUsage, calls: 1, completeness: 'reported' })
+    const result = await getOrganizeRun(host.mounted, organizePaths.result, query)
+    assert.equal(result.json.code, 'organize-run-not-ready')
+    assert.equal('planId' in result.json, false)
+    assert.deepEqual(await readFile(host.temp.filePath), before)
+  })
+}
 
 test('overdue valid provider stops retain the run slot through drain and only use the timeout retries', async (t) => {
   // Advance monotonically without pumping the native AbortSignal timer, as
