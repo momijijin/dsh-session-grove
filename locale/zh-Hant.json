@@ -551,6 +551,8 @@
   "organize.run.scanTally": "空白：{empty} · 排除：{excluded}",
   "organize.run.updated": "最近更新：{time}",
   "organize.run.editorUnavailable": "無法取得共用編輯鎖，仍可查看工作。",
+  "organize.run.statusUnavailable": "無法讀取最新工作狀態。顯示的是上次成功讀取的進度。",
+  "organize.apply.unknown": "無法確認分組是否已儲存。請查看分組清單。目前無法套用或捨棄此預覽。",
   "organize.failed.budgetUnavailable": "主機未提供所選模型可驗證的預算。",
   "organize.failed.budgetExceeded": "所選模型的預算無法容納此整理請求。",
   "organize.model.unavailable": "沒有可用的模型或思考強度。請重新載入清單或檢查模型設定。",

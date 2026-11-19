@@ -551,6 +551,8 @@
   "organize.run.scanTally": "빈 세션: {empty} · 제외: {excluded}",
   "organize.run.updated": "마지막 업데이트: {time}",
   "organize.run.editorUnavailable": "공유 편집 잠금을 얻을 수 없습니다. 작업은 계속 확인할 수 있습니다.",
+  "organize.run.statusUnavailable": "최신 작업 상태를 읽지 못했습니다. 표시된 진행 상황은 마지막으로 읽은 값입니다.",
+  "organize.apply.unknown": "그룹이 저장되었는지 확인하지 못했습니다. 그룹 목록을 확인하세요. 이 미리보기는 적용하거나 폐기할 수 없습니다.",
   "organize.failed.budgetUnavailable": "호스트가 선택한 모델의 검증 가능한 예산을 제공하지 않았습니다.",
   "organize.failed.budgetExceeded": "이 정리 요청은 선택한 모델의 예산에 들어가지 않습니다.",
   "organize.model.unavailable": "유효한 모델 또는 추론 강도가 없습니다. 목록을 새로 고치거나 모델 설정을 확인하세요.",

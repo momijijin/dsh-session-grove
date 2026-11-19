@@ -551,6 +551,8 @@
   "organize.run.scanTally": "空：{empty} · 対象外：{excluded}",
   "organize.run.updated": "最終更新：{time}",
   "organize.run.editorUnavailable": "共有編集ロックを取得できません。タスクの確認はできます。",
+  "organize.run.statusUnavailable": "最新のタスク状態を取得できませんでした。表示中の進捗は前回の取得結果です。",
+  "organize.apply.unknown": "グループが保存されたか確認できませんでした。グループ一覧を確認してください。このプレビューは適用も破棄もできません。",
   "organize.failed.budgetUnavailable": "ホストは選択したモデルの検証可能な上限を提供していません。",
   "organize.failed.budgetExceeded": "この整理リクエストは選択したモデルの上限を超えます。",
   "organize.model.unavailable": "有効なモデルまたは推論の強度がありません。一覧を再読み込みするか、モデル設定を確認してください。",

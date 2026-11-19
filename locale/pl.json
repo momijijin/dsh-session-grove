@@ -583,6 +583,8 @@
   "organize.run.scanTally": "Puste: {empty} · Wykluczone: {excluded}",
   "organize.run.updated": "Ostatnia aktualizacja: {time}",
   "organize.run.editorUnavailable": "Współdzielona blokada edycji jest niedostępna. Nadal można obserwować zadania.",
+  "organize.run.statusUnavailable": "Nie udało się odczytać najnowszego stanu zadania. Wyświetlany postęp pochodzi z ostatniego udanego odczytu.",
+  "organize.apply.unknown": "Nie udało się potwierdzić zapisania grup. Sprawdź listę grup. Nie można zastosować ani odrzucić tego podglądu.",
   "organize.failed.budgetUnavailable": "Host nie udostępnił weryfikowalnego budżetu dla wybranego modelu.",
   "organize.failed.budgetExceeded": "Żądanie porządkowania przekracza budżet wybranego modelu.",
   "organize.model.unavailable": "Brak prawidłowego modelu lub poziomu rozumowania. Odśwież listę albo sprawdź ustawienia modeli.",

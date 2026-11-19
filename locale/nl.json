@@ -551,6 +551,8 @@
   "organize.run.scanTally": "Leeg: {empty} · Uitgesloten: {excluded}",
   "organize.run.updated": "Laatst bijgewerkt: {time}",
   "organize.run.editorUnavailable": "Er is geen gedeeld bewerkingsslot beschikbaar. Je kunt taken nog wel volgen.",
+  "organize.run.statusUnavailable": "De nieuwste taakstatus kon niet worden gelezen. De voortgang komt uit de laatste geslaagde controle.",
+  "organize.apply.unknown": "Het is niet bevestigd of de groepen zijn opgeslagen. Controleer de groepslijst. Je kunt dit voorbeeld niet toepassen of verwijderen.",
   "organize.failed.budgetUnavailable": "De host heeft geen verifieerbaar budget verstrekt voor het gekozen model.",
   "organize.failed.budgetExceeded": "Dit organisatieverzoek past niet binnen het budget van het gekozen model.",
   "organize.model.unavailable": "Geen geldig model of redeneerniveau beschikbaar. Laad de lijst opnieuw of controleer de modelinstellingen.",

@@ -551,6 +551,8 @@
   "organize.run.scanTally": "Vuote: {empty} · Escluse: {excluded}",
   "organize.run.updated": "Ultimo aggiornamento: {time}",
   "organize.run.editorUnavailable": "Blocco di modifica condiviso non disponibile. Puoi ancora seguire le attività.",
+  "organize.run.statusUnavailable": "Impossibile leggere lo stato più recente. I progressi visualizzati risalgono all’ultima lettura riuscita.",
+  "organize.apply.unknown": "Non è stato possibile confermare il salvataggio dei gruppi. Controlla l’elenco dei gruppi. Non puoi applicare o scartare questa anteprima.",
   "organize.failed.budgetUnavailable": "L’host non ha fornito un budget verificabile per il modello selezionato.",
   "organize.failed.budgetExceeded": "La richiesta di organizzazione supera il budget del modello selezionato.",
   "organize.model.unavailable": "Nessun modello o livello di ragionamento valido. Ricarica l’elenco o controlla le impostazioni dei modelli.",

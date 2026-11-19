@@ -551,6 +551,8 @@
   "organize.run.scanTally": "空白：{empty} · 排除：{excluded}",
   "organize.run.updated": "最近更新：{time}",
   "organize.run.editorUnavailable": "无法取得共享编辑锁，仍可查看任务。",
+  "organize.run.statusUnavailable": "无法读取最新任务状态。显示的是上次成功读取的进度。",
+  "organize.apply.unknown": "无法确认分组是否保存。请查看分组列表。目前不能应用或丢弃此预览。",
   "organize.failed.budgetUnavailable": "宿主未提供所选模型可校验的预算。",
   "organize.failed.budgetExceeded": "当前模型的预算无法容纳此整理请求。",
   "organize.model.unavailable": "没有可用的模型或思考强度。请刷新列表或检查模型设置。",

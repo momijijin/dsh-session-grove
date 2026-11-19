@@ -153,13 +153,13 @@ export const createOrganizeEnumerator = ({ profileManager, getService } = {}) =>
   }
 
   /**
-   * @param {{mode?: 'quick'|'deep', hint?: object, probe?: object, signal?: AbortSignal}} options
+   * @param {{mode?: 'quick'|'deep', hint?: object, probe?: object, signal?: AbortSignal, profileId?: string}} options
    */
-  const enumerate = async ({ mode = 'quick', hint = {}, probe: knownProbe, signal } = {}) => {
+  const enumerate = async ({ mode = 'quick', hint = {}, probe: knownProbe, signal, profileId: pinnedProfileId } = {}) => {
     signal?.throwIfAborted()
     const capability = knownProbe ?? (await probeOrganize(getService))
     signal?.throwIfAborted()
-    const profileId = await profileManager.activeId()
+    const profileId = pinnedProfileId ?? await profileManager.activeId()
     signal?.throwIfAborted()
     if (!capability.available) {
       return {

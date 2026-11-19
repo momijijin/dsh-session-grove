@@ -333,9 +333,14 @@ export const createApi = ({
       }),
     )
 
+  // Lifecycle authority requires the JSON route, not a proxy's HTML/opaque
+  // response. In particular neither an opaque POST nor a 404 page proves absence.
+  const classifyRunReply = (raw) => raw.networkError || /^application\/json(?:\s*;|\s*$)/i.test(raw.contentType ?? '')
+    ? classifyPayload(raw) : { ok: false, code: API_ERRORS.NOT_JSON, status: raw.status }
+
   /** POST only the immutable admission; no execution settings or old plan fallback. */
   const organizeStart = async ({ profileId, runId, ticket, confirmDeep, allowOverLimit } = {}) =>
-    classifyPayload(await postJson(ORGANIZE_RUN_START_PATH, {
+    classifyRunReply(await postJson(ORGANIZE_RUN_START_PATH, {
       profileId, runId, ticket, confirmDeep: confirmDeep === true, allowOverLimit: allowOverLimit === true,
     }))
 
@@ -344,10 +349,10 @@ export const createApi = ({
     if (runId !== undefined) query.set('runId', runId)
     return query
   }
-  const organizeRunStatus = async ({ profileId, runId } = {}) =>
-    classifyPayload(await getJson(`${ORGANIZE_RUN_STATUS_PATH}?${runQuery(profileId, runId)}`, { cache: 'no-store' }))
+  const organizeRunStatus = async ({ profileId, runId } = {}, { signal } = {}) =>
+    classifyRunReply(await getJson(`${ORGANIZE_RUN_STATUS_PATH}?${runQuery(profileId, runId)}`, { cache: 'no-store', signal }))
   const organizeRunResult = async ({ profileId, runId } = {}) =>
-    classifyPayload(await getJson(`${ORGANIZE_RUN_RESULT_PATH}?${runQuery(profileId, runId)}`, { cache: 'no-store' }))
+    classifyRunReply(await getJson(`${ORGANIZE_RUN_RESULT_PATH}?${runQuery(profileId, runId)}`, { cache: 'no-store' }))
 
   /** POST an apply request; the host returns the next doc and never writes it. */
   const organizeApply = async ({ profileId, planId, baseRevision, groups, assignments, allowChanged } = {}) =>

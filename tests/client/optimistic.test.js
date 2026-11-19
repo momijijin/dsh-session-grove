@@ -78,6 +78,34 @@ test('strict organize commit adopts but rejects a conflict even when it contains
   assert.equal(store.getSnapshot().doc, winning)
 })
 
+test('review fix: strict positive old-profile CAS reaches its caller without changing the new view', async () => {
+  const store = makeStore(seedDoc(), 7)
+  const ongoing = controlledCommit()
+  const queue = createOptimisticQueue({ store, commit: ongoing.commit })
+  const request = queue.commitStrict((doc) => doc, { rejectConflict: true })
+  await waitFor(() => ongoing.calls.length === 1)
+  assert.equal(ongoing.calls[0].profileId, 'default')
+  const next = { ...seedDoc(), revision: 4 }
+  store.dispatch('load-success', { profileId: 'work', revision: 4, doc: next })
+  const old = { ...ongoing.calls[0].doc, revision: 8 }
+  ongoing.calls[0].resolve({ ok: true, status: 200, profileId: 'default', revision: 8, doc: old })
+  assert.equal(await request, old)
+  assert.equal(store.getSnapshot().profileId, 'work')
+  assert.equal(store.getSnapshot().doc, next)
+})
+
+test('review fix: an opaque late CAS conflict is still an unknown outcome', async () => {
+  const store = makeStore(seedDoc(), 7)
+  const ongoing = controlledCommit()
+  const queue = createOptimisticQueue({ store, commit: ongoing.commit })
+  const request = queue.commitStrict((doc) => doc, { rejectConflict: true })
+  await waitFor(() => ongoing.calls.length === 1)
+  store.dispatch('load-success', { profileId: 'work', revision: 4, doc: { ...seedDoc(), revision: 4 } })
+  // The generic client classifier uses this shape for an opaque HTTP 409 too.
+  ongoing.calls[0].resolve({ ok: false, status: 409, code: 'conflict', conflict: true })
+  await assert.rejects(request, { code: 'organize-commit-unknown' })
+})
+
 test('optimistic: dispatches the next doc immediately and keeps the confirmed revision', async () => {
   const base = seedDoc()
   const store = makeStore(base, 7)

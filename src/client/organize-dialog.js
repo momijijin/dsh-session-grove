@@ -346,7 +346,7 @@ const TERMINAL_KEYS = Object.freeze({
 })
 const progressStage = (snapshot) => snapshot.run?.stage ?? (snapshot.state === 'estimating' ? 'scan' : 'accepted')
 const progressTitle = (snapshot) => {
-  if (snapshot.state === 'checking') return 'organize.run.checking'
+  if (snapshot.state === 'checking' || (snapshot.state === 'running' && !snapshot.run)) return 'organize.run.checking'
   if (snapshot.run?.state === 'cancelling') return 'organize.run.cancelling'
   return RUN_STAGE_KEYS[progressStage(snapshot)] ?? 'organize.starting'
 }
@@ -671,7 +671,7 @@ const actionsFor = ({ t, snapshot, service }) => {
         'session-groups-organize-confirm', () => service?.confirm?.(), confirmStyle))
       break
     case 'ready':
-      if (snapshot.canEdit === false) {
+      if (snapshot.canEdit === false && !snapshot.applyUnknown) {
         buttons.push(button('edit', t('organize.run.edit'), 'session-groups-organize-edit', () => service?.claimEditor?.(), {
           disabled: snapshot.canClaimEditor === false,
         }))
@@ -715,7 +715,8 @@ const OrganizeDialog = ({ store, t: tProp, controller } = {}) => {
   const snapshot = useSyncExternalStore(subscribe, getSnapshot) ?? EMPTY_SNAPSHOT
   const [activeTab, setActiveTab] = useState('preview')
   const [clock, setClock] = useState(() => Date.now())
-  const ticking = snapshot.state === 'estimating' || snapshot.state === 'running'
+  // The local estimate stopwatch is not host task or cluster elapsed time.
+  const ticking = snapshot.state === 'estimating'
   useEffect(() => {
     if (!ticking || !Number.isFinite(snapshot.startedAt)) return undefined
     const timer = globalThis.setInterval(() => setClock(Date.now()), 1000)
@@ -755,11 +756,11 @@ const OrganizeDialog = ({ store, t: tProp, controller } = {}) => {
   } else if (snapshot.state === 'retry-admission') {
     body = [h('div', { key: 'retry', class: 'dsg-organize-body', role: 'status' }, t('organize.run.retryBody'))]
   } else if (snapshot.state === 'running' || snapshot.state === 'checking') {
-    body = [StageBar({ t, snapshot }), ...RunningBody({ t, snapshot, elapsedSeconds })]
+    if (!snapshot.statusError || snapshot.run) body = [StageBar({ t, snapshot }), ...RunningBody({ t, snapshot })]
   } else if (snapshot.state === 'ready') {
     body = [
       StageBar({ t, snapshot }),
-      h(ErrorBlock, { key: 'error', t, error: snapshot.error }),
+      h(ErrorBlock, { key: 'error', t, error: snapshot.applyUnknown ? { key: 'organize.apply.unknown' } : snapshot.error }),
       h(OrganizeTabs, { key: 'tabs', t, activeTab, onSelect: setActiveTab }),
       h(
         'div',
@@ -824,7 +825,11 @@ const OrganizeDialog = ({ store, t: tProp, controller } = {}) => {
   }
   if (snapshot.cancelPrompt) body = CancelPrompt({ t, action: snapshot.cancelPrompt })
   else {
-    if (snapshot.connection === 'reconnecting' && snapshot.state !== 'done') {
+    if (snapshot.statusError && snapshot.state !== 'done') {
+      body.unshift(h('div', { key: 'status-error', class: 'dsg-organize-hint', role: 'alert',
+        'data-testid': 'session-groups-organize-status-error', 'data-error-code': snapshot.statusError.code,
+      }, t(snapshot.statusError.key)))
+    } else if (snapshot.connection === 'reconnecting' && snapshot.state !== 'done') {
       body.unshift(h('div', { key: 'reconnect', class: 'dsg-organize-hint', role: 'status',
         'data-testid': 'session-groups-organize-reconnecting',
       }, t('organize.run.reconnecting')))

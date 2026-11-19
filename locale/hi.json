@@ -551,6 +551,8 @@
   "organize.run.scanTally": "खाली: {empty} · बाहर रखे गए: {excluded}",
   "organize.run.updated": "आखिरी अपडेट: {time}",
   "organize.run.editorUnavailable": "साझा संपादन लॉक उपलब्ध नहीं है। आप काम की स्थिति देख सकते हैं।",
+  "organize.run.statusUnavailable": "काम की नई स्थिति नहीं पढ़ी जा सकी। दिखाई गई प्रगति आखिरी सफल जाँच की है।",
+  "organize.apply.unknown": "समूह सहेजे गए या नहीं, इसकी पुष्टि नहीं हुई। समूहों की सूची देखें। यह पूर्वावलोकन लागू या छोड़ा नहीं जा सकता।",
   "organize.failed.budgetUnavailable": "होस्ट ने चुने हुए मॉडल के लिए सत्यापन योग्य बजट नहीं दिया।",
   "organize.failed.budgetExceeded": "व्यवस्थित करने का अनुरोध चुने हुए मॉडल के बजट से अधिक है।",
   "organize.model.unavailable": "कोई मान्य मॉडल या तर्क स्तर उपलब्ध नहीं है। सूची फिर से लोड करें या मॉडल की सेटिंग देखें।",

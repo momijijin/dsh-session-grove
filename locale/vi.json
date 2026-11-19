@@ -551,6 +551,8 @@
   "organize.run.scanTally": "Trống: {empty} · Bị loại: {excluded}",
   "organize.run.updated": "Cập nhật lần cuối: {time}",
   "organize.run.editorUnavailable": "Không có khóa chỉnh sửa dùng chung. Bạn vẫn có thể theo dõi tác vụ.",
+  "organize.run.statusUnavailable": "Không đọc được trạng thái mới nhất. Tiến độ hiển thị là từ lần đọc thành công gần nhất.",
+  "organize.apply.unknown": "Không xác nhận được các nhóm đã lưu hay chưa. Hãy kiểm tra danh sách nhóm. Không thể áp dụng hoặc bỏ bản xem trước này.",
   "organize.failed.budgetUnavailable": "Máy chủ không cung cấp giới hạn ngân sách có thể xác minh cho mô hình đã chọn.",
   "organize.failed.budgetExceeded": "Yêu cầu sắp xếp vượt quá ngân sách của mô hình đã chọn.",
   "organize.model.unavailable": "Không có mô hình hoặc mức suy luận hợp lệ. Hãy tải lại danh sách hoặc kiểm tra cài đặt mô hình.",

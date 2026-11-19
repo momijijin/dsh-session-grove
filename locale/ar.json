@@ -615,6 +615,8 @@
   "organize.run.scanTally": "فارغة: {empty} · مستبعدة: {excluded}",
   "organize.run.updated": "آخر تحديث: {time}",
   "organize.run.editorUnavailable": "قفل التحرير المشترك غير متاح. ما زال بإمكانك متابعة المهام.",
+  "organize.run.statusUnavailable": "تعذّرت قراءة أحدث حالة للمهمة. التقدّم المعروض من آخر قراءة ناجحة.",
+  "organize.apply.unknown": "تعذّر تأكيد حفظ المجموعات. تحقّق من قائمة المجموعات. لا يمكن تطبيق هذه المعاينة أو تجاهلها.",
   "organize.failed.budgetUnavailable": "لم يقدّم المضيف ميزانية يمكن التحقق منها للنموذج المحدد.",
   "organize.failed.budgetExceeded": "طلب التنظيم يتجاوز ميزانية النموذج المحدد.",
   "organize.model.unavailable": "لا يتوفر نموذج أو مستوى استدلال صالح. حدّث القائمة أو راجع إعدادات النماذج.",

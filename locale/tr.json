@@ -551,6 +551,8 @@
   "organize.run.scanTally": "Boş: {empty} · Hariç: {excluded}",
   "organize.run.updated": "Son güncelleme: {time}",
   "organize.run.editorUnavailable": "Paylaşılan düzenleme kilidi kullanılamıyor. Görevleri izlemeye devam edebilirsiniz.",
+  "organize.run.statusUnavailable": "En güncel görev durumu okunamadı. Gösterilen ilerleme son başarılı okumaya ait.",
+  "organize.apply.unknown": "Grupların kaydedilip kaydedilmediği doğrulanamadı. Grup listesini kontrol edin. Bu önizleme uygulanamaz veya atılamaz.",
   "organize.failed.budgetUnavailable": "Ana makine seçili model için doğrulanabilir bir bütçe sağlamadı.",
   "organize.failed.budgetExceeded": "Düzenleme isteği seçili modelin bütçesini aşıyor.",
   "organize.model.unavailable": "Geçerli bir model veya akıl yürütme düzeyi yok. Listeyi yenileyin ya da model ayarlarını kontrol edin.",

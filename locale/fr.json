@@ -551,6 +551,8 @@
   "organize.run.scanTally": "Vides : {empty} · Exclus : {excluded}",
   "organize.run.updated": "Dernière mise à jour : {time}",
   "organize.run.editorUnavailable": "Verrou d’édition partagé indisponible. Vous pouvez toujours suivre les tris.",
+  "organize.run.statusUnavailable": "Impossible de lire le dernier état du tri. La progression affichée date de la dernière lecture réussie.",
+  "organize.apply.unknown": "Impossible de confirmer l’enregistrement des groupes. Vérifiez la liste des groupes. Cet aperçu ne peut être ni appliqué ni abandonné.",
   "organize.failed.budgetUnavailable": "L’hôte n’a pas fourni de budget vérifiable pour le modèle sélectionné.",
   "organize.failed.budgetExceeded": "Cette demande de tri dépasse le budget du modèle sélectionné.",
   "organize.model.unavailable": "Aucun modèle ou niveau de raisonnement valide. Rechargez la liste ou vérifiez les paramètres des modèles.",

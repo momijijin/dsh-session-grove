@@ -39,10 +39,10 @@ const harness = async (overrides = {}) => {
   let max = 0
   const observer = createOrganizeRunObserver({
     api: {
-      async organizeRunStatus(input) {
+      async organizeRunStatus(input, options) {
         status.push(input)
         max = Math.max(max, ++inFlight)
-        try { return await (overrides.status?.(input, status.length) ?? response(run(status.length))) }
+        try { return await (overrides.status?.(input, status.length, options) ?? response(run(status.length))) }
         finally { inFlight -= 1 }
       },
       async organizeRunResult(input) {
@@ -200,6 +200,61 @@ test('retry authority is named 404 only, discovery falls through a dead local po
   assert.equal(second.last().run, null)
   assert.equal(map.size, 0)
   second.observer.dispose()
+})
+
+test('review fix: hung status aborts, backs off and releases the one lane after settle', async () => {
+  let signal
+  const h = await harness({ status: (_, n, options) => {
+    if (n > 1) return response(run(n))
+    signal = options?.signal
+    return new Promise((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason), { once: true }))
+  } })
+  h.observer.watch(target)
+  await settle()
+  assert.ok(signal instanceof AbortSignal)
+  await h.tick(9999)
+  assert.equal(signal.aborted, false)
+  await h.tick(1)
+  assert.equal(signal.aborted, true)
+  assert.equal(h.last().connection, 'reconnecting')
+  await h.tick(9999)
+  assert.equal(h.status.length, 1)
+  await h.tick(1)
+  assert.equal(h.last().run.seq, 2)
+  assert.equal(h.max(), 1)
+  h.observer.dispose()
+})
+
+test('review fix: switching targets aborts the stale request before using its lane', async () => {
+  let stale
+  const h = await harness({ status: (input, n, options) => {
+    if (n > 1) return response(run(1, input))
+    stale = options?.signal
+    return new Promise((resolve) => stale?.addEventListener('abort', () => resolve(response(run(88))), { once: true }))
+  } })
+  h.observer.watch(target)
+  await settle()
+  h.observer.watch({ profileId: 'work', runId: 'other' })
+  await settle()
+  assert.equal(stale?.aborted, true)
+  assert.equal(h.max(), 1)
+  assert.equal(h.last().run.runId, 'other')
+  assert.equal(h.updates.some(({ run: current }) => current?.seq === 88), false)
+  h.observer.dispose()
+})
+
+test('review fix: a persisted terminal ID does not hide a different active run', async () => {
+  for (const newer of [run(1, { runId: 'active' }), null]) {
+    const map = new Map([['dsh-session-grove.organize.run.v1', JSON.stringify(target)]])
+    const storage = { getItem: (key) => map.get(key), setItem: (key, value) => map.set(key, value), removeItem: (key) => map.delete(key) }
+    const completed = run(20, { state: 'cancelled', error: { code: 'organize-run-io', stage: 'summary' } })
+    const h = await harness({ storage, status: (input) => response(input.runId === target.runId ? completed : newer) })
+    h.observer.discover({ profileId: 'default' })
+    await settle()
+    assert.deepEqual(h.status, [target, { profileId: 'default' }])
+    assert.deepEqual(h.last().run, newer ?? completed)
+    h.observer.dispose()
+  }
 })
 
 test('detach during result or status suppresses late writes and makes no further reads', async () => {

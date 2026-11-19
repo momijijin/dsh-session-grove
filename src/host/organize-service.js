@@ -268,7 +268,7 @@ export const createOrganizeService = ({
 } = {}) => {
   const enumerator = createOrganizeEnumerator({ profileManager, getService })
   const llm = createOrganizeLlm({ getService, log })
-  /** @type {{profileId: string, revision: number, at: number, payload: object}|null} */
+  /** @type {{profileId: string, revision: number, at: number, payload: object, verify: Function}|null} */
   let statusCache = null
   /** @type {Map<string, object>} at most one applicable plan (spec §3.10) */
   const plans = new Map()
@@ -406,11 +406,17 @@ export const createOrganizeService = ({
 
   /* ------------------------------------------------------------- status */
 
-  const status = async () => {
+  const status = async (publish = (payload) => payload) => {
+    // Capture the registry before sampling the active ID, then its document
+    // before the first read. ABA is not detected by checking the ID twice.
+    const verifyRegistry = captureBaseline()
     const profileId = await activeProfileId()
+    const verifyDocument = captureBaseline(profileId)
+    const verify = () => { verifyRegistry(); verifyDocument() }
     const current = await loadDoc(profileId)
+    verify()
     if (current === null) {
-      return { ok: true, enabled: enabled() === true, available: false, reason: 'profile-unavailable', model: null, counts: null }
+      return publish({ ok: true, enabled: enabled() === true, available: false, reason: 'profile-unavailable', model: null, counts: null })
     }
     const cache = statusCache
     if (
@@ -419,13 +425,16 @@ export const createOrganizeService = ({
       cache.revision === current.revision &&
       now() - cache.at < ORGANIZE_STATUS_CACHE_MS
     ) {
-      return cache.payload
+      let reusable = false
+      try { cache.verify(); reusable = true } catch { /* old generation; rebuild */ }
+      if (reusable) return publish(cache.payload)
     }
     let capability = await enumerator.probe()
     if (capability.reason === 'no-model') {
       const catalog = await catalogOf()
       if (catalog?.groups.length > 0) capability = await enumerator.probe({ model: null })
     }
+    verify()
     let payload
     if (!capability.available) {
       // The model pair is still reported when only a non-LLM service is
@@ -439,7 +448,8 @@ export const createOrganizeService = ({
         counts: null,
       }
     } else {
-      const snapshot = await enumerator.enumerate({ probe: capability })
+      const snapshot = await enumerator.enumerate({ profileId, probe: capability })
+      if (snapshot.profileId !== profileId || snapshot.docRevision !== current.revision) throw stale(snapshot.docRevision)
       payload = snapshot.available
         ? {
             ok: true,
@@ -458,8 +468,9 @@ export const createOrganizeService = ({
             counts: null,
           }
     }
-    statusCache = { profileId, revision: current.revision, at: now(), payload }
-    return payload
+    verify()
+    statusCache = { profileId, revision: current.revision, at: now(), payload, verify }
+    return publish(payload)
   }
 
   /* ----------------------------------------------------------- estimate */

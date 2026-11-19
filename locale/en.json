@@ -551,6 +551,8 @@
   "organize.run.scanTally": "Empty: {empty} · Excluded: {excluded}",
   "organize.run.updated": "Last updated: {time}",
   "organize.run.editorUnavailable": "A shared editor lock is unavailable. You can still observe runs.",
+  "organize.run.statusUnavailable": "Could not read the latest run status. Any progress shown is from the last successful update.",
+  "organize.apply.unknown": "Could not confirm whether the groups were saved. Check the group list. Applying or discarding this preview is blocked.",
   "organize.failed.budgetUnavailable": "The host did not provide a verifiable budget for the selected model.",
   "organize.failed.budgetExceeded": "The organize request cannot fit in the selected model’s budget.",
   "organize.model.unavailable": "No valid model or reasoning effort is available. Reload the list or check your model settings.",

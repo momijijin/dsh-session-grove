@@ -309,7 +309,9 @@ export const registerOrganizeRoutes = ({
   const captureBaseline = (profileId) => {
     let documentPath = profileManager.defaultFilePath
     try { documentPath = profileManager.pathFor?.(profileId) ?? documentPath } catch { /* inactive or invalid id */ }
-    const isFresh = captureManagedStorageRead([profileManager.registryFilePath, documentPath])
+    const isFresh = captureManagedStorageRead([
+      profileManager.registryFilePath, profileId === undefined ? undefined : documentPath,
+    ])
     return () => {
       assertEnabled()
       if (!isFresh()) throw failure(409, 'organize-stale')
@@ -457,7 +459,7 @@ export const registerOrganizeRoutes = ({
           if (!parsed.ok) return sendInvalid(res, parsed)
           return sendJson(res, 200, await service.models(parsed.value))
         }
-        sendJson(res, 200, await service.status())
+        await service.status((payload) => sendJson(res, 200, payload))
       } catch (error) {
         sendError(res, error)
       }

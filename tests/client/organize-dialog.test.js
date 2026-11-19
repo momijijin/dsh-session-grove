@@ -448,6 +448,7 @@ test('first use is per profile, blocks start and is acknowledged once', async ()
   // open starts from a fresh dialog).
   assert.equal(harness.run.requestClose(), true)
   harness.store.dispatch('load-success', { doc: baseDoc(), revision: 5, profileId: 'work' })
+  await harness.run.refreshStatus()
   assert.equal(harness.run.open(), true)
   assert.equal(harness.run.getSnapshot().firstUse, true)
 })
@@ -1499,6 +1500,111 @@ test('budget failures use specific codes and retain terminal usage, even on canc
   await startQuick(noBudget)
   assert.equal(noBudget.run.getSnapshot().error.key, 'organize.failed.budgetUnavailable')
   assert.equal(noBudget.api.calls.some((call) => call.name === 'start'), false)
+})
+
+test('review fix: opaque POST 404 and detach never unlock a replacement admission', async () => {
+  let finishPost
+  let finishRead
+  let named = 0
+  const gone = { ok: false, status: 404, code: 'organize-run-not-found' }
+  const h = createHarness({ api: {
+    start: () => new Promise((resolve) => { finishPost = resolve }),
+    runStatus: ({ runId }) => runId
+      ? (++named === 1 ? gone : new Promise((resolve) => { finishRead = resolve }))
+      : { ok: true, status: 200, run: null },
+  } })
+  skipFirstUse(h)
+  await openAndRefresh(h)
+  const posting = h.run.start()
+  await settleRun()
+  assert.equal(h.run.requestClose(), true)
+  assert.equal(h.run.open(), true)
+  await settleRun()
+  assert.equal(h.run.getSnapshot().canStart, false, 'the still-open POST is pinned across detach')
+  assert.equal(await h.run.start(), false)
+  assert.equal(h.run.getSnapshot().state === 'retry-admission', false)
+  finishPost({ ok: false, status: 404, code: 'not-json' })
+  await posting
+  await settleRun()
+  assert.equal(await h.run.start(), false, 'opaque 404 and a held named GET are not authority')
+  assert.equal(h.run.getSnapshot().state === 'retry-admission', false)
+  finishRead(gone)
+  await settleRun()
+  finishRead(gone)
+  await settleRun()
+  assert.equal(h.run.getSnapshot().state, 'retry-admission')
+  assert.equal(await h.run.start(), false)
+  const original = h.api.calls.find((call) => call.name === 'start').payload
+  void h.run.confirm()
+  await settleRun()
+  const posts = h.api.calls.filter((call) => call.name === 'start')
+  assert.equal(posts.length, 2)
+  assert.deepEqual(posts[1].payload, original)
+  assert.equal([...h.storage.map.values()].join(' ').includes(original.ticket), false)
+})
+
+test('review fix: ambiguous CAS retains preview but blocks any further CAS or release', async () => {
+  const h = createHarness()
+  await startQuick(h)
+  h.calls.commitOverride = () => Object.assign(new Error('response dropped'), { code: 'network' })
+  assert.equal(await h.run.apply(), false)
+  assert.equal(h.run.getSnapshot().plan.planId, 'plan-1')
+  assert.equal(h.run.getSnapshot().canApply, false)
+  assert.equal(await h.run.apply(), false)
+  assert.equal(h.run.requestStop(), false)
+  assert.equal(h.run.requestClose(), true)
+  assert.equal(h.run.open(), true)
+  await settleRun()
+  assert.equal(await h.run.claimEditor(), true)
+  assert.equal(await h.run.apply(), false)
+  assert.equal(h.calls.commit, 1)
+  assert.equal(h.api.calls.some((call) => call.name === 'stop'), false)
+  assert.equal(h.undo.getSnapshot(), null)
+  const pointer = { profileId: 'default', runId: 'orgRun-1' }
+  assert.deepEqual(JSON.parse(h.storage.getItem('dsh-session-grove.organize.commit.v1')), pointer)
+  h.run.dispose()
+  const afterReload = createHarness({ storage: h.storage, api: { runStatus: () => ({
+    ok: true, status: 200, run: makeRunStatus(pointer, 'ready'),
+  }) } })
+  await openAndRefresh(afterReload)
+  assert.equal(afterReload.run.getSnapshot().applyUnknown, true)
+  assert.equal(afterReload.run.requestStop(), false)
+  assert.equal(await afterReload.run.apply(), false)
+  assert.equal(afterReload.calls.commit, 0)
+})
+
+test('review fix: fatal status preserves last real progress but exposes read failure', async () => {
+  let callback
+  let at = NOW
+  let started = false
+  let reads = 0
+  const h = createHarness({ now: () => at, timers: {
+    setTimeout(fn) { callback = fn; return fn }, clearTimeout() {},
+  }, api: {
+    start: (input) => { started = true; return { ok: true, status: 202, run: makeRunStatus(input, 'queued', 0) } },
+    runStatus: (input) => started
+      ? (++reads === 1 ? { ok: true, status: 200, run: makeRunStatus(input, 'running') } : { ok: false, status: 403, code: 'fence-unavailable' })
+      : { ok: true, status: 200, run: null },
+  } })
+  await startQuick(h)
+  at += 2000
+  callback()
+  await settleRun()
+  const snapshot = h.run.getSnapshot()
+  assert.equal(snapshot.state, 'running')
+  assert.equal(snapshot.run.progress.processed, 4)
+  assert.equal(snapshot.connection, 'unavailable')
+  assert.equal(snapshot.statusError.code, 'fence-unavailable')
+  assert.equal(snapshot.error, null)
+})
+
+test('review fix: profile change neutralizes capabilities before the new probe settles', async () => {
+  const h = createHarness()
+  await h.run.refreshStatus()
+  h.api.handlers.status = () => new Promise(() => {})
+  h.store.dispatch('load-success', { doc: baseDoc(), revision: 5, profileId: 'work' })
+  assert.equal(h.run.getSnapshot().capability.loaded, false)
+  assert.equal(h.run.entry().disabled, true)
 })
 
 test('the controller module is React-free and only the lock key is read from storage helpers', () => {

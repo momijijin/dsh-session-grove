@@ -78,6 +78,7 @@ const ITEM_WARNING_KEYS = Object.freeze({
 
 const BLOCKING_WARNINGS = new Set(['removed', 'groupedElsewhere', 'archived'])
 const CHANGED_WARNINGS = new Set(['titleChanged', 'contentChanged'])
+const COMMIT_GUARD_KEY = 'dsh-session-grove.organize.commit.v1'
 
 const coded = (code) => {
   const error = new Error(code)
@@ -231,14 +232,16 @@ const createOrganizeRun = ({
   let observed = null
   let shownResult = null
   let checkingRun = false
-  let statusUnavailable = false
+  let statusError = null
   let connection = 'connected'
   let admission = null
+  let pendingAdmission = null
   let freshConfirm = false
   let viewOnly = false
   let stopPending = false
   let lockAttempt = null
   let committedRun = null
+  let commitGuard = null
   const hasLifecycle = typeof api?.organizeRunStatus === 'function' && typeof api?.organizeRunResult === 'function'
   const listeners = new Set()
 
@@ -271,9 +274,24 @@ const createOrganizeRun = ({
       return false
     }
   }
-  const canEdit = () => state === 'ready' && observed?.state === 'ready' && !stopPending && ownsEditor()
+  const readCommitGuard = () => {
+    try { return JSON.parse(storage?.getItem?.(COMMIT_GUARD_KEY) ?? 'null') }
+    catch { return null }
+  }
+  const sameRun = (left, right) => right != null && left?.profileId === right.profileId && left?.runId === right.runId
+  const guarded = (run) => sameRun(commitGuard, run) || sameRun(readCommitGuard(), run)
+  const guardCommit = ({ profileId, runId }) => {
+    commitGuard = { profileId, runId }
+    try { storage?.setItem?.(COMMIT_GUARD_KEY, JSON.stringify(commitGuard)) } catch { /* in-memory fence remains */ }
+  }
+  const clearCommitGuard = (run) => {
+    if (sameRun(commitGuard, run)) commitGuard = null
+    if (!sameRun(readCommitGuard(), run)) return
+    try { storage?.removeItem?.(COMMIT_GUARD_KEY) } catch { /* fail closed */ }
+  }
+  const canEdit = () => state === 'ready' && observed?.state === 'ready' && !stopPending && !statusError && !guarded(observed) && ownsEditor()
   const stopAction = () => !stopPending && state !== 'applying' && state !== 'done'
-    ? observed?.state === 'ready' ? 'release' : ['queued', 'running'].includes(observed?.state) ? 'cancel' : null
+    ? observed?.state === 'ready' ? (guarded(observed) ? null : 'release') : ['queued', 'running'].includes(observed?.state) ? 'cancel' : null
     : null
 
   const dispatchDialog = (dialog) => {
@@ -498,10 +516,12 @@ const createOrganizeRun = ({
       canObserve: hasLifecycle,
       connection,
       checkingRun,
+      statusError,
       run: observed,
       capability: { ...status },
       viewOnly,
       canEdit: canEdit(),
+      applyUnknown: state !== 'applying' && state !== 'done' && guarded(observed),
       canClaimEditor: !stopPending && !lockAttempt && lockSnapshot()?.other !== true,
       canStart: canStart(),
       stopAction: stopAction(),
@@ -536,7 +556,7 @@ const createOrganizeRun = ({
     }
   }
 
-  const canStart = () => opened && !viewOnly && !checkingRun && !statusUnavailable && !stopPending && admission === null &&
+  const canStart = () => opened && !viewOnly && !checkingRun && !statusError && !stopPending && admission === null && pendingAdmission === null &&
     (state === 'idle' || state === 'failed' || ['interrupted', 'cancelled', 'closed', 'expired', 'empty', 'missing'].includes(state)) &&
     !['queued', 'running', 'cancelling', 'ready'].includes(observed?.state) &&
     !entryState().disabled && !firstUse && (!usesModelPicker || modelLoad === 'ready' && modelSelection !== null)
@@ -762,7 +782,7 @@ const createOrganizeRun = ({
     observed = null
     shownResult = null
     checkingRun = false
-    statusUnavailable = false
+    statusError = null
     connection = 'connected'
     admission = null
     stopPending = false
@@ -923,8 +943,13 @@ const createOrganizeRun = ({
     const previous = observed
     observed = update.run
     checkingRun = update.checking
-    statusUnavailable = update.statusError !== null
+    statusError = update.statusError && {
+      code: update.statusError.code,
+      key: update.statusError.code === API_ERRORS.NOT_JSON && update.statusError.status === 404
+        ? 'organize.run.refreshRequired' : 'organize.run.statusUnavailable',
+    }
     connection = update.connection
+    if (observed && !['queued', 'running', 'cancelling', 'ready'].includes(observed.state)) clearCommitGuard(observed)
     if (state === 'applying' || state === 'done') {
       publish()
       return
@@ -938,7 +963,7 @@ const createOrganizeRun = ({
         groups = []
         cancelPrompt = false
       }
-      admission = null
+      if (pendingAdmission?.input.profileId === run.profileId && pendingAdmission.input.runId === run.runId) pendingAdmission = null
       usage = run.usage ?? null
       if (run.progress?.counts && Object.hasOwn(run.progress.counts, 'candidates')) counts = run.progress.counts
       if (run.state === 'ready' && committedRun?.profileId === run.profileId && committedRun.runId === run.runId) {
@@ -977,11 +1002,13 @@ const createOrganizeRun = ({
         releaseLock()
       }
     } else if (update.statusError) {
-      failFromResult(update.statusError, runToken)
-      return
+      // This is a read failure, not a statement about execution. Preserve the
+      // last host progress (if any) and keep payment blocked until checked.
     } else if (update.notFound) {
-      if (admission?.uncertain && now() < admission.expiresAt) {
-        state = 'retry-admission'
+      const pending = pendingAdmission
+      if (pending?.input.profileId === update.profileId && pending.input.runId === update.runId) {
+        pending.retryEligible = pending.settled && pending.uncertain && pending.stamp === profileStamp() && now() < pending.expiresAt
+        state = pending.retryEligible && !viewOnly ? 'retry-admission' : 'missing'
       } else {
         admission = null
         freshConfirm = true
@@ -999,24 +1026,40 @@ const createOrganizeRun = ({
 
   const observer = createOrganizeRunObserver({ api, now, timers, connectivity, storage, onUpdate: updateObservation })
 
+  const watchesAdmission = ({ input }) => opened && !disposed && viewStamp === profileStamp() && input.profileId === profileIdOf()
+  const definitiveRejection = (reply) => reply?.ok === false && (
+    (reply.status === 403 && reply.code === API_ERRORS.ORGANIZE_DISABLED) ||
+    (reply.status === 422 && reply.code === API_ERRORS.ORGANIZE_INVALID) ||
+    (reply.status === 409 && [API_ERRORS.ORGANIZE_RUN_BUSY, API_ERRORS.ORGANIZE_ADMISSION_EXPIRED,
+      API_ERRORS.ORGANIZE_STALE, API_ERRORS.ORGANIZE_UNAVAILABLE, 'organize-run-conflict'].includes(reply.code))
+  )
+
   const sendAdmission = async () => {
-    const selected = admission
-    if (!selected || !opened || state === 'running') return false
+    const replay = state === 'retry-admission'
+    const selected = replay ? pendingAdmission : admission
+    if (!selected || !opened || viewOnly || state === 'running' || (replay && !selected.retryEligible)) return false
     const { input, stamp } = selected
-    const token = ++runToken
     if (now() >= selected.expiresAt) {
-      admission = null
-      return failFromResult({ code: API_ERRORS.ORGANIZE_ADMISSION_EXPIRED }, token)
+      if (!replay) admission = null
+      return failFromResult({ code: API_ERRORS.ORGANIZE_ADMISSION_EXPIRED }, runToken)
     }
-    if (entryState().disabled || !ownsEditor() || stamp !== profileStamp()) {
-      admission = null
-      return failWith(editorErrorKey(), token, { code: 'organize-lock' })
+    if (entryState().disabled || statusError || stamp !== profileStamp()) return false
+    const activeToken = runToken
+    if (replay && !ownsEditor()) {
+      if (!await acquireLock(activeToken, stamp, input.profileId)) return false
+      if (!stillCurrent(activeToken, stamp) || !selected.retryEligible || pendingAdmission !== selected) return false
     }
+    if (!ownsEditor()) return failWith(editorErrorKey(), runToken, { code: 'organize-lock' })
+    const token = ++runToken
+    admission = null
+    pendingAdmission = selected
+    selected.settled = false
+    selected.retryEligible = false
     pendingConfirm = null
     state = 'running'
     error = null
     setLockPhase('running')
-    observer.watch({ profileId: input.profileId, runId: input.runId }, { paused: true })
+    observer.watch(input, { paused: true, keepMissing: true })
     publish()
     let reply
     try {
@@ -1024,35 +1067,37 @@ const createOrganizeRun = ({
       observer.refresh()
       reply = await acknowledgment
     } catch { reply = { ok: false, code: API_ERRORS.NETWORK } }
-    if (!stillCurrent(token, stamp)) return false
-    // A read may already have observed the admitted run while the response
-    // channel was held. That status wins over any late acknowledgment.
-    if (observed || admission !== selected) {
-      observer.settleAdmission()
-      return true
+    // Completion belongs to the admission, not to the modal that sent it.
+    // An exact status read may have already proved receipt and discharged it.
+    if (disposed) return false
+    if (pendingAdmission !== selected) {
+      return stillCurrent(token, stamp) && observed?.profileId === input.profileId && observed.runId === input.runId
     }
-    if (reply?.ok === true && reply.status === 202 && reply.run?.profileId === input.profileId && reply.run?.runId === input.runId) {
-      admission = null
-    } else if (!reply || reply.ok === true || reply.code === API_ERRORS.NETWORK ||
-      (reply.code === API_ERRORS.NOT_JSON && reply.status !== 404) || reply.status >= 500) {
-      // Ambiguous acknowledgement: only a named, authoritative 404 can make this exact input retryable.
-      selected.uncertain = true
-      connection = 'reconnecting'
-      publish()
-    } else {
-      admission = null
-      if (reply.code === API_ERRORS.ORGANIZE_RUN_BUSY) {
-        failFromResult(reply, token)
-        observer.discover({ profileId: input.profileId })
-        return false
+    selected.settled = true
+    if (definitiveRejection(reply)) {
+      pendingAdmission = null
+      if (watchesAdmission(selected)) {
+        observer.watch(null)
+        checkingRun = false
+        failFromResult(reply, runToken)
+        if (reply.code === API_ERRORS.ORGANIZE_RUN_BUSY) observer.discover({ profileId: input.profileId })
       }
-      failFromResult(reply, token)
-      observer.watch(null)
-      checkingRun = false
-      publish()
       return false
     }
-    observer.settleAdmission()
+    const ack = reply?.run
+    const accepted = reply?.ok === true && reply.status === 202 && ack?.profileId === input.profileId && ack.runId === input.runId &&
+      typeof ack.hostEpoch === 'string' && ack.hostEpoch !== '' && Number.isSafeInteger(ack.seq) && ack.seq >= 0 &&
+      ['queued', 'running', 'cancelling', 'ready', 'empty', 'failed', 'cancelled', 'closed', 'expired', 'interrupted'].includes(ack.state) &&
+      typeof ack.stage === 'string' && Number.isFinite(ack.updatedAt) && ack.progress != null &&
+      Object.hasOwn(ack, 'usage') && Object.hasOwn(ack, 'error') && Object.hasOwn(ack, 'expiresAt')
+    selected.uncertain = !accepted
+    if (watchesAdmission(selected)) {
+      if (selected.uncertain && !statusError) {
+        connection = 'reconnecting'
+        publish()
+      }
+      observer.settleAdmission()
+    }
     return true
   }
 
@@ -1166,7 +1211,11 @@ const createOrganizeRun = ({
     logic = readOrganizeLogic(storage, profileIdOf())
     dispatchDialog({ kind: 'organize', titleKey: 'organize.title' })
     publish()
-    if (hasLifecycle) observer.discover({ profileId: profileIdOf() })
+    if (hasLifecycle) {
+      if (pendingAdmission?.input.profileId === profileIdOf()) {
+        observer.watch(pendingAdmission.input, { admissionPending: !pendingAdmission.settled, keepMissing: true })
+      } else observer.discover({ profileId: profileIdOf() })
+    }
     void refreshStatus()
     if (!observeOnly) void refreshModels({ restorePreferred: true })
     return true
@@ -1439,7 +1488,7 @@ const createOrganizeRun = ({
     const targetRun = observed
     const targetPlan = plan
     const current = () => stillCurrent(token, stamp)
-    const authorized = () => current() && ownsEditor() && observed?.state === 'ready' &&
+    const authorized = () => current() && !statusError && ownsEditor() && observed?.state === 'ready' &&
       observed.runId === targetRun.runId && observed.hostEpoch === targetRun.hostEpoch
     const stale = () => failWith('organize.apply.stale', token, { code: 'organize-stale', retainEditor: true })
     const selected = items.filter(isAppliedItem)
@@ -1510,25 +1559,26 @@ const createOrganizeRun = ({
       return stale()
     }
     let committed
+    let attempted = false
     try {
       committed = await commit((latest) => {
-        if (!authorized() || !latest || latest.revision !== baseRevision) throw coded('organize-stale')
+        if (!authorized() || guarded(targetRun) || !latest || latest.revision !== baseRevision) throw coded('organize-stale')
+        // Set the marker in the updater: a queued prepare that never reaches
+        // the writer must not be mistaken for a potentially committed CAS.
+        guardCommit(targetRun)
+        attempted = true
         return result.doc
       }, { rejectConflict: true })
     } catch (commitError) {
+      if (commitError?.definitive === true) clearCommitGuard(targetRun)
       if (!current()) return false
-      // The updater assertion / transport failure happens after the server
-      // produced a candidate doc: keep the plan, lock and preview so the user
-      // can regenerate or retry instead of losing the run (plan §3.3).
+      if (attempted && commitError?.definitive !== true) return applyError('organize.apply.unknown')
       if (['organize-stale', 'conflict', 'profile-changed'].includes(commitError?.code)) return applyError('organize.apply.stale')
       return applyError('organize.failed.body')
     }
-    // B4: revision + content post-check (a 409 conflict returns the server doc).
-    if (
-      !committed ||
-      committed.revision !== baseRevision + 1 ||
-      !docContainsApplied(committed, result.applied)
-    ) {
+    // Only an authoritative returned success can satisfy the post-check. A
+    // matching conflict document or a subsequent GET never reaches this path.
+    if (!attempted || !committed || committed.revision !== baseRevision + 1 || !docContainsApplied(committed, result.applied)) {
       return current() && applyError('organize.apply.stale')
     }
     const committedApplied = Array.isArray(result.applied) ? result.applied : []
@@ -1591,6 +1641,8 @@ const createOrganizeRun = ({
   const applyEpoch = () => {
     runToken += 1
     modelToken += 1
+    statusToken += 1
+    status = initialStatus()
     detach()
     plan = null
     if (undo && typeof undo.clear === 'function') undo.clear()

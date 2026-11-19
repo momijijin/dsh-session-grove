@@ -1799,6 +1799,20 @@ test('OrganizeDialog shows host progress and usage separately while reconnecting
   assert.equal(byTestId(tree, 'session-groups-organize-failed'), undefined)
 })
 
+test('OrganizeDialog shows status-read and unresolved-commit notices without host failure', async () => {
+  const status = await renderOrganize(organizeSnapshot({ state: 'running', connection: 'unavailable',
+    statusError: { code: 'fence-unavailable', key: 'organize.run.statusUnavailable' },
+    run: { state: 'running', stage: 'summary', progress: { total: 47, processed: 23 } },
+  }))
+  const notice = byTestId(status.tree, 'session-groups-organize-status-error')
+  assert.equal(notice?.props['data-error-code'], 'fence-unavailable')
+  assert.ok(textOf(status.tree).includes('T:organize.run.processed'))
+  assert.equal(byTestId(status.tree, 'session-groups-organize-failed'), undefined)
+  const unknown = await renderOrganize(organizeSnapshot({ state: 'ready', applyUnknown: true, canEdit: false }))
+  assert.ok(textOf(unknown.tree).includes('T:organize.apply.unknown'))
+  assert.equal(byTestId(unknown.tree, 'session-groups-organize-edit'), undefined)
+})
+
 test('OrganizeDialog does not turn partial usage with no total into zero or unreported', async () => {
   const { tree } = await renderOrganize(organizeSnapshot({ state: 'running', usage: {
     calls: 2, inputTokens: 50, outputTokens: null, totalTokens: null, completeness: 'partial',

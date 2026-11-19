@@ -551,6 +551,8 @@
   "organize.run.scanTally": "Kosong: {empty} · Dikecualikan: {excluded}",
   "organize.run.updated": "Terakhir diperbarui: {time}",
   "organize.run.editorUnavailable": "Kunci pengeditan bersama tidak tersedia. Anda masih bisa memantau proses.",
+  "organize.run.statusUnavailable": "Status proses terbaru tidak dapat dibaca. Kemajuan yang ditampilkan berasal dari pembacaan terakhir yang berhasil.",
+  "organize.apply.unknown": "Penyimpanan grup belum dapat dikonfirmasi. Periksa daftar grup. Pratinjau ini tidak dapat diterapkan atau dibuang.",
   "organize.failed.budgetUnavailable": "Host tidak menyediakan anggaran yang dapat diverifikasi untuk model terpilih.",
   "organize.failed.budgetExceeded": "Permintaan pengaturan ini melampaui anggaran model terpilih.",
   "organize.model.unavailable": "Tidak ada model atau tingkat penalaran yang valid. Muat ulang daftar atau periksa pengaturan model.",

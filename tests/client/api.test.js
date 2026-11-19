@@ -425,6 +425,24 @@ test('background lifecycle uses distinct routes, a whitelisted start and no lega
   ])
 })
 
+test('review fix: lifecycle lookup forwards AbortSignal and does not accept authority from opaque media', async () => {
+  const controller = new AbortController()
+  const fetchImpl = fakeFetch((_, init) => {
+    if (init.method === 'POST') return response(409, { ok: false, code: 'organize-run-busy' }, 'text/html')
+    return new Promise((_, reject) => {
+      assert.equal(init.signal, controller.signal)
+      init.signal?.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+    })
+  })
+  const api = createApi({ fetchImpl, baseURI: 'http://x/' })
+  const lookup = api.organizeRunStatus({ profileId: 'default', runId: 'a-run' }, { signal: controller.signal })
+  controller.abort()
+  assert.equal((await lookup).code, 'network')
+  assert.deepEqual(await api.organizeStart({ profileId: 'default', runId: 'a-run', ticket: 'secret' }), {
+    ok: false, status: 409, code: 'not-json',
+  })
+})
+
 test('organizeApply posts groups/assignments/allowChanged and returns the candidate doc', async () => {
   const next = { ...doc, revision: 5, groups: [{ id: 'g-new', name: 'New', parentId: null, sessionIds: ['s1'], icon: 'hash', color: 'blue' }] }
   const fetchImpl = fakeFetch((url, init) => {

@@ -524,6 +524,49 @@ for (const phase of ['initial document read', 'model metadata read']) {
   })
 }
 
+for (const profileABA of [false, true]) {
+  test(`review fix: held capability probe rejects ${profileABA ? 'profile ABA' : 'mixed profile'} and does not poison cache`, async (t) => {
+    const home = await makeTempProfileHome()
+    const manager = createTestProfileManager(home)
+    const writer = createTestProfileManager(home)
+    const world = makeWorld()
+    const llm = makeFakeLlm(world)
+    const base = { version: 1, groups: [], ungrouped: [] }
+    await manager.storeFor('default').save(base)
+    await writer.storeFor(PROFILE_ID).save({ ...base, groups: [{ id: 'other', name: 'Other', icon: 'folder', parentId: null, sessionIds: [] }] })
+    assert.equal((await writer.registry.createProfile({ baseRevision: 0, id: PROFILE_ID, name: 'Other' })).kind, 'ok')
+    assert.equal((await writer.registry.activateProfile({ id: 'default', expectedRegistryRevision: 1 })).kind, 'ok')
+    const entered = Promise.withResolvers()
+    const unblock = Promise.withResolvers()
+    const services = makeServices(world, llm)
+    const listModels = llm.listModels
+    llm.listModels = async (...args) => {
+      llm.listModels = listModels
+      entered.resolve()
+      await unblock.promise
+      return listModels(...args)
+    }
+    const mounted = await mountRoutes({ profileManager: manager, connection: openConnection(), services, organizeEnabled: true })
+    t.after(async () => { await mounted.cleanup(); await home.cleanup() })
+    const read = () => mounted.call('/dsh-session-grove/organize/status', makeRequest({ method: 'GET' }))
+    const pending = read()
+    try {
+      assert.equal(await Promise.race([entered.promise.then(() => true), pending.then(() => false)]), true)
+      assert.equal((await writer.registry.activateProfile({ id: PROFILE_ID, expectedRegistryRevision: 2 })).kind, 'ok')
+      if (profileABA) assert.equal((await writer.registry.activateProfile({ id: 'default', expectedRegistryRevision: 3 })).kind, 'ok')
+    } finally { unblock.resolve() }
+    const rejected = await pending
+    if (!profileABA) assert.equal((await writer.registry.activateProfile({ id: 'default', expectedRegistryRevision: 3 })).kind, 'ok')
+    assert.equal(rejected.res.statusCode, 409)
+    assert.equal(rejected.json.code, 'organize-stale')
+    assert.equal('counts' in rejected.json, false)
+    const current = await read()
+    assert.equal(current.res.statusCode, 200)
+    assert.equal(current.json.counts.groups, 0)
+    assert.equal(world.counters.streams, 0)
+  })
+}
+
 test('result rejects an overlapping managed profile switch even after the same profile is active again', async (t) => {
   const home = await makeTempProfileHome()
   const manager = createTestProfileManager(home)

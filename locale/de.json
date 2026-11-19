@@ -551,6 +551,8 @@
   "organize.run.scanTally": "Leer: {empty} · Ausgeschlossen: {excluded}",
   "organize.run.updated": "Zuletzt aktualisiert: {time}",
   "organize.run.editorUnavailable": "Keine gemeinsame Bearbeitungssperre verfügbar. Läufe lassen sich weiterhin beobachten.",
+  "organize.run.statusUnavailable": "Der aktuelle Laufstatus konnte nicht gelesen werden. Der angezeigte Fortschritt stammt aus der letzten erfolgreichen Abfrage.",
+  "organize.apply.unknown": "Es konnte nicht bestätigt werden, ob die Gruppen gespeichert wurden. Prüfen Sie die Gruppenliste. Diese Vorschau kann nicht angewendet oder verworfen werden.",
   "organize.failed.budgetUnavailable": "Der Host stellt kein überprüfbares Budget für das gewählte Modell bereit.",
   "organize.failed.budgetExceeded": "Diese Sortieranfrage passt nicht in das Budget des gewählten Modells.",
   "organize.model.unavailable": "Kein gültiges Modell oder Denkaufwand verfügbar. Lade die Liste neu oder prüfe die Modelleinstellungen.",

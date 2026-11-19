@@ -551,6 +551,8 @@
   "organize.run.scanTally": "Vazias: {empty} · Excluídas: {excluded}",
   "organize.run.updated": "Última atualização: {time}",
   "organize.run.editorUnavailable": "O bloqueio de edição partilhado está indisponível. Ainda pode consultar as tarefas.",
+  "organize.run.statusUnavailable": "Não foi possível ler o estado mais recente. O progresso apresentado vem da última leitura bem-sucedida.",
+  "organize.apply.unknown": "Não foi possível confirmar se os grupos foram guardados. Consulte a lista de grupos. Não é possível aplicar ou dispensar esta pré-visualização.",
   "organize.failed.budgetUnavailable": "O anfitrião não forneceu um orçamento verificável para o modelo selecionado.",
   "organize.failed.budgetExceeded": "O pedido de organização excede o orçamento do modelo selecionado.",
   "organize.model.unavailable": "Não há um modelo ou nível de raciocínio válido. Atualize a lista ou verifique as definições dos modelos.",
