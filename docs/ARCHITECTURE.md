@@ -92,7 +92,8 @@ src/index.js     Cordis host 入口
 Host（`src/host/organize-*`）：
 
 - `organize-enumerator.js`：能力探测 + 候选枚举。只做一次 `sessionQuery.listSessions()` 加内存/projection 读取（live：`sessionProjections.snapshot`/`stateOf`、`sessionTitle.get`、`session.seq`；冷：`sessionProjectionCache.cachedSnapshot`/`cachedPredecessorTitle`、`sessionPersistence.stat`），**零日志 I/O**——不调用 `readTitleSnapshots`/`readSession`/`open().read()`。`llm` 四层探测（`get('llm')` → `listProviders()` → `agentDefaultModel.currentSelection()` → `listModels(provider)`）与 `sessionQuery`/`sessionProjectionCache`/`sessionProjections`/`agents`/`workspaceRegistry` 缺失时 fail-closed（`no-llm`/`no-query`/`no-cache`/`no-projections`/`no-agent`/`no-registry`），不把归档会话当候选，也不把“能力缺失”显示成“0 个候选”。
-- `organize-llm.js`：唯一的模型边界。只走宿主 `ctx.llm` 的 `prepareCall(config, signal, configure)` → `stream(...)`；不读插件 key、不新建 HTTP 外联。集中 JSON 修复/瞬时重试、`reasoningEffort:'low'` 不支持时的省略重试、深度摘要 20% 失败闸门与两级分块。首条消息/摘要只进 host 提示词，client 只收到 `sessionId/title/updatedAt/current/running/target/confidence/reason`。
+- `organize-models.js`：借用宿主原生模型目录，只返回可路由模型和各自的思考档位；整理选项不写回会话或全局设置。
+- `organize-llm.js`：唯一的模型调用边界。只走宿主 `ctx.llm` 的 `prepareCall` → `stream`；不读插件 key、不新建 HTTP 外联。显式选择在估算和开始前都复验，不静默换模型或档位；只有不传选择的旧请求走历史默认档位兼容路径。集中 JSON 修复/瞬时重试、深度摘要 20% 失败闸门与两级分块。首条消息/摘要只进 host 提示词，client 只收到 `sessionId/title/updatedAt/current/running/target/confidence/reason`。
 - `organize-service.js`：status 30 秒枚举缓存；每 profile 只保留 1 个 plan（15 分钟 TTL，新 run 替换）；深度摘要按 `runId` 复用；`apply` 重新枚举、逐条对账并返回**下一份 doc**，自身从不 `store.commit`；生成 doc 先过 `validateDoc` 与归档不变量。
 - `organize-routes.js`：5 条精确路由——`GET /dsh-session-grove/organize/status`、`POST .../estimate`、`.../plan`、`.../apply`、`.../cancel`；顺序为 fence → method → config 403 → 415/413/400/422。**没有 `/organize/signal`**：跨窗口只靠 `storage` + `visibilitychange`。
 

@@ -18,7 +18,10 @@ The host registers **five** `/dsh-session-grove/organize/*` routes (`status`,
 reproduces the on-disk bundle byte-for-byte), `check:release` **PASS** (four
 version sources, this batch's release note, `.67` bundle stamp, 25/25 packaged
 paths) and `npm pack --dry-run` reports **268 files**.
-Both A+ commands are **PASS**; the evidence is recorded below.
+Both A+ commands passed for their dated evidence builds below. The later
+per-run model-picker change uses six additional keys (499 × 19) and is covered
+by model-catalog/argument/revalidation contract tests and a UI runtime case;
+the dated A+ evidence below is not a rerun against that change.
 
 For `.67`, the coverage denominator is exactly what `npm test` loaded:
 **107 of the 136** `src/**/*.js` files. Every `src/core`, `src/host`,
