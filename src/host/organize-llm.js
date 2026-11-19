@@ -983,7 +983,10 @@ const mapThrown = (error, { signal } = {}) => {
   if (isBudgetError(error)) return error
   const code = asString(error?.code).toUpperCase()
   if (code === 'INVALID_MODEL_CONTEXT' || code === 'INVALID_MODEL_MAX_TOKENS') return budgetUnavailable()
-  if (code === 'CONTEXT_LENGTH_EXCEEDED' || code === 'CONTEXT_WINDOW_EXCEEDED' || code === 'PROMPT_TOO_LONG') {
+  // A bodyless size rejection can arrive as INVALID_REQUEST with only the
+  // numeric HTTP status carrying its meaning. Do not infer size from text.
+  if (error?.status === 413 || code === 'HTTP_413'
+    || code === 'CONTEXT_LENGTH_EXCEEDED' || code === 'CONTEXT_WINDOW_EXCEEDED' || code === 'PROMPT_TOO_LONG') {
     return budgetExceeded()
   }
   return fail(reasonOfFailure(error), 'the model adapter failed')

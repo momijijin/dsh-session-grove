@@ -287,6 +287,51 @@ test('a structured context overflow stops without retrying or skipping a summary
   }
 })
 
+test('native HTTP 413 finish stops a deep run instead of retrying or skipping the summary', async () => {
+  const finish = { kind: 'error', failure: { code: 'INVALID_REQUEST', status: 413, message: PRIVATE } }
+  const { execute, world } = fixture(5, { script: ({ wire }) => wire.id === 's0' ? { finish, finalUsage: true } : undefined })
+  await assert.rejects(execute({ mode: 'deep' }), (error) => {
+    assert.equal(error.code, budgetExceeded.code)
+    assert.equal(error.reason, budgetExceeded.reason)
+    assert.equal(error.message.includes(PRIVATE), false)
+    return true
+  })
+  assert.deepEqual(world.calls.map(({ summary, wire }) => [summary, wire.id]), [[true, 's0']])
+  assert.equal(lastProgress(world, 'summary').processed, 0)
+  assert.deepEqual(usageUpdates(world), [{ ...FULL_USAGE, calls: 1, completeness: 'reported' }])
+})
+
+test('a thrown HTTP 413 code or status stops quick execution after one stream', async () => {
+  for (const error of [{ code: 'HTTP_413' }, { code: 'INVALID_REQUEST', status: 413 }]) {
+    const { execute, world } = fixture(1, { script: ({ index }) =>
+      index === 0 ? { throwError: Object.assign(new Error(PRIVATE), error) } : undefined })
+    await assert.rejects(execute(), budgetExceeded)
+    assert.equal(world.calls.length, 1)
+    assert.deepEqual(usageUpdates(world), [{ ...FULL_USAGE, calls: 1, completeness: 'reported' }])
+  }
+})
+
+test('a generic non-413 INVALID_REQUEST is not reclassified from its message', async () => {
+  const finish = { kind: 'error', failure: { code: 'INVALID_REQUEST', status: 400, message: '413 payload too large' } }
+  const { execute, world } = fixture(1, { script: ({ index }) => index === 0 ? { finish } : undefined })
+  const result = await execute()
+  assert.equal(result.ok, true)
+  assert.equal(world.calls.length, 2)
+  assert.equal(result.usage.calls, 2)
+})
+
+test('caller cancellation takes precedence over a late HTTP 413 finish', async () => {
+  const cancelled = new AbortController()
+  const { execute, world } = fixture(1, { script: () => {
+    cancelled.abort()
+    return { finish: { kind: 'error', failure: { code: 'INVALID_REQUEST', status: 413 } } }
+  } })
+  await assert.rejects(execute({ mode: 'deep' }, { signal: cancelled.signal }), { name: 'AbortError' })
+  assert.equal(world.calls.length, 1)
+  assert.equal(lastProgress(world, 'summary').processed, 0)
+  assert.deepEqual(usageUpdates(world), [{ ...FULL_USAGE, calls: 1, completeness: 'reported' }])
+})
+
 test('a truncated reply cannot spend above the planned output ceiling', async () => {
   const { execute, world } = fixture(1, { modelInfo: () => NARROW, script: () => ({ finish: { kind: 'max-tokens' } }) })
   await assert.rejects(execute(), { code: 'organize-llm-failed', reason: 'format' })
