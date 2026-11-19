@@ -46,6 +46,8 @@ const unlinkIfPresent = async (path) => {
   }
 }
 
+const removeClaim = (path) => withRetries(() => unlinkIfPresent(path))
+
 const claimOwnership = async (directory, pid, isAlive) => {
   await mkdir(directory, { recursive: true })
   // The immutable name is the identity and contains the PID. Exclusive creation
@@ -68,10 +70,16 @@ const claimOwnership = async (directory, pid, isAlive) => {
     }
     // A dead owner's independent name is never reused by a new claimant, so
     // another reclaimer racing this unlink cannot cause an ABA replacement.
-    for (const stalePath of stalePaths) await unlinkIfPresent(stalePath)
+    for (const stalePath of stalePaths) await removeClaim(stalePath)
     return path
   } catch (error) {
-    await unlinkIfPresent(path).catch(() => undefined)
+    try {
+      await removeClaim(path)
+    } catch (cleanupError) {
+      throw Object.assign(new AggregateError([error, cleanupError], 'Could not roll back organize run storage claim'), {
+        code: 'organize-run-claim-cleanup-failed',
+      })
+    }
     throw error
   }
 }
@@ -135,6 +143,8 @@ const persistMarker = async (directory, path, text) => {
  * hostEpoch for each mount. Only explicit `false` from isAlive proves death.
  * load() is read-only: an earlier epoch's active marker is projected as
  * interrupted, while the persisted epoch and timestamp remain unchanged.
+ * dispose() closes admission permanently. If claim removal fails, keep this
+ * handle and call dispose() again to retry removing the same claim.
  */
 export const openOrganizeRunRecovery = async ({
   storageDir, hostEpoch, now = Date.now, pid = process.pid, isAlive = isProcessAlive,
@@ -144,10 +154,11 @@ export const openOrganizeRunRecovery = async ({
   const path = join(directory, markerName)
   const claimPath = await claimOwnership(directory, pid, isAlive)
   let pending = Promise.resolve()
+  let closing = false
   let disposal
 
   const enqueue = (operation) => {
-    if (disposal) throw new Error('Organize run recovery is disposed')
+    if (closing) throw new Error('Organize run recovery is disposed')
     const result = pending.then(operation)
     pending = result.catch(() => undefined)
     return result
@@ -169,9 +180,13 @@ export const openOrganizeRunRecovery = async ({
       return enqueue(() => persistMarker(directory, path, text))
     },
     dispose: () => {
-      // Close admission immediately and keep the claim until accepted I/O has
-      // settled, so an old write cannot cross into the next generation.
-      disposal ??= pending.then(() => unlinkIfPresent(claimPath))
+      // Keep the claim until accepted I/O has settled. Coalesce concurrent
+      // removals, but let a later dispose retry a failed removal, not I/O.
+      closing = true
+      disposal ??= pending.then(() => removeClaim(claimPath)).catch((error) => {
+        disposal = undefined
+        throw error
+      })
       return disposal
     },
   }

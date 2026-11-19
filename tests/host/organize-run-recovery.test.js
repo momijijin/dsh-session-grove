@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import fs, { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import test from 'node:test'
 
 import { openOrganizeRunRecovery } from '../../src/host/organize-run-recovery.js'
@@ -225,6 +226,97 @@ test('dispose fences the old handle and waits for its pending writes', async (t)
   assert.deepEqual(await env.claimNames(), [currentClaim])
   assert.deepEqual(await current.load(), marker('first', 'interrupted'))
   await current.dispose()
+})
+
+// Exercise the real filesystem except for the selected unlink sharing violation.
+const injectUnlinkBusy = (t, isBlocked) => {
+  const original = fs.unlink
+  const failure = Object.assign(new Error('simulated sharing violation'), { code: 'EBUSY' })
+  t.mock.method(fs, 'unlink', async (path) => {
+    if (isBlocked(path)) throw failure
+    return original(path)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  })
+  return failure
+}
+
+test('dispose coalesces retries without reopening admission after an unlink failure', async (t) => {
+  const env = await fixture(t)
+  const owner = await env.open('first')
+  await owner.write(marker('first'))
+  const before = await readFile(env.markerPath, 'utf8')
+  const [claim] = await env.claimNames()
+  let stillBlocked = true
+  let attempts = 0
+  const failure = injectUnlinkBusy(t, (path) => {
+    if (path !== join(env.storageDir, claim)) return false
+    attempts += 1
+    return stillBlocked
+  })
+
+  const firstRelease = owner.dispose()
+  assert.equal(owner.dispose(), firstRelease)
+  await assert.rejects(firstRelease, (error) => error === failure)
+  await assert.rejects(owner.load())
+  await assert.rejects(owner.write(marker('first', 'closed')))
+  await assert.rejects(env.open('second'), busy)
+  assert.deepEqual(await env.claimNames(), [claim])
+  assert.equal(await readFile(env.markerPath, 'utf8'), before)
+
+  stillBlocked = false
+  const secondRelease = owner.dispose()
+  assert.equal(owner.dispose(), secondRelease)
+  await secondRelease
+  assert.equal(attempts, 5, 'four bounded attempts, then one successful later attempt')
+  const current = await env.open('second')
+  assert.deepEqual(await current.load(), marker('first', 'interrupted'))
+  await current.dispose()
+})
+
+test('a rejected contender retries unlinking only its own claim', async (t) => {
+  const env = await fixture(t)
+  const owner = await env.open('first')
+  const [claim] = await env.claimNames()
+  let transientBusy = true
+  injectUnlinkBusy(t, (path) => {
+    if (basename(path) === claim || !transientBusy) return false
+    transientBusy = false
+    return true
+  })
+
+  await assert.rejects(env.open('second'), busy)
+  assert.deepEqual(await env.claimNames(), [claim])
+  await owner.dispose()
+})
+
+test('a rejected contender surfaces exhausted claim cleanup without deleting the owner', async (t) => {
+  const env = await fixture(t)
+  const owner = await env.open('first')
+  const [claim] = await env.claimNames()
+  const attempted = []
+  const failure = injectUnlinkBusy(t, (path) => {
+    if (basename(path) === claim) return false
+    attempted.push(basename(path))
+    return true
+  })
+
+  await assert.rejects(env.open('second'), (error) => {
+    assert.equal(error.code, 'organize-run-claim-cleanup-failed')
+    assert.deepEqual(error.errors.map((cause) => cause.code), [busy.code, 'EBUSY'])
+    assert.equal(error.errors[1], failure)
+    return true
+  })
+  assert.equal(attempted.length, 4)
+  const [orphan] = new Set(attempted)
+  assert.deepEqual([...new Set(attempted)], [orphan])
+  assert.notEqual(orphan, claim)
+  assert.deepEqual((await env.claimNames()).sort(), [claim, orphan].sort())
+  await owner.dispose()
+  assert.deepEqual(await env.claimNames(), [orphan])
 })
 
 test('writes bounded scalar metadata and never replaces a valid marker on bad input', async (t) => {
