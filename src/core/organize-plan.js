@@ -40,12 +40,12 @@ const normalizeReason = (value) => foldWhitespace(value).slice(0, OUTLINE_RESPON
 /**
  * Group-name normalization (rule 3): fold whitespace, remove C0/C1 control
  * characters, fold again (removal can join runs) and truncate at 80 chars.
- * Trim again so a space at the cut does not distinguish names that the group
- * mutator stores identically. An empty result means "drop the new group".
+ * An empty result means "drop the new group"; the caller moves its sessions
+ * to `unassigned`.
  */
 const normalizeGroupName = (value) => {
   const folded = foldWhitespace(asString(value)).replace(CONTROL_CHARS_GLOBAL_RE, '')
-  return foldWhitespace(folded).slice(0, MAX_GROUP_NAME_LENGTH).trimEnd()
+  return foldWhitespace(folded).slice(0, MAX_GROUP_NAME_LENGTH)
 }
 
 /**

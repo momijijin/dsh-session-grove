@@ -69,7 +69,23 @@ const buildApplyPlan = ({
   }
   const legalized = legalizeParents(usable, baseDoc)
   warnings.push(...legalized.warnings)
-  const survivors = legalized.groups
+  // The length cap can leave a trailing space that createGroup would trim.
+  // Share that stored name only among new destinations with the same parent.
+  const survivors = []
+  const firstByTarget = new Map()
+  const canonicalRefs = new Map()
+  for (const group of legalized.groups) {
+    const name = group.name.trimEnd()
+    const key = JSON.stringify([name, group.parentId])
+    const first = firstByTarget.get(key)
+    if (first !== undefined) {
+      canonicalRefs.set(group.ref, first)
+      warnings.push({ code: 'merged-duplicate', ref: group.ref })
+    } else {
+      firstByTarget.set(key, group.ref)
+      survivors.push({ ...group, name })
+    }
+  }
   const survivorRefs = new Set(survivors.map((group) => group.ref))
   const existingIds = new Set(baseDoc.groups.map((group) => group.id))
   const remap = merged.remap
@@ -81,6 +97,7 @@ const buildApplyPlan = ({
       seen.add(current)
       current = remap[current]
     }
+    current = canonicalRefs.get(current) ?? current
     if (survivorRefs.has(current)) return { kind: 'new', ref: current }
     if (existingIds.has(current)) return { kind: 'existing', id: current }
     return null
