@@ -165,6 +165,19 @@ const createOrganizeRun = ({
   let startedAt = null
   let status = initialStatus()
   let statusToken = 0
+  const usesModelPicker = typeof api?.organizeModels === 'function'
+  let modelCatalog = null
+  let modelSelection = null
+  let runModelSelection = null
+  let modelLoad = 'idle'
+  let modelToken = 0
+  const catalogModel = (selection) => modelCatalog?.groups
+    .find((group) => group.id === selection?.provider)?.models.find((model) => model.id === selection?.model)
+  const validModelSelection = (selection) => {
+    const entry = catalogModel(selection)
+    return Boolean(entry && (selection.reasoningEffort === undefined ||
+      entry.reasoning?.efforts.some((effort) => effort.id === selection.reasoningEffort)))
+  }
   const reportOrganizeError = (error) => {
     const detail = {
       code: typeof error?.code === 'string' ? error.code : 'organize-failed',
@@ -455,7 +468,9 @@ const createOrganizeRun = ({
       mode,
       logic: { ...logic },
       entry: entryState(),
-      model: status.model,
+      model: usesModelPicker ? (runModelSelection ?? modelSelection) : status.model,
+      modelSelection: modelSelection === null ? null : { ...modelSelection },
+      modelPicker: usesModelPicker ? { state: modelLoad, groups: modelCatalog?.groups ?? [] } : null,
       counts,
       estimate: estimateValue,
       usage: usage === null ? null : { ...usage },
@@ -560,6 +575,26 @@ const createOrganizeRun = ({
     reportOrganizeStatus()
     publish()
     return status
+  }
+
+  const refreshModels = async ({ restorePreferred = false } = {}) => {
+    if (!usesModelPicker || !opened || disposed) return false
+    const token = ++modelToken
+    modelLoad = 'loading'
+    publish()
+    let result
+    try {
+      result = await api.organizeModels(getCurrentSessionId())
+    } catch {
+      result = null
+    }
+    if (disposed || !opened || token !== modelToken) return false
+    modelCatalog = result?.ok === true && Array.isArray(result.catalog?.groups) ? result.catalog : null
+    modelLoad = modelCatalog === null ? 'error' : 'ready'
+    const preferred = restorePreferred ? result?.selection : modelSelection
+    modelSelection = validModelSelection(preferred) ? { ...preferred } : null
+    publish()
+    return modelCatalog !== null
   }
 
   // --- helpers --------------------------------------------------------------
@@ -691,6 +726,7 @@ const createOrganizeRun = ({
 
   const closeNow = () => {
     runToken += 1
+    modelToken += 1
     cancelHostPlan()
     items = []
     groups = []
@@ -735,6 +771,13 @@ const createOrganizeRun = ({
 
   const failFromResult = (result, token) => {
     const code = result?.code ?? 'io'
+    if (usesModelPicker && (result?.reason === 'model-unavailable' || result?.reason === 'invalid-effort')) {
+      modelSelection = null
+      runModelSelection = null
+      const failed = failWith('organize.model.unavailable', token, { code, params: { reason: result.reason } })
+      void refreshModels()
+      return failed
+    }
     if (code === API_ERRORS.ORGANIZE_STALE || code === API_ERRORS.ORGANIZE_PLAN_EXPIRED) {
       return failWith('organize.apply.stale', token, { code, discardPlan: true, stage: 'preview' })
     }
@@ -812,6 +855,7 @@ const createOrganizeRun = ({
           allowOverLimit: overLimitAllowed === true,
           updatedAtById: compactUpdatedAtHint(hint.eligibleUpdatedAt),
           currentSessionId: hint.currentSessionId,
+          ...(runModelSelection === null ? {} : { modelSelection: runModelSelection }),
           runId,
         }),
       )
@@ -849,6 +893,8 @@ const createOrganizeRun = ({
     if (disposed) return false
     if (state !== 'idle' && state !== 'failed') return false
     if (firstUse) return false
+    if (usesModelPicker && (modelLoad !== 'ready' || modelSelection === null)) return false
+    const selectedModel = modelSelection
     if (!status.loaded || status.enabled !== true || status.available !== true) {
       const entry = entryState()
       error = { code: 'organize-unavailable', key: entry.key, params: entry.params }
@@ -877,6 +923,7 @@ const createOrganizeRun = ({
     // a fresh one instead.
     if (runId === null) runId = uuid('orgRun')
     const token = ++runToken
+    runModelSelection = selectedModel
     // Starting a new organize invalidates the previous undo snapshot (spec §3.11).
     if (undo && typeof undo.clear === 'function') undo.clear()
     state = 'estimating'
@@ -916,6 +963,7 @@ const createOrganizeRun = ({
           logic: requestLogic(hint, includeBuckets && withBuckets === true),
           updatedAtById: compactUpdatedAtHint(hint.eligibleUpdatedAt),
           currentSessionId: hint.currentSessionId,
+          ...(runModelSelection === null ? {} : { modelSelection: runModelSelection }),
         }),
       )
     } catch {
@@ -954,6 +1002,10 @@ const createOrganizeRun = ({
     if (entryState().disabled) return false
     opened = true
     state = 'idle'
+    modelCatalog = null
+    modelSelection = null
+    runModelSelection = null
+    modelLoad = usesModelPicker ? 'loading' : 'idle'
     plan = null
     items = []
     groups = []
@@ -974,6 +1026,7 @@ const createOrganizeRun = ({
     dispatchDialog({ kind: 'organize', titleKey: 'organize.title' })
     publish()
     void refreshStatus()
+    void refreshModels({ restorePreferred: true })
     return true
   }
 
@@ -1009,6 +1062,32 @@ const createOrganizeRun = ({
     firstUse = false
     publish()
     return true
+  }
+
+  const replaceModelSelection = (next) => {
+    if (modelSelection?.provider === next.provider && modelSelection?.model === next.model &&
+      modelSelection?.reasoningEffort === next.reasoningEffort) return true
+    modelSelection = next
+    runModelSelection = null
+    runId = uuid('orgRun')
+    publish()
+    return true
+  }
+
+  const setModel = (provider, model) => {
+    if (!opened || !editable() || modelLoad !== 'ready') return false
+    const entry = catalogModel({ provider, model })
+    if (!entry) return false
+    const effort = entry.reasoning?.defaultEffort
+    return replaceModelSelection({ provider, model, ...(effort === undefined ? {} : { reasoningEffort: effort }) })
+  }
+
+  const setReasoningEffort = (effort) => {
+    if (!opened || !editable() || modelLoad !== 'ready' || modelSelection === null) return false
+    const reasoning = catalogModel(modelSelection)?.reasoning
+    if (!reasoning || (effort === '' ? reasoning.defaultEffort !== undefined : !reasoning.efforts.some((row) => row.id === effort))) return false
+    const { provider, model } = modelSelection
+    return replaceModelSelection({ provider, model, ...(effort === '' ? {} : { reasoningEffort: effort }) })
   }
 
   const setMode = (next) => {
@@ -1416,6 +1495,9 @@ const createOrganizeRun = ({
     dismissCancel,
     ackFirstUse,
     setMode,
+    setModel,
+    setReasoningEffort,
+    refreshModels,
     setLogic,
     start,
     confirm,

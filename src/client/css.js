@@ -1224,6 +1224,9 @@ export const CSS = `
 .dsg-organize-logic-field { display: flex; flex-direction: column; gap: 6px; }
 .dsg-organize-label { font-size: var(--dsg-font-12, 12px); line-height: 16px; font-weight: 600; }
 .dsg-organize-logic-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.dsg-organize-models { display: flex; flex-wrap: wrap; gap: 8px; }
+.dsg-organize-models > label { flex: 1 1 200px; min-width: 0; }
+.dsg-organize-models .dsg-organize-select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
 .dsg-organize-select,
 .dsg-organize-target,
 .dsg-organize-rename,

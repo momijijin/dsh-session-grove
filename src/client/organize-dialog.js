@@ -171,7 +171,7 @@ const FirstUse = ({ t, snapshot, onAck }) =>
     'div',
     { class: 'dsg-organize-first', 'data-testid': 'session-groups-organize-first' },
     h('div', { class: 'dsg-organize-title' }, t('organize.first.title')),
-    h(
+    snapshot.model == null && snapshot.modelPicker ? null : h(
       'div',
       { class: 'dsg-organize-body' },
       t('organize.first.body', { model: modelLabel(snapshot.model) }),
@@ -190,7 +190,69 @@ const FirstUse = ({ t, snapshot, onAck }) =>
     ),
   )
 
+const modelKey = (provider, model) => JSON.stringify([provider, model])
+
+const modelRequired = (snapshot) => snapshot.modelPicker != null &&
+  (snapshot.modelPicker.state !== 'ready' || snapshot.modelSelection == null)
+
+const ModelSelect = ({ label, testId, value, onChange, options }) =>
+  h('label', { class: 'dsg-organize-logic-field' },
+    h('span', { class: 'dsg-organize-label' }, label),
+    h('span', { class: 'dsg-organize-select-wrap' },
+      h('select', { class: 'dsg-organize-select', 'data-testid': testId, value, onChange }, ...options),
+      h('span', { class: 'dsg-organize-select-chevron', 'aria-hidden': 'true' }, renderGlyph(h, 'chevronDown', 14)),
+    ),
+  )
+
+const ModelField = ({ t, snapshot, handlers }) => {
+  const picker = snapshot.modelPicker
+  if (!picker) return null
+  if (picker.state !== 'ready' || picker.groups.length === 0) {
+    const loading = picker.state === 'idle' || picker.state === 'loading'
+    return h('div', { class: 'dsg-organize-logic-field', 'aria-live': 'polite' },
+      h('div', { class: 'dsg-organize-label' }, t('organize.model.label')),
+      h('div', { class: 'dsg-organize-hint' }, t(loading ? 'organize.model.loading' : 'organize.model.unavailable')),
+      loading ? null : h('button', { type: 'button', class: 'dsg-dialog-cancel', onClick: handlers.refreshModels }, t('organize.failed.retry')),
+    )
+  }
+  const selection = snapshot.modelSelection
+  const selected = picker.groups.find((group) => group.id === selection?.provider)?.models.find((model) => model.id === selection?.model)
+  const reasoning = selected?.reasoning
+  const options = picker.groups.map((group) => h('optgroup', { key: group.id, label: group.name },
+    ...group.models.map((model) => {
+      const key = modelKey(group.id, model.id)
+      return h('option', { key, value: key }, model.name)
+    }),
+  ))
+  if (selection == null) options.unshift(h('option', { key: 'choose', value: '', disabled: true }, t('organize.model.choose')))
+  return h('div', { class: 'dsg-organize-models' },
+    h(ModelSelect, {
+      label: t('organize.model.label'),
+      testId: 'session-groups-organize-model-picker',
+      value: selection == null ? '' : modelKey(selection.provider, selection.model),
+      options,
+      onChange: (event) => {
+        for (const group of picker.groups) {
+          const model = group.models.find((entry) => modelKey(group.id, entry.id) === event.target.value)
+          if (model) return handlers.setModel(group.id, model.id)
+        }
+      },
+    }),
+    !reasoning ? null : h(ModelSelect, {
+      label: t('organize.model.effort'),
+      testId: 'session-groups-organize-effort-picker',
+      value: selection?.reasoningEffort ?? reasoning.defaultEffort ?? '',
+      options: [
+        ...(reasoning.defaultEffort === undefined ? [h('option', { key: 'default', value: '' }, t('organize.model.providerDefault'))] : []),
+        ...reasoning.efforts.map((effort) => h('option', { key: effort.id, value: effort.id }, effort.name)),
+      ],
+      onChange: (event) => handlers.setReasoningEffort(event.target.value),
+    }),
+  )
+}
+
 const IdleBody = ({ t, snapshot, editable, handlers }) => [
+  h(ModelField, { key: 'model', t, snapshot, handlers }),
   h(
     'div',
     { key: 'modes', class: 'dsg-organize-modes' },
@@ -238,6 +300,10 @@ const ConfirmingBody = ({ t, snapshot }) => [
     'div',
     { key: 'title', class: 'dsg-organize-title' },
     t(snapshot.confirm?.overLimit ? 'organize.estimate.overLimitTitle' : 'organize.mode.deep'),
+  ),
+  snapshot.modelSelection == null ? null : h('div', { key: 'model', class: 'dsg-organize-body' },
+    `${t('organize.model.label')}: ${modelLabel(snapshot.modelSelection)}`,
+    snapshot.modelSelection.reasoningEffort === undefined ? null : ` · ${snapshot.modelSelection.reasoningEffort}`,
   ),
   snapshot.confirm?.deep
     ? h('div', { key: 'deep', class: 'dsg-organize-body' }, t('organize.mode.deepConfirmBody'))
@@ -561,7 +627,7 @@ const actionsFor = ({ t, snapshot, service }) => {
       buttons.push(
         button('start', t('organize.start'), 'session-groups-organize-start', () => service?.start?.(), {
           className: 'dsg-dialog-confirm',
-          disabled: snapshot.firstUse === true || snapshot.entry?.disabled === true,
+          disabled: snapshot.firstUse === true || snapshot.entry?.disabled === true || modelRequired(snapshot),
         }),
       )
       break
@@ -617,7 +683,7 @@ const actionsFor = ({ t, snapshot, service }) => {
           stale ? t('organize.regenerate') : t('organize.failed.retry'),
           stale ? 'session-groups-organize-regenerate' : 'session-groups-organize-retry',
           () => (stale ? service?.regenerate?.() : service?.start?.()),
-          { className: 'dsg-dialog-confirm' },
+          { className: 'dsg-dialog-confirm', disabled: !stale && modelRequired(snapshot) },
         ),
       )
       break
@@ -655,6 +721,9 @@ const OrganizeDialog = ({ store, t: tProp, controller } = {}) => {
   const editable = snapshot.state === 'idle' || snapshot.state === 'failed'
   const handlers = {
     setMode: (value) => service?.setMode?.(value),
+    setModel: (provider, model) => service?.setModel?.(provider, model),
+    setReasoningEffort: (effort) => service?.setReasoningEffort?.(effort),
+    refreshModels: () => service?.refreshModels?.({ restorePreferred: snapshot.state === 'idle' }),
     setLogic: (value) => service?.setLogic?.(value),
     ackFirstUse: () => service?.ackFirstUse?.(),
     toggleItem: (sessionId) => service?.toggleItem?.(sessionId),
@@ -730,7 +799,7 @@ const OrganizeDialog = ({ store, t: tProp, controller } = {}) => {
   } else if (snapshot.state === 'done') {
     body = DoneBody({ t, snapshot })
   } else if (snapshot.state === 'failed') {
-    body = [StageBar({ t, snapshot }), ...FailedBody({ t, snapshot })]
+    body = [StageBar({ t, snapshot }), ...FailedBody({ t, snapshot }), h(ModelField, { key: 'model', t, snapshot, handlers })]
   } else {
     body = [h('div', { key: 'cancelled', class: 'dsg-organize-body' }, t('organize.cancel'))]
   }

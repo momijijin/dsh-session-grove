@@ -109,7 +109,7 @@ const finalizeUsage = (usage) => {
   return fallback > 0 ? { ...current, totalTokens: fallback } : current
 }
 
-const TERMINAL_REASONS = new Set(['credential', 'sign-in', 'auth', 'quota'])
+const TERMINAL_REASONS = new Set(['credential', 'sign-in', 'auth', 'quota', 'model-unavailable', 'invalid-effort'])
 
 /** Reasons that are terminal for a whole run (no retry, no per-session skip). */
 const isTerminal = (error) => TERMINAL_REASONS.has(error?.reason)
@@ -128,7 +128,9 @@ const reasonOfFailure = (failure) => {
   if (code === 'MISSING_CREDENTIAL') return 'credential'
   if (code === 'ACCOUNT_SIGN_IN_REQUIRED') return 'sign-in'
   if (code === 'AUTH' || code === 'AUTHENTICATION' || code === 'UNAUTHORIZED') return 'auth'
-  if (code === 'QUOTA') return 'quota'
+  if (code === 'QUOTA' || code === 'ACCOUNT_QUOTA_EXHAUSTED') return 'quota'
+  if (code === 'UNSUPPORTED_REASONING_EFFORT') return 'invalid-effort'
+  if (code === 'UNKNOWN_MODEL' || code === 'UNKNOWN_PROVIDER') return 'model-unavailable'
   if (code === 'TIMEOUT' || code === 'ETIMEDOUT') return 'timeout'
   if (code === 'ABORTED' || code === 'ABORT' || code === 'CANCELLED') return 'aborted'
   return 'error'
@@ -173,14 +175,14 @@ export const probeLlm = async (getService) => {
   }
   const provider = asString(selection?.provider)
   const model = asString(selection?.model)
-  if (provider === '' || model === '') return unavailable('no-model')
+  if (provider === '' || model === '' || !providers.some((row) => row?.id === provider)) return unavailable('no-model')
   let models
   try {
     models = await service.listModels(provider)
   } catch {
     return unavailable('no-model')
   }
-  if (!Array.isArray(models) || models.length === 0) return unavailable('no-model')
+  if (!Array.isArray(models) || !models.some((row) => row?.id === model)) return unavailable('no-model')
   return { available: true, reason: null, model: { provider, model } }
 }
 
@@ -464,15 +466,19 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     const deadline = Number.isFinite(deadlineMs) ? deadlineMs : ORGANIZE_QUICK_DEADLINE_MS
     const timeout = AbortSignal.timeout(Math.max(1, deadline))
     const combined = signal === undefined || signal === null ? timeout : AbortSignal.any([signal, timeout])
-    const config = { provider: target.provider, model: target.model, maxTokens }
+    const config = {
+      provider: target.provider,
+      model: target.model,
+      maxTokens,
+      ...(target.reasoningEffort === undefined ? {} : { reasoningEffort: target.reasoningEffort }),
+    }
     let prepared
     try {
-      prepared = await service.prepareCall(config, combined, (controls) => ({
-        ...controls,
-        reasoningEffort: 'low',
-      }))
+      prepared = target.explicit === true
+        ? await service.prepareCall(config, combined)
+        : await service.prepareCall(config, combined, (controls) => ({ ...controls, reasoningEffort: 'low' }))
     } catch (error) {
-      if (error?.code === 'UNSUPPORTED_REASONING_EFFORT') {
+      if (target.explicit !== true && error?.code === 'UNSUPPORTED_REASONING_EFFORT') {
         // Spec §3.3: omit the field and retry once, changing nothing else.
         prepared = await service.prepareCall(config, combined)
       } else {
@@ -830,7 +836,18 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     }
   }
 
-  return { probe: () => probeLlm(getService), call, generateJson, summarize, cluster }
+  const preflight = async (runtime, selection) => {
+    try {
+      // Preparation can reject unavailable routes/credentials but does not
+      // dispatch a completion or receive any session data.
+      await runtime.prepareCall(selection, AbortSignal.timeout(ORGANIZE_SUMMARY_DEADLINE_MS))
+    } catch (error) {
+      const mapped = mapThrown(error)
+      throw fail(mapped.reason ?? 'error', 'the selected model could not be prepared')
+    }
+  }
+
+  return { probe: () => probeLlm(getService), call, generateJson, summarize, cluster, preflight }
 }
 
 /* ------------------------------------------------------------- internals */

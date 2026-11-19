@@ -120,7 +120,17 @@ const parseEstimateBody = (body) => {
   if (!logic.ok) return logic
   const hint = parseHint(body)
   if (!hint.ok) return hint
-  return accepted({ profileId: profileId.value, mode: mode.value, logic: logic.value, hint: hint.value })
+  const selection = body.modelSelection
+  if (selection !== undefined && (!isObject(selection) || !isShortString(selection.provider, ID_MAX) || !isShortString(selection.model, 256) ||
+    (selection.reasoningEffort !== undefined && !isShortString(selection.reasoningEffort, ID_MAX)))) {
+    return rejection('modelSelection', 'modelSelection must name a provider, a model and an optional reasoning effort')
+  }
+  const modelSelection = selection === undefined ? undefined : {
+    provider: selection.provider,
+    model: selection.model,
+    ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
+  }
+  return accepted({ profileId: profileId.value, mode: mode.value, logic: logic.value, hint: hint.value, modelSelection })
 }
 
 const parsePlanBody = (body) => {
@@ -354,6 +364,12 @@ export const registerOrganizeRoutes = ({
         return
       }
       try {
+        const query = new URL(req.url ?? '/', 'http://localhost').searchParams
+        if (query.get('catalog') === '1') {
+          const parsed = parseCurrentSessionId(query.get('currentSessionId'))
+          if (!parsed.ok) return sendInvalid(res, parsed)
+          return sendJson(res, 200, await service.models(parsed.value))
+        }
         sendJson(res, 200, await service.status())
       } catch (error) {
         sendError(res, error)

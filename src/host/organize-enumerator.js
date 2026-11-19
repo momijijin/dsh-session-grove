@@ -43,8 +43,8 @@ const serviceOf = (getService, name) => {
  *
  * @param {(name: string) => any} getService
  */
-export const probeOrganize = async (getService) => {
-  const llm = await probeLlm(getService)
+export const probeOrganize = async (getService, { model: checkedModel } = {}) => {
+  const llm = checkedModel === undefined ? await probeLlm(getService) : { available: true, model: checkedModel }
   if (!llm.available) return { available: false, reason: llm.reason, model: null }
   const model = llm.model
   const unavailable = (reason) => ({ available: false, reason, model })
@@ -358,5 +358,5 @@ export const createOrganizeEnumerator = ({ profileManager, getService } = {}) =>
     }
   }
 
-  return { probe: () => probeOrganize(getService), enumerate }
+  return { probe: (options) => probeOrganize(getService, options), enumerate }
 }

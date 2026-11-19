@@ -305,8 +305,14 @@ export const createApi = ({
   /** GET the organize capability probe, model pair and live counts. */
   const organizeStatus = async () => classifyPayload(await getJson(ORGANIZE_STATUS_PATH))
 
+  const organizeModels = async (currentSessionId) => {
+    const query = new URLSearchParams({ catalog: '1' })
+    if (typeof currentSessionId === 'string' && currentSessionId !== '') query.set('currentSessionId', currentSessionId)
+    return classifyPayload(await getJson(`${ORGANIZE_STATUS_PATH}?${query}`))
+  }
+
   /** POST the cost estimate for one mode/logic combination. */
-  const organizeEstimate = async ({ profileId, mode, logic, updatedAtById, currentSessionId } = {}) =>
+  const organizeEstimate = async ({ profileId, mode, logic, updatedAtById, currentSessionId, modelSelection } = {}) =>
     classifyPayload(
       await postJson(ORGANIZE_ESTIMATE_PATH, {
         profileId,
@@ -314,6 +320,7 @@ export const createApi = ({
         logic,
         ...(updatedAtById === undefined ? {} : { updatedAtById }),
         ...(currentSessionId === undefined ? {} : { currentSessionId }),
+        ...(modelSelection === undefined ? {} : { modelSelection }),
       }),
     )
 
@@ -326,6 +333,7 @@ export const createApi = ({
     updatedAtById,
     currentSessionId,
     runId,
+    modelSelection,
   } = {}) =>
     classifyPayload(
       await postJson(ORGANIZE_PLAN_PATH, {
@@ -335,6 +343,7 @@ export const createApi = ({
         allowOverLimit: allowOverLimit === true,
         ...(updatedAtById === undefined ? {} : { updatedAtById }),
         ...(currentSessionId === undefined ? {} : { currentSessionId }),
+        ...(modelSelection === undefined ? {} : { modelSelection }),
         ...(typeof runId === 'string' && runId !== '' ? { runId } : {}),
       }),
     )
@@ -365,6 +374,7 @@ export const createApi = ({
     archiveProfile,
     activateProfile,
     organizeStatus,
+    organizeModels,
     organizeEstimate,
     organizePlan,
     organizeApply,

@@ -49,6 +49,7 @@ import {
   mergeClusterOutputs,
   splitClusterBatches,
 } from './organize-llm.js'
+import { modelInCatalog, preferredOrganizeModel, readOrganizeModelCatalog } from './organize-models.js'
 
 /** Zeroed estimate/time shape (empty candidate set, no model call). */
 const ZERO_ESTIMATE = Object.freeze({ calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, timeMs: 0 })
@@ -323,6 +324,37 @@ export const createOrganizeService = ({
     return hit.value
   }
 
+  /* ------------------------------------------------------------- models */
+
+  const catalogOf = async () => {
+    try {
+      return await readOrganizeModelCatalog(getService)
+    } catch {
+      return null
+    }
+  }
+
+  const models = async (currentSessionId) => {
+    const catalog = await catalogOf()
+    if (catalog === null) throw unavailable('no-model-catalog')
+    return { ok: true, catalog, selection: preferredOrganizeModel(getService, catalog, currentSessionId) }
+  }
+
+  const probeForSelection = async (selection) => {
+    if (selection === undefined) return undefined // old clients use the existing default-model contract
+    const catalog = await catalogOf()
+    if (catalog === null) throw unavailable('no-model-catalog')
+    const model = modelInCatalog(catalog, selection)
+    if (!model) throw unavailable('model-unavailable')
+    if (selection.reasoningEffort !== undefined && !model.reasoning?.efforts.some((row) => row.id === selection.reasoningEffort)) {
+      throw unavailable('invalid-effort')
+    }
+    const runtime = getService('llm')
+    if (typeof runtime?.prepareCall !== 'function') throw unavailable('no-llm')
+    await llm.preflight(runtime, selection)
+    return enumerator.probe({ model: { ...selection, explicit: true } })
+  }
+
   /* ------------------------------------------------------------- status */
 
   const status = async () => {
@@ -340,7 +372,11 @@ export const createOrganizeService = ({
     ) {
       return cache.payload
     }
-    const capability = await enumerator.probe()
+    let capability = await enumerator.probe()
+    if (capability.reason === 'no-model') {
+      const catalog = await catalogOf()
+      if (catalog?.groups.length > 0) capability = await enumerator.probe({ model: null })
+    }
     let payload
     if (!capability.available) {
       // The model pair is still reported when only a non-LLM service is
@@ -384,7 +420,8 @@ export const createOrganizeService = ({
     const current = await loadDoc(profileId)
     if (current === null) throw unavailable('profile-unavailable')
     if (body.profileId !== profileId) throw stale(current.revision)
-    const snapshot = await enumerator.enumerate({ mode: body.mode, hint: body.hint })
+    const probe = await probeForSelection(body.modelSelection)
+    const snapshot = await enumerator.enumerate({ mode: body.mode, hint: body.hint, probe })
     if (!snapshot.available) throw unavailable(snapshot.reason)
     assertTimeBuckets(body.logic, snapshot.candidates)
     const counts = countsFor(snapshot, false)
@@ -400,7 +437,8 @@ export const createOrganizeService = ({
     if (current === null) throw unavailable('profile-unavailable')
     if (body.profileId !== profileId) throw stale(current.revision)
     const startedAt = now()
-    const snapshot = await enumerator.enumerate({ mode: body.mode, hint: body.hint })
+    const probe = await probeForSelection(body.modelSelection)
+    const snapshot = await enumerator.enumerate({ mode: body.mode, hint: body.hint, probe })
     if (!snapshot.available) throw unavailable(snapshot.reason)
     assertTimeBuckets(body.logic, snapshot.candidates)
     const capturedAt = now()
@@ -461,7 +499,11 @@ export const createOrganizeService = ({
         )
       }
     } else {
-      let analysed = recallSummaryRun(body.runId)
+      const modelCacheKey = typeof body.runId === 'string' && body.runId !== ''
+        ? JSON.stringify([profileId, body.runId, snapshot.model?.provider, snapshot.model?.model,
+          snapshot.model?.reasoningEffort, snapshot.model?.explicit === true])
+        : null
+      let analysed = recallSummaryRun(modelCacheKey)
       let summaryUsage = { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 }
       if (analysed === null) {
         analysed = await llm.summarize({
@@ -475,7 +517,7 @@ export const createOrganizeService = ({
         // Cache the run before the 20% gate: the successful summaries must
         // survive an aborted preview so a same-runId retry reuses them
         // (spec §3.4.1) instead of paying for every session again.
-        rememberSummaryRun(body.runId, analysed)
+        rememberSummaryRun(modelCacheKey, analysed)
       }
       if (analysed.tooManyFailures === true) {
         throw llmFailed(
@@ -512,6 +554,7 @@ export const createOrganizeService = ({
       docRevision: snapshot.docRevision,
       capturedAt,
       mode: body.mode,
+      explicitModel: body.modelSelection !== undefined,
       snapshot: {
         profileId,
         docRevision: snapshot.docRevision,
@@ -579,7 +622,9 @@ export const createOrganizeService = ({
     // Replay: the same planId + baseRevision returns the very first generated
     // document, so its random group ids never change under a retrying client.
     if (record.response !== null && record.baseRevision === body.baseRevision) return record.response
-    const snapshot = await enumerator.enumerate({ mode: record.mode })
+    // Applying a finished explicit plan reconciles documents, not models.
+    const probe = record.explicitModel ? await enumerator.probe({ model: null }) : undefined
+    const snapshot = await enumerator.enumerate({ mode: record.mode, probe })
     if (!snapshot.available) throw unavailable(snapshot.reason)
     // R8: the request is intersected with the plan snapshot. A session the plan
     // never saw cannot be written even if the body invents it.
@@ -637,5 +682,5 @@ export const createOrganizeService = ({
     statusCache = null
   }
 
-  return { status, estimate, plan, apply, cancel, dispose }
+  return { status, models, estimate, plan, apply, cancel, dispose }
 }
