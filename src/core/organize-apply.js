@@ -70,16 +70,18 @@ const buildApplyPlan = ({
   const legalized = legalizeParents(usable, baseDoc)
   warnings.push(...legalized.warnings)
   // The length cap can leave a trailing space that createGroup would trim.
-  // Share that stored name only among new destinations with the same parent.
+  // Only this new spelling can pick up a stored sibling the legacy merge missed.
   const survivors = []
   const firstByTarget = new Map()
-  const canonicalRefs = new Map()
+  const canonicalTargets = new Map()
   for (const group of legalized.groups) {
     const name = group.name.trimEnd()
+    const sibling = name === group.name ? undefined : baseDoc.groups.find((existing) =>
+      existing.name === name && (existing.parentId ?? null) === group.parentId && !effectiveArchived(baseDoc, existing.id))
     const key = JSON.stringify([name, group.parentId])
     const first = firstByTarget.get(key)
-    if (first !== undefined) {
-      canonicalRefs.set(group.ref, first)
+    if (sibling || first !== undefined) {
+      canonicalTargets.set(group.ref, sibling ? { kind: 'existing', id: sibling.id } : { kind: 'new', ref: first })
       warnings.push({ code: 'merged-duplicate', ref: group.ref })
     } else {
       firstByTarget.set(key, group.ref)
@@ -97,7 +99,8 @@ const buildApplyPlan = ({
       seen.add(current)
       current = remap[current]
     }
-    current = canonicalRefs.get(current) ?? current
+    const canonical = canonicalTargets.get(current)
+    if (canonical) return canonical // an existing group ID is not a new-group ref
     if (survivorRefs.has(current)) return { kind: 'new', ref: current }
     if (existingIds.has(current)) return { kind: 'existing', id: current }
     return null
