@@ -32,11 +32,12 @@ export const PROFILES_ACTIVATE_PATH = 'dsh-session-grove/profiles/activate'
 export const ORGANIZE_STATUS_PATH = 'dsh-session-grove/organize/status'
 /** Smart-organize cost estimate (no model call). */
 export const ORGANIZE_ESTIMATE_PATH = 'dsh-session-grove/organize/estimate'
-/** Smart-organize plan generation (may call the host model). */
-export const ORGANIZE_PLAN_PATH = 'dsh-session-grove/organize/plan'
+const ORGANIZE_RUN_START_PATH = 'dsh-session-grove/organize/run/start'
+const ORGANIZE_RUN_STATUS_PATH = 'dsh-session-grove/organize/run/status'
+const ORGANIZE_RUN_RESULT_PATH = 'dsh-session-grove/organize/run/result'
 /** Smart-organize apply: returns the next candidate doc, never writes it. */
 export const ORGANIZE_APPLY_PATH = 'dsh-session-grove/organize/apply'
-/** Smart-organize plan release (profile-agnostic, idempotent). */
+/** Smart-organize run stop (cancel or release). */
 export const ORGANIZE_CANCEL_PATH = 'dsh-session-grove/organize/cancel'
 
 /** Error codes surfaced to the shell (all non-ok outcomes). */
@@ -68,6 +69,9 @@ export const API_ERRORS = Object.freeze({
   ORGANIZE_PLAN_EXPIRED: 'organize-plan-expired',
   ORGANIZE_INVALID: 'organize-invalid',
   ORGANIZE_LLM_FAILED: 'organize-llm-failed',
+  ORGANIZE_RUN_NOT_FOUND: 'organize-run-not-found',
+  ORGANIZE_RUN_BUSY: 'organize-run-busy',
+  ORGANIZE_ADMISSION_EXPIRED: 'organize-admission-expired',
 })
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -107,6 +111,7 @@ const ERROR_DETAIL_FIELDS = Object.freeze([
   'version',
   // Smart-organize failures carry the reconcile revision and the upstream reason.
   'docRevision',
+  'truncated',
 ])
 
 const errorDetail = (body) => {
@@ -236,7 +241,9 @@ export const createApi = ({
     return { ...body, ok: true, status: raw.status }
   }
 
-  const getJson = (path) => request(path, { method: 'GET', credentials: 'same-origin', headers: { accept: 'application/json' } })
+  const getJson = (path, options) => request(path, {
+    method: 'GET', credentials: 'same-origin', headers: { accept: 'application/json' }, ...options,
+  })
 
   const postJson = (path, payload) =>
     request(path, {
@@ -312,41 +319,35 @@ export const createApi = ({
   }
 
   /** POST the cost estimate for one mode/logic combination. */
-  const organizeEstimate = async ({ profileId, mode, logic, updatedAtById, currentSessionId, modelSelection } = {}) =>
+  const organizeEstimate = async ({ profileId, mode, logic, updatedAtById, currentSessionId, modelSelection, protocol, runId } = {}) =>
     classifyPayload(
       await postJson(ORGANIZE_ESTIMATE_PATH, {
         profileId,
         mode,
         logic,
+        protocol,
+        runId,
         ...(updatedAtById === undefined ? {} : { updatedAtById }),
         ...(currentSessionId === undefined ? {} : { currentSessionId }),
         ...(modelSelection === undefined ? {} : { modelSelection }),
       }),
     )
 
-  /** POST a plan request; `runId` lets a deep retry reuse cached summaries. */
-  const organizePlan = async ({
-    profileId,
-    mode,
-    logic,
-    allowOverLimit,
-    updatedAtById,
-    currentSessionId,
-    runId,
-    modelSelection,
-  } = {}) =>
-    classifyPayload(
-      await postJson(ORGANIZE_PLAN_PATH, {
-        profileId,
-        mode,
-        logic,
-        allowOverLimit: allowOverLimit === true,
-        ...(updatedAtById === undefined ? {} : { updatedAtById }),
-        ...(currentSessionId === undefined ? {} : { currentSessionId }),
-        ...(modelSelection === undefined ? {} : { modelSelection }),
-        ...(typeof runId === 'string' && runId !== '' ? { runId } : {}),
-      }),
-    )
+  /** POST only the immutable admission; no execution settings or old plan fallback. */
+  const organizeStart = async ({ profileId, runId, ticket, confirmDeep, allowOverLimit } = {}) =>
+    classifyPayload(await postJson(ORGANIZE_RUN_START_PATH, {
+      profileId, runId, ticket, confirmDeep: confirmDeep === true, allowOverLimit: allowOverLimit === true,
+    }))
+
+  const runQuery = (profileId, runId) => {
+    const query = new URLSearchParams({ profileId })
+    if (runId !== undefined) query.set('runId', runId)
+    return query
+  }
+  const organizeRunStatus = async ({ profileId, runId } = {}) =>
+    classifyPayload(await getJson(`${ORGANIZE_RUN_STATUS_PATH}?${runQuery(profileId, runId)}`, { cache: 'no-store' }))
+  const organizeRunResult = async ({ profileId, runId } = {}) =>
+    classifyPayload(await getJson(`${ORGANIZE_RUN_RESULT_PATH}?${runQuery(profileId, runId)}`, { cache: 'no-store' }))
 
   /** POST an apply request; the host returns the next doc and never writes it. */
   const organizeApply = async ({ profileId, planId, baseRevision, groups, assignments, allowChanged } = {}) =>
@@ -361,8 +362,8 @@ export const createApi = ({
       }),
     )
 
-  /** POST release one cached plan (idempotent, profile-agnostic). */
-  const organizeCancel = async ({ planId } = {}) => classifyPayload(await postJson(ORGANIZE_CANCEL_PATH, { planId }))
+  const organizeStop = async ({ profileId, runId, action } = {}) =>
+    classifyPayload(await postJson(ORGANIZE_CANCEL_PATH, { profileId, runId, action }))
 
   return {
     load,
@@ -376,9 +377,11 @@ export const createApi = ({
     organizeStatus,
     organizeModels,
     organizeEstimate,
-    organizePlan,
+    organizeStart,
+    organizeRunStatus,
+    organizeRunResult,
     organizeApply,
-    organizeCancel,
+    organizeStop,
     url,
   }
 }

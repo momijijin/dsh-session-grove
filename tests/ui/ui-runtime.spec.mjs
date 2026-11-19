@@ -1756,15 +1756,18 @@ test('ProfilePopover renders the organize separator, entry and undo rows with to
   undo.props.onClick({ stopPropagation() {} })
   assert.deepEqual(calls, ['close', 'open', 'close', 'undo'])
 
-  // The same rows are disabled with a reason tooltip when the controller says so.
+  // Capability blocks admission, but the explicit read-only path stays reachable.
+  const observed = []
   installClientRuntime({
     t: (key) => 'T:' + key,
-    organize: fakeOrganize(
-      organizeSnapshot({
+    organize: {
+      ...fakeOrganize(organizeSnapshot({
+        canObserve: true,
         entry: { disabled: true, key: 'organize.disabled.needsEnable', params: null },
         undo: { available: false, reason: 'empty' },
-      }),
-    ),
+      })),
+      open: (options) => observed.push(options),
+    },
   })
   const disabledTree = ProfilePopover({ store: profileSnapshot(), handlers: {}, onClose: () => {} })
   const disabledEntry = byTestId(disabledTree, 'session-groups-organize-entry')
@@ -1772,9 +1775,47 @@ test('ProfilePopover renders the organize separator, entry and undo rows with to
   assert.equal(disabledEntry.props['data-disabled'], 'true')
   assert.equal(disabledEntry.props['aria-disabled'], 'true')
   assert.equal(disabledEntry.props.title, 'T:organize.disabled.needsEnable')
+  const observe = byTestId(disabledTree, 'session-groups-organize-observe')
+  assert.equal(observe.props.title, 'T:organize.run.observe')
+  observe.props.onClick({ stopPropagation() {} })
+  assert.deepEqual(observed, [{ observeOnly: true }])
   const disabledUndo = byTestId(disabledTree, 'session-groups-organize-undo-entry')
   assert.equal(disabledUndo.props.disabled, true)
   assert.equal(disabledUndo.props.title, 'T:organize.undoUnavailable')
+})
+
+test('OrganizeDialog shows host progress and usage separately while reconnecting', async () => {
+  const { tree } = await renderOrganize(organizeSnapshot({
+    state: 'running', connection: 'reconnecting',
+    run: { state: 'running', stage: 'summary', progress: { processed: 23, total: 47, succeeded: 20, skipped: 3, retrying: 1 } },
+    usage: { calls: 24, inputTokens: 50, outputTokens: 30, totalTokens: 80, completeness: 'partial' },
+  }))
+  assert.equal(byTestId(tree, 'session-groups-organize-progress').props['data-stage'], 'summary')
+  assert.ok(textOf(tree).includes('T:organize.run.processed:{"processed":23,"total":47}'))
+  assert.ok(textOf(tree).includes('T:organize.run.tally:{"succeeded":20,"skipped":3,"retrying":1}'))
+  assert.ok(textOf(tree).includes('T:organize.run.reconnecting'))
+  assert.ok(textOf(tree).includes('T:organize.run.usagePartial:{"calls":24,"tokens":80}'))
+  assert.ok(textOf(tree).includes('T:organize.estimate.tokens'))
+  assert.equal(byTestId(tree, 'session-groups-organize-failed'), undefined)
+})
+
+test('OrganizeDialog does not turn partial usage with no total into zero or unreported', async () => {
+  const { tree } = await renderOrganize(organizeSnapshot({ state: 'running', usage: {
+    calls: 2, inputTokens: 50, outputTokens: null, totalTokens: null, completeness: 'partial',
+  } }))
+  const usage = byTestId(tree, 'session-groups-organize-usage')
+  assert.equal(usage.props['data-completeness'], 'partial')
+  assert.ok(textOf(usage).includes('T:organize.run.usagePartialUnknown'))
+})
+
+test('OrganizeDialog has distinct detach, stop and read-only preview controls', async () => {
+  const running = await renderOrganize(organizeSnapshot({ state: 'running', stopAction: 'cancel' }))
+  assert.equal(textOf(byTestId(running.tree, 'session-groups-organize-cancel')), 'T:organize.run.detach')
+  assert.equal(textOf(byTestId(running.tree, 'session-groups-organize-stop')), 'T:organize.run.stop')
+  const preview = await renderOrganize(organizeSnapshot({ state: 'ready', canEdit: false, stopAction: 'release' }))
+  assert.equal(byTestId(preview.tree, 'session-groups-organize-preview-editor').props.disabled, true)
+  assert.ok(byTestId(preview.tree, 'session-groups-organize-edit'))
+  assert.equal(byTestId(preview.tree, 'session-groups-organize-apply').props.disabled, true)
 })
 
 test('OrganizeDialog renders the idle mode cards, logic input and estimate summary', async () => {
@@ -1870,7 +1911,7 @@ test('OrganizeDialog shows the deep/over-limit confirmation and dispatches confi
   assert.ok(strings.includes('T:organize.estimate.overLimitTitle'), 'an over-limit run keeps the large-run heading')
   assert.ok(strings.includes('T:organize.mode.deepConfirmBody'))
   assert.ok(strings.includes('T:organize.estimate.overLimitBody'))
-  assert.ok(strings.some((value) => value.startsWith('T:organize.estimate.tokens')))
+  assert.ok(strings.some((value) => value.startsWith('T:organize.run.estimate')))
   byTestId(tree, 'session-groups-organize-confirm').props.onClick()
   byTestId(tree, 'session-groups-organize-cancel').props.onClick()
   assert.deepEqual(calls, ['confirm', 'requestClose'])
@@ -2008,14 +2049,14 @@ test('OrganizeDialog renders the done/failed pages and wires undo, retry and clo
       { sessionId: 's2', groupId: 'g-1' },
     ],
     skipped: [{ sessionId: 's3', reason: 'titleChanged' }],
-    usage: { calls: 1, inputTokens: 120, outputTokens: 20, totalTokens: 140, timeMs: 4000, source: 'actual' },
+    usage: { calls: 1, inputTokens: 120, outputTokens: 20, totalTokens: 140, completeness: 'reported' },
     undo: { available: true, reason: null },
   })
   const doneRender = await renderOrganize(done)
   const doneBody = byTestId(doneRender.tree, 'session-groups-organize-done')
   assert.ok(textOf(doneBody).includes('T:organize.done.summary'))
   const usage = byTestId(doneRender.tree, 'session-groups-organize-usage')
-  assert.ok(textOf(usage).includes('T:organize.estimate.actual'), 'the actual/estimated label survives to the done page')
+  assert.ok(textOf(usage).includes('T:organize.run.usageReported'), 'actual usage is shown separately on the done page')
   const undo = byTestId(doneRender.tree, 'session-groups-organize-undo')
   assert.equal(undo.props.disabled, false)
   undo.props.onClick()
@@ -2076,8 +2117,7 @@ test('OrganizeDialog cancel confirmation is two-step and close stays blocked whi
   byTestId(running.tree, 'session-groups-organize-cancel-confirm').props.onClick()
   assert.deepEqual(running.calls, ['dismissCancel', 'confirmCancel'])
   const applying = await renderOrganize(organizeSnapshot({ state: 'applying' }))
-  byTestId(applying.tree, 'session-groups-organize-request-close').props.onClick()
-  assert.deepEqual(applying.calls, ['requestClose'])
+  assert.equal(byTestId(applying.tree, 'session-groups-organize-request-close').props.disabled, true)
   assert.ok(byTestId(applying.tree, 'session-groups-organize-applying'))
 
   // DialogHost delegates `kind: 'organize'` to the self-contained full-screen

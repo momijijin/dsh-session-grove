@@ -64,6 +64,20 @@ const waitFor = async (predicate, label = 'condition') => {
   throw new Error(`timed out waiting for ${label}`)
 }
 
+test('strict organize commit adopts but rejects a conflict even when it contains the intended content', async () => {
+  const base = seedDoc()
+  const store = makeStore(base, 7)
+  const winning = { ...base, revision: 8 }
+  let writes = 0
+  const queue = createOptimisticQueue({ store, commit: async () => {
+    writes += 1
+    return { ok: false, code: 'conflict', doc: winning, revision: 8 }
+  } })
+  await assert.rejects(queue.commitStrict(() => winning, { rejectConflict: true }), { code: 'conflict' })
+  assert.equal(writes, 1)
+  assert.equal(store.getSnapshot().doc, winning)
+})
+
 test('optimistic: dispatches the next doc immediately and keeps the confirmed revision', async () => {
   const base = seedDoc()
   const store = makeStore(base, 7)

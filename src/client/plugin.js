@@ -386,7 +386,7 @@ export const createPlugin = () => {
       documentSync.applyEpoch()
       profiles.applyEpoch()
       host.applyEpoch()
-      organize?.applyEpoch()
+      // Organize fences both profile ID and epoch in its own store subscription.
       setFloatingLabel(null)
     })
 

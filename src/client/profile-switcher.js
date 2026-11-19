@@ -325,6 +325,8 @@ const ProfilePopover = ({ store, handlers, onClose, triggerRef }) => {
   const organizeTitle = organizeDisabled
     ? t(organizeEntry.key ?? 'organize.disabled.noService', organizeEntry.params ?? undefined)
     : t('organize.entry')
+  // Capability/lock blocks new admission, not read-only discovery or explicit stop.
+  const canObserve = organizeDisabled && organizeSnapshot?.canObserve === true
   const undoSnapshot = organizeSnapshot?.undo ?? null
   const undoDisabled = undoSnapshot?.available !== true
   const undoTitle = undoDisabled ? t('organize.undoUnavailable') : t('organize.undoEntry')
@@ -363,6 +365,16 @@ const ProfilePopover = ({ store, handlers, onClose, triggerRef }) => {
       ),
     ),
   )
+  if (canObserve) children.push(h('button', {
+    key: 'organize-observe', type: 'button', role: 'menuitem', class: 'dsg-profile-item dsg-profile-organize',
+    'data-testid': 'session-groups-organize-observe', title: t('organize.run.observe'),
+    onClick: (event) => {
+      event.stopPropagation()
+      onClose?.({ restoreFocus: true })
+      runtime?.organize?.open?.({ observeOnly: true })
+    },
+  }, h('span', { class: 'dsg-profile-item-text' },
+    h('span', { class: 'dsg-profile-item-label' }, t('organize.run.observe')))))
   children.push(
     h(
       'button',

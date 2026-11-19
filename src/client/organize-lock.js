@@ -108,8 +108,23 @@ const createOrganizeLock = ({
     heartbeatTimer = null
   }
 
+  const ownsEditor = () => {
+    if (mine === null || degraded) return false
+    const current = readRecord()
+    return current?.token === mine.token && lockStateAt(current, now()) === 'held'
+  }
+
+  const checkLease = () => {
+    if (mine === null) return false
+    if (degraded || ownsEditor()) return true
+    stopHeartbeat()
+    mine = null
+    publish()
+    return false
+  }
+
   const beat = () => {
-    if (mine === null) return
+    if (!checkLease()) return
     const next = nextHeartbeat({ ...mine }, now())
     if (next === null) return
     // R4: `nextHeartbeat` only refreshes the timestamps; the client writes the
@@ -179,8 +194,7 @@ const createOrganizeLock = ({
     if (disposed) return false
     if (mine !== null) {
       if (degraded) return true
-      const current = readRecord()
-      if (current !== null && current.token === mine.token) return true
+      if (ownsEditor()) return true
       stopHeartbeat()
       mine = null
     }
@@ -237,7 +251,7 @@ const createOrganizeLock = ({
 
   /** Update the persisted phase (estimating/running/preview/applying). */
   const setPhase = (phase) => {
-    if (mine === null || !LOCK_PHASES.includes(phase) || mine.phase === phase) return false
+    if (!LOCK_PHASES.includes(phase) || !checkLease() || mine.phase === phase) return false
     mine = { ...mine, phase }
     writeRecord(mine)
     publish()
@@ -279,7 +293,7 @@ const createOrganizeLock = ({
   windowRef?.addEventListener?.('storage', onStorage)
   documentRef?.addEventListener?.('visibilitychange', onVisibilityChange)
 
-  return { acquire, release, setPhase, getSnapshot, subscribe, takeStealNotice, refresh: refreshFromStorage, dispose }
+  return { acquire, ownsEditor, release, setPhase, getSnapshot, subscribe, takeStealNotice, refresh: refreshFromStorage, dispose }
 }
 
 // Re-export form keeps the dead-export guard scoped to declaration lines.

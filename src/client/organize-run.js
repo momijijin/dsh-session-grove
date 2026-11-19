@@ -24,6 +24,7 @@ import { effectiveArchived } from '../shared/archive.js'
 import { MAX_GROUP_NAME } from '../shared/constants.js'
 import { findGroup } from '../shared/model.js'
 import { API_ERRORS } from './api.js'
+import { createOrganizeRunObserver } from './organize-run-observer.js'
 import {
   DEFAULT_PROFILE_ID,
   ORGANIZE_LOGIC_PRESETS,
@@ -154,6 +155,8 @@ const createOrganizeRun = ({
   autoProbe = true,
   initialMode = 'quick',
   trace = () => {},
+  timers,
+  connectivity,
 } = {}) => {
   let state = 'idle'
   let opened = false
@@ -161,7 +164,6 @@ const createOrganizeRun = ({
   let mode = initialMode === 'deep' ? 'deep' : 'quick'
   let logic = { preset: '', text: '' }
   let firstUse = false
-  let runId = null
   let startedAt = null
   let status = initialStatus()
   let statusToken = 0
@@ -219,7 +221,6 @@ const createOrganizeRun = ({
   let usage = null
   let counts = null
   let overLimit = false
-  let overLimitAllowed = false
   let pendingConfirm = null
   let cancelPrompt = false
   let error = null
@@ -227,6 +228,18 @@ const createOrganizeRun = ({
   let skipped = []
   let runToken = 0
   let lastStoreKey = null
+  let observed = null
+  let shownResult = null
+  let checkingRun = false
+  let statusUnavailable = false
+  let connection = 'connected'
+  let admission = null
+  let freshConfirm = false
+  let viewOnly = false
+  let stopPending = false
+  let lockAttempt = null
+  let committedRun = null
+  const hasLifecycle = typeof api?.organizeRunStatus === 'function' && typeof api?.organizeRunResult === 'function'
   const listeners = new Set()
 
   const storeSnapshot = () => {
@@ -243,6 +256,25 @@ const createOrganizeRun = ({
       ? snapshot.profileId
       : DEFAULT_PROFILE_ID
   }
+
+  const profileStamp = () => [profileIdOf(), storeSnapshot().profileEpoch].join('|')
+  const stillCurrent = (token, stamp) => !disposed && opened && token === runToken && stamp === profileStamp()
+  let viewStamp = null
+  let lastProfileStamp = profileStamp()
+  const lockSnapshot = () => {
+    try { return lock?.getSnapshot?.() ?? null } catch { return null }
+  }
+  const ownsEditor = () => {
+    try {
+      return (typeof lock?.ownsEditor === 'function' ? lock.ownsEditor() : lockSnapshot()?.mine) === true
+    } catch {
+      return false
+    }
+  }
+  const canEdit = () => state === 'ready' && observed?.state === 'ready' && !stopPending && ownsEditor()
+  const stopAction = () => !stopPending && state !== 'applying' && state !== 'done'
+    ? observed?.state === 'ready' ? 'release' : ['queued', 'running'].includes(observed?.state) ? 'cancel' : null
+    : null
 
   const dispatchDialog = (dialog) => {
     try {
@@ -307,13 +339,8 @@ const createOrganizeRun = ({
       }
       return { disabled: true, key: 'organize.disabled.noService', params: { reason } }
     }
-    let lockSnapshot = null
-    try {
-      lockSnapshot = lock?.getSnapshot?.() ?? null
-    } catch {
-      lockSnapshot = null
-    }
-    if (lockSnapshot && lockSnapshot.held === true && lockSnapshot.mine !== true) {
+    const editor = lockSnapshot()
+    if (editor?.held === true && editor.mine !== true) {
       return { disabled: true, key: 'organize.lock.heldByOther', params: null }
     }
     const snapshot = storeSnapshot()
@@ -452,7 +479,7 @@ const createOrganizeRun = ({
   }
 
   const canApplyState = () => {
-    if (state !== 'ready' || plan === null || typeof plan.planId !== 'string' || plan.planId === '') return false
+    if (!canEdit() || plan === null || typeof plan.planId !== 'string' || plan.planId === '') return false
     if (previewWarnings().some((warning) => warning.key === 'organize.warning.revision')) return false
     return items.some(isAppliedItem)
   }
@@ -468,6 +495,16 @@ const createOrganizeRun = ({
       mode,
       logic: { ...logic },
       entry: entryState(),
+      canObserve: hasLifecycle,
+      connection,
+      checkingRun,
+      run: observed,
+      capability: { ...status },
+      viewOnly,
+      canEdit: canEdit(),
+      canClaimEditor: !stopPending && !lockAttempt && lockSnapshot()?.other !== true,
+      canStart: canStart(),
+      stopAction: stopAction(),
       model: usesModelPicker ? (runModelSelection ?? modelSelection) : status.model,
       modelSelection: modelSelection === null ? null : { ...modelSelection },
       modelPicker: usesModelPicker ? { state: modelLoad, groups: modelCatalog?.groups ?? [] } : null,
@@ -498,6 +535,11 @@ const createOrganizeRun = ({
       profileId: current.profileId ?? null,
     }
   }
+
+  const canStart = () => opened && !viewOnly && !checkingRun && !statusUnavailable && !stopPending && admission === null &&
+    (state === 'idle' || state === 'failed' || ['interrupted', 'cancelled', 'closed', 'expired', 'empty', 'missing'].includes(state)) &&
+    !['queued', 'running', 'cancelling', 'ready'].includes(observed?.state) &&
+    !entryState().disabled && !firstUse && (!usesModelPicker || modelLoad === 'ready' && modelSelection !== null)
 
   let snapshot = buildSnapshot()
 
@@ -579,6 +621,7 @@ const createOrganizeRun = ({
 
   const refreshModels = async ({ restorePreferred = false } = {}) => {
     if (!usesModelPicker || !opened || disposed) return false
+    const stamp = profileStamp()
     const token = ++modelToken
     modelLoad = 'loading'
     publish()
@@ -588,7 +631,7 @@ const createOrganizeRun = ({
     } catch {
       result = null
     }
-    if (disposed || !opened || token !== modelToken) return false
+    if (disposed || !opened || token !== modelToken || stamp !== profileStamp()) return false
     modelCatalog = result?.ok === true && Array.isArray(result.catalog?.groups) ? result.catalog : null
     modelLoad = modelCatalog === null ? 'error' : 'ready'
     const preferred = restorePreferred ? result?.selection : modelSelection
@@ -653,20 +696,20 @@ const createOrganizeRun = ({
     return out
   }
 
-  const requestLogic = (hint, withBuckets) => {
-    const payload = { preset: logic.preset, text: logic.text }
-    if (withBuckets && logic.preset === 'time') payload.timeBuckets = timeBucketsFor(hint.eligibleUpdatedAt, now())
+  const requestLogic = (selectedLogic, hint) => {
+    const payload = { ...selectedLogic }
+    if (selectedLogic.preset === 'time') payload.timeBuckets = timeBucketsFor(hint.eligibleUpdatedAt, now())
     return payload
   }
 
   /** One retry without `timeBuckets` when the host cannot line them up. */
-  const callWithBuckets = async (send) => {
+  const callWithBuckets = async (send, current) => {
     let result = await send(true)
     if (
       result &&
       result.ok !== true &&
       result.code === API_ERRORS.ORGANIZE_INVALID &&
-      result.reason === 'timeBuckets'
+      result.reason === 'timeBuckets' && current()
     ) {
       result = await send(false)
     }
@@ -710,24 +753,26 @@ const createOrganizeRun = ({
     }
   }
 
-  const editable = () => state === 'idle' || state === 'failed'
+  const editable = () => !viewOnly && !checkingRun && ['idle', 'failed', 'missing'].includes(state) &&
+    !['queued', 'running', 'cancelling', 'ready'].includes(observed?.state)
+  const editorErrorKey = () => lockSnapshot()?.other === true ? 'organize.lock.heldByOther' : 'organize.run.editorUnavailable'
 
-  const cancelHostPlan = () => {
-    const planId = plan?.planId
-    plan = null
-    if (typeof planId === 'string' && planId !== '' && api && typeof api.organizeCancel === 'function') {
-      try {
-        void Promise.resolve(api.organizeCancel({ planId })).catch(() => {})
-      } catch {
-        /* ignore */
-      }
-    }
+  const detach = () => {
+    observer.watch(null)
+    observed = null
+    shownResult = null
+    checkingRun = false
+    statusUnavailable = false
+    connection = 'connected'
+    admission = null
+    stopPending = false
   }
 
   const closeNow = () => {
     runToken += 1
     modelToken += 1
-    cancelHostPlan()
+    detach()
+    plan = null
     items = []
     groups = []
     applied = []
@@ -736,75 +781,82 @@ const createOrganizeRun = ({
     usage = null
     counts = null
     overLimit = false
-    overLimitAllowed = false
     pendingConfirm = null
     cancelPrompt = false
     error = null
     firstUse = false
-    releaseLock()
     opened = false
-    if (state !== 'done' && state !== 'failed') state = 'cancelled'
+    releaseLock()
+    if (state !== 'done' && state !== 'failed') state = 'idle'
     dispatchDialog(null)
     publish()
     return true
   }
 
-  const failWith = (key, token, { code = 'organize-failed', params = null, discardPlan = false, stage } = {}) => {
+  const failWith = (key, token, { code = 'organize-failed', params = null, stage, retainEditor = false, terminal = 'failed' } = {}) => {
     if (token !== undefined && token !== runToken) return false
-    if (discardPlan) cancelHostPlan()
     plan = null
     items = []
     groups = []
     overLimit = false
-    overLimitAllowed = false
     pendingConfirm = null
     cancelPrompt = false
     const failedStage = stage ?? (state === 'applying' ? 'apply' : state === 'estimating' ? 'scan' : 'model')
     const elapsedMs = startedAt === null ? null : Math.max(0, now() - startedAt)
     error = { code, key, params, stage: failedStage, elapsedMs }
     reportOrganizeError(error)
-    state = 'failed'
-    releaseLock()
+    state = terminal
+    if (!retainEditor) releaseLock()
     publish()
     return false
   }
 
-  const failFromResult = (result, token) => {
+  const failFromResult = (result, token, terminal = 'failed') => {
+    const context = { stage: result?.stage, terminal }
     const code = result?.code ?? 'io'
+    if (result?.reason === 'model-budget-unavailable' || result?.reason === 'model-budget-exceeded') {
+      const key = result.reason === 'model-budget-unavailable' ? 'organize.failed.budgetUnavailable' : 'organize.failed.budgetExceeded'
+      return failWith(key, token, { ...context, code, params: { reason: result.reason } })
+    }
+    if (code === API_ERRORS.ORGANIZE_ADMISSION_EXPIRED) return failWith('organize.run.admissionExpired', token, { ...context, code })
+    if (code === API_ERRORS.ORGANIZE_RUN_BUSY) return failWith('organize.run.busy', token, { ...context, code })
+    if (code === 'organize-client-refresh-required' || (code === API_ERRORS.NOT_JSON && result.status === 404)) {
+      return failWith('organize.run.refreshRequired', token, { ...context, code })
+    }
     if (usesModelPicker && (result?.reason === 'model-unavailable' || result?.reason === 'invalid-effort')) {
       modelSelection = null
       runModelSelection = null
-      const failed = failWith('organize.model.unavailable', token, { code, params: { reason: result.reason } })
+      const failed = failWith('organize.model.unavailable', token, { ...context, code, params: { reason: result.reason } })
       void refreshModels()
       return failed
     }
     if (code === API_ERRORS.ORGANIZE_STALE || code === API_ERRORS.ORGANIZE_PLAN_EXPIRED) {
-      return failWith('organize.apply.stale', token, { code, discardPlan: true, stage: 'preview' })
+      return failWith('organize.apply.stale', token, { ...context, code, stage: result?.stage ?? 'preview' })
     }
     if (code === API_ERRORS.ORGANIZE_DISABLED) {
-      return failWith('organize.disabled.needsEnable', token, { code })
+      return failWith('organize.disabled.needsEnable', token, { ...context, code })
     }
     if (code === API_ERRORS.ORGANIZE_UNAVAILABLE) {
       return failWith('organize.disabled.noService', token, {
-        code,
+        ...context, code,
         params: { reason: result?.reason ?? 'no-llm' },
       })
     }
     if (code === API_ERRORS.ORGANIZE_TOO_LARGE) {
       const key = mode === 'quick' ? 'organize.candidates.tooLarge' : 'organize.failed.body'
-      return failWith(key, token, { code })
+      return failWith(key, token, { ...context, code })
     }
     if (code === API_ERRORS.ORGANIZE_LLM_FAILED) {
-      const truncated = result?.truncated === true
+      const truncated = result?.truncated === true || result?.reason === 'truncated'
       const key = truncated ? 'organize.failed.truncated' : LLM_ERROR_KEYS[result?.reason] ?? 'organize.failed.body'
       const params = {
         ...(key === 'organize.failed.partial' ? { n: counts?.candidates ?? 0 } : {}),
         ...(typeof result?.reason === 'string' && result.reason !== '' ? { reason: result.reason } : {}),
         ...(truncated ? { truncated: true } : {}),
       }
-      return failWith(key, token, { code, params })
+      return failWith(key, token, { ...context, code, params })
     }
-    return failWith('organize.failed.body', token, { code })
+    return failWith('organize.failed.body', token, { ...context, code })
   }
 
   const applyError = (key, params = null) => {
@@ -816,54 +868,33 @@ const createOrganizeRun = ({
       elapsedMs: startedAt === null ? null : Math.max(0, now() - startedAt),
     }
     reportOrganizeError(error)
-    state = 'ready'
+    state = observed?.state === 'ready' ? 'ready' : 'failed'
     publish()
     return false
   }
 
-  const acquireLock = async () => {
-    if (!lock || typeof lock.acquire !== 'function') return true
+  const acquireLock = async (token, stamp, profileId) => {
+    if (!lock || typeof lock.acquire !== 'function' || lockAttempt !== null) return false
+    if (ownsEditor()) return true
+    const attempt = {}
+    lockAttempt = attempt
     let acquired = false
-    try {
-      acquired = (await lock.acquire(profileIdOf())) === true
-    } catch {
-      acquired = false
+    try { acquired = (await lock.acquire(profileId)) === true } catch { /* unavailable editor */ }
+    finally { lockAttempt = null }
+    if (!stillCurrent(token, stamp)) {
+      if (acquired) releaseLock()
+      return false
     }
-    if (!acquired) return false
-    let stolen = false
-    try {
-      stolen = lock.takeStealNotice?.() === true
-    } catch {
-      stolen = false
+    if (!acquired || !ownsEditor()) {
+      if (acquired) releaseLock()
+      return false
     }
-    if (stolen) notify({ kind: 'info', message: t('organize.lock.crashed') })
+    if (lock.takeStealNotice?.() === true) notify({ kind: 'info', message: t('organize.lock.crashed') })
     return true
   }
 
   // --- run ------------------------------------------------------------------
-  const runPlan = async (token) => {
-    const profileId = profileIdOf()
-    const hint = buildHint()
-    const withBuckets = logic.preset === 'time'
-    let result
-    try {
-      result = await callWithBuckets((includeBuckets) =>
-        api.organizePlan({
-          profileId,
-          mode,
-          logic: requestLogic(hint, includeBuckets && withBuckets === true),
-          allowOverLimit: overLimitAllowed === true,
-          updatedAtById: compactUpdatedAtHint(hint.eligibleUpdatedAt),
-          currentSessionId: hint.currentSessionId,
-          ...(runModelSelection === null ? {} : { modelSelection: runModelSelection }),
-          runId,
-        }),
-      )
-    } catch {
-      return failWith('organize.failed.body', token, { code: 'io' })
-    }
-    if (token !== runToken || disposed) return false
-    if (!result || result.ok !== true) return failFromResult(result, token)
+  const presentPreview = (result) => {
     plan = {
       planId: typeof result.planId === 'string' && result.planId !== '' ? result.planId : null,
       snapshot: result.snapshot && typeof result.snapshot === 'object' ? result.snapshot : null,
@@ -872,7 +903,6 @@ const createOrganizeRun = ({
       warnings: Array.isArray(result.warnings) ? result.warnings : [],
     }
     if (result.estimate) estimateValue = result.estimate
-    usage = result.usage ?? plan.usage
     items = (Array.isArray(result.items) ? result.items : []).map(toEditableItem)
     groups = (Array.isArray(result.groups) ? result.groups : []).map((group, index) => ({
       ref: typeof group?.ref === 'string' && group.ref !== '' ? group.ref : `n${index + 1}`,
@@ -882,50 +912,170 @@ const createOrganizeRun = ({
     error = null
     cancelPrompt = false
     pendingConfirm = null
-    overLimitAllowed = false
     state = 'ready'
-    setLockPhase('preview')
+    if (ownsEditor()) setLockPhase('preview')
     publish()
     return true
   }
 
-  const start = async () => {
-    if (disposed) return false
-    if (state !== 'idle' && state !== 'failed') return false
-    if (firstUse) return false
-    if (usesModelPicker && (modelLoad !== 'ready' || modelSelection === null)) return false
-    const selectedModel = modelSelection
-    if (!status.loaded || status.enabled !== true || status.available !== true) {
-      const entry = entryState()
-      error = { code: 'organize-unavailable', key: entry.key, params: entry.params }
-      state = 'failed'
+  const updateObservation = (update) => {
+    if (!opened || disposed || viewStamp !== profileStamp() || update.profileId !== profileIdOf()) return
+    const previous = observed
+    observed = update.run
+    checkingRun = update.checking
+    statusUnavailable = update.statusError !== null
+    connection = update.connection
+    if (state === 'applying' || state === 'done') {
       publish()
-      return false
+      return
     }
-    if (!api || typeof api.organizeEstimate !== 'function' || typeof api.organizePlan !== 'function') {
-      return failWith('organize.failed.body')
-    }
-    const acquired = await acquireLock()
-    if (!acquired) {
-      error = {
-        code: 'organize-lock',
-        key: 'organize.lock.heldByOther',
-        params: null,
-        stage: 'scan',
-        elapsedMs: startedAt === null ? null : Math.max(0, now() - startedAt),
+    if (update.run) {
+      const run = update.run
+      if (previous && previous.hostEpoch !== run.hostEpoch) {
+        shownResult = null
+        plan = null
+        items = []
+        groups = []
+        cancelPrompt = false
       }
-      state = 'failed'
+      admission = null
+      usage = run.usage ?? null
+      if (run.progress?.counts && Object.hasOwn(run.progress.counts, 'candidates')) counts = run.progress.counts
+      if (run.state === 'ready' && committedRun?.profileId === run.profileId && committedRun.runId === run.runId) {
+        applied = committedRun.applied
+        skipped = committedRun.skipped
+        state = 'done'
+        publish()
+        return
+      }
+      if (run.error && (previous !== run || error === null)) {
+        failFromResult(run.error, runToken, run.state === 'ready' ? 'failed' :
+          ['queued', 'running', 'cancelling'].includes(run.state) ? 'running' : run.state)
+        return
+      }
+      if (run.state === 'ready') {
+        if (update.result && shownResult !== update.result) {
+          shownResult = update.result
+          if (update.result.snapshot?.profileId !== run.profileId) {
+            failWith('organize.apply.stale', runToken, { code: 'organize-stale', stage: 'preview' })
+          } else presentPreview(update.result)
+          return
+        }
+        if (update.resultError && error === null) {
+          failFromResult({ ...update.resultError, stage: 'preview' }, runToken)
+          return
+        }
+        if (shownResult === null && state !== 'failed') state = 'running'
+      } else if (['queued', 'running', 'cancelling'].includes(run.state)) {
+        state = 'running'
+      } else {
+        plan = null
+        items = []
+        groups = []
+        cancelPrompt = false
+        state = run.state
+        releaseLock()
+      }
+    } else if (update.statusError) {
+      failFromResult(update.statusError, runToken)
+      return
+    } else if (update.notFound) {
+      if (admission?.uncertain && now() < admission.expiresAt) {
+        state = 'retry-admission'
+      } else {
+        admission = null
+        freshConfirm = true
+        plan = null
+        items = []
+        groups = []
+        releaseLock()
+        if (!checkingRun) state = 'missing'
+      }
+    } else if (state === 'checking' && !checkingRun) {
+      state = 'idle'
+    }
+    publish()
+  }
+
+  const observer = createOrganizeRunObserver({ api, now, timers, connectivity, storage, onUpdate: updateObservation })
+
+  const sendAdmission = async () => {
+    const selected = admission
+    if (!selected || !opened || state === 'running') return false
+    const { input, stamp } = selected
+    const token = ++runToken
+    if (now() >= selected.expiresAt) {
+      admission = null
+      return failFromResult({ code: API_ERRORS.ORGANIZE_ADMISSION_EXPIRED }, token)
+    }
+    if (entryState().disabled || !ownsEditor() || stamp !== profileStamp()) {
+      admission = null
+      return failWith(editorErrorKey(), token, { code: 'organize-lock' })
+    }
+    pendingConfirm = null
+    state = 'running'
+    error = null
+    setLockPhase('running')
+    observer.watch({ profileId: input.profileId, runId: input.runId }, { paused: true })
+    publish()
+    let reply
+    try {
+      const acknowledgment = api.organizeStart(input)
+      observer.refresh()
+      reply = await acknowledgment
+    } catch { reply = { ok: false, code: API_ERRORS.NETWORK } }
+    if (!stillCurrent(token, stamp)) return false
+    // A read may already have observed the admitted run while the response
+    // channel was held. That status wins over any late acknowledgment.
+    if (observed || admission !== selected) {
+      observer.settleAdmission()
+      return true
+    }
+    if (reply?.ok === true && reply.status === 202 && reply.run?.profileId === input.profileId && reply.run?.runId === input.runId) {
+      admission = null
+    } else if (!reply || reply.ok === true || reply.code === API_ERRORS.NETWORK ||
+      (reply.code === API_ERRORS.NOT_JSON && reply.status !== 404) || reply.status >= 500) {
+      // Ambiguous acknowledgement: only a named, authoritative 404 can make this exact input retryable.
+      selected.uncertain = true
+      connection = 'reconnecting'
+      publish()
+    } else {
+      admission = null
+      if (reply.code === API_ERRORS.ORGANIZE_RUN_BUSY) {
+        failFromResult(reply, token)
+        observer.discover({ profileId: input.profileId })
+        return false
+      }
+      failFromResult(reply, token)
+      observer.watch(null)
+      checkingRun = false
       publish()
       return false
     }
-    // Retries through start() (failed page) keep the dialog run id so the host
-    // can reuse its deep-summary cache (spec §3.4.1); open()/regenerate() mint
-    // a fresh one instead.
-    if (runId === null) runId = uuid('orgRun')
+    observer.settleAdmission()
+    return true
+  }
+
+  const start = async () => {
+    if (!canStart() || disposed) return false
+    if (!hasLifecycle || typeof api?.organizeEstimate !== 'function' || typeof api?.organizeStart !== 'function') {
+      return failWith('organize.run.refreshRequired')
+    }
     const token = ++runToken
-    runModelSelection = selectedModel
-    // Starting a new organize invalidates the previous undo snapshot (spec §3.11).
-    if (undo && typeof undo.clear === 'function') undo.clear()
+    const stamp = profileStamp()
+    const profileId = profileIdOf()
+    const selectedMode = mode
+    const selectedLogic = { ...logic }
+    const selectedModel = modelSelection ?? status.model
+    if (!selectedModel || typeof selectedModel.provider !== 'string' || typeof selectedModel.model !== 'string') return false
+    const id = uuid('orgRun')
+    runModelSelection = { ...selectedModel }
+    observer.watch(null)
+    observed = null
+    shownResult = null
+    connection = 'connected'
+    admission = null
+    const requireFreshConfirm = freshConfirm
     state = 'estimating'
     startedAt = now()
     error = null
@@ -937,71 +1087,64 @@ const createOrganizeRun = ({
     estimateValue = null
     usage = null
     overLimit = false
-    overLimitAllowed = false
     pendingConfirm = null
     cancelPrompt = false
-    setLockPhase('estimating')
     publish()
+    const acquired = await acquireLock(token, stamp, profileId)
+    if (!stillCurrent(token, stamp)) return false
+    if (!acquired) return failWith(editorErrorKey(), token, { code: 'organize-lock' })
+    undo?.clear?.()
+    setLockPhase('estimating')
     if (typeof flush === 'function') {
-      try {
-        await flush()
-      } catch {
-        return failWith('organize.failed.body', token, { code: 'io' })
-      }
+      try { await flush() } catch { return failWith('organize.failed.body', token, { code: 'io' }) }
     }
-    if (token !== runToken || disposed) return false
-    const profileId = profileIdOf()
-    if (typeof profileId !== 'string' || profileId === '') return failWith('organize.failed.body', token)
+    const current = () => stillCurrent(token, stamp)
+    if (!current()) return false
     const hint = buildHint()
-    const withBuckets = logic.preset === 'time'
+    const estimatedLogic = requestLogic(selectedLogic, hint)
+    const payload = {
+      profileId, runId: id, protocol: 'background-v1', mode: selectedMode, logic: estimatedLogic,
+      updatedAtById: compactUpdatedAtHint(hint.eligibleUpdatedAt), currentSessionId: hint.currentSessionId,
+      modelSelection: runModelSelection,
+    }
     let estimate
     try {
-      estimate = await callWithBuckets((includeBuckets) =>
-        api.organizeEstimate({
-          profileId,
-          mode,
-          logic: requestLogic(hint, includeBuckets && withBuckets === true),
-          updatedAtById: compactUpdatedAtHint(hint.eligibleUpdatedAt),
-          currentSessionId: hint.currentSessionId,
-          ...(runModelSelection === null ? {} : { modelSelection: runModelSelection }),
-        }),
-      )
-    } catch {
-      return failWith('organize.failed.body', token, { code: 'io' })
-    }
-    if (token !== runToken || disposed) return false
-    if (!estimate || estimate.ok !== true) return failFromResult(estimate, token)
+      estimate = await callWithBuckets((includeBuckets) => api.organizeEstimate(includeBuckets ? payload : {
+        ...payload, logic: selectedLogic,
+      }), current)
+    } catch { return failWith('organize.failed.body', token, { code: 'io' }) }
+    if (!current()) return false
+    if (estimate?.ok !== true) return failFromResult(estimate, token)
+    const ticket = estimate.admission
+    if (typeof ticket?.token !== 'string' || !ticket.token || typeof ticket.hostEpoch !== 'string' || !ticket.hostEpoch ||
+      !Number.isFinite(ticket.expiresAt)) return failWith('organize.run.refreshRequired', token)
     estimateValue = estimate.estimate ?? null
     counts = estimate.counts ?? null
-    const totalTokens = Number(estimateValue?.totalTokens ?? 0)
-    overLimit = Number.isFinite(totalTokens) && totalTokens > CONFIRM_TOKEN_LIMIT
-    if (mode === 'deep' || overLimit) {
-      pendingConfirm = { deep: mode === 'deep', overLimit }
+    overLimit = Number(estimateValue?.totalTokens) > CONFIRM_TOKEN_LIMIT
+    const deep = selectedMode === 'deep'
+    admission = {
+      input: Object.freeze({ profileId, runId: id, ticket: ticket.token, confirmDeep: deep, allowOverLimit: overLimit }),
+      expiresAt: ticket.expiresAt, stamp, uncertain: false,
+    }
+    freshConfirm = false
+    if (deep || overLimit || requireFreshConfirm) {
+      pendingConfirm = { deep, overLimit }
       state = 'confirming'
       publish()
       return true
     }
-    state = 'running'
-    setLockPhase('running')
-    publish()
-    return runPlan(token)
+    return sendAdmission()
   }
 
-  const confirm = async () => {
-    if (state !== 'confirming') return false
-    overLimitAllowed = overLimit === true
-    pendingConfirm = null
-    state = 'running'
-    setLockPhase('running')
-    publish()
-    return runPlan(runToken)
-  }
+  const confirm = () => state === 'confirming' || state === 'retry-admission' ? sendAdmission() : false
 
-  const open = () => {
-    if (disposed || opened) return false
-    if (entryState().disabled) return false
+  const open = ({ observeOnly = false } = {}) => {
+    if (disposed || opened || (observeOnly ? !hasLifecycle : entryState().disabled)) return false
     opened = true
-    state = 'idle'
+    viewStamp = profileStamp()
+    viewOnly = observeOnly
+    freshConfirm = false
+    state = hasLifecycle ? 'checking' : 'idle'
     modelCatalog = null
     modelSelection = null
     runModelSelection = null
@@ -1013,34 +1156,30 @@ const createOrganizeRun = ({
     skipped = []
     estimateValue = null
     usage = null
-    counts = status.counts
+    counts = null
     overLimit = false
-    overLimitAllowed = false
     pendingConfirm = null
     cancelPrompt = false
+    startedAt = null
     error = null
-    // One run id per dialog instance; a failed-page retry reuses it.
-    runId = uuid('orgRun')
-    firstUse = !readOrganizeOnboarded(storage, profileIdOf())
+    firstUse = !observeOnly && !readOrganizeOnboarded(storage, profileIdOf())
     logic = readOrganizeLogic(storage, profileIdOf())
     dispatchDialog({ kind: 'organize', titleKey: 'organize.title' })
     publish()
+    if (hasLifecycle) observer.discover({ profileId: profileIdOf() })
     void refreshStatus()
-    void refreshModels({ restorePreferred: true })
+    if (!observeOnly) void refreshModels({ restorePreferred: true })
     return true
   }
 
-  const requestClose = () => {
-    if (disposed || !opened) return false
-    if (state === 'applying') return false
-    // Closing means "confirm cancel" (spec §3.12): a live estimate/run and an
-    // editable preview all need the two-step confirmation before the plan dies.
-    if (state === 'running' || state === 'estimating' || state === 'ready') {
-      cancelPrompt = true
-      publish()
-      return false
-    }
-    return closeNow()
+  const requestClose = () => disposed || !opened || state === 'applying' ? false : closeNow()
+
+  const requestStop = () => {
+    const action = stopAction()
+    if (!opened || !action) return false
+    cancelPrompt = action
+    publish()
+    return true
   }
 
   const dismissCancel = () => {
@@ -1050,12 +1189,42 @@ const createOrganizeRun = ({
     return true
   }
 
-  const confirmCancel = () => {
-    if (disposed || !opened) return false
+  const confirmCancel = async () => {
+    const action = stopAction()
+    if (disposed || !opened || !action || cancelPrompt !== action) return false
+    const token = runToken
+    const stamp = profileStamp()
+    const { profileId, runId: id } = observed
     cancelPrompt = false
-    return closeNow()
+    stopPending = true
+    error = null
+    publish()
+    let reply
+    try { reply = await api.organizeStop({ profileId, runId: id, action }) } catch { reply = { ok: false, code: API_ERRORS.NETWORK } }
+    if (!stillCurrent(token, stamp)) return false
+    stopPending = false
+    if (reply?.ok !== true) {
+      error = { code: reply?.code ?? 'io', key: 'organize.run.stopFailed', stage: observed?.stage }
+    }
+    observer.refresh()
+    publish()
+    return reply?.ok === true
   }
 
+  const claimEditor = async () => {
+    if (state !== 'ready' || plan === null || stopPending || !opened) return false
+    const token = runToken
+    const stamp = profileStamp()
+    const acquired = await acquireLock(token, stamp, profileIdOf())
+    if (!stillCurrent(token, stamp)) return false
+    if (acquired && state === 'ready') {
+      if (error?.code === 'organize-lock') error = null
+      setLockPhase('preview')
+    } else if (acquired) releaseLock()
+    else if (state === 'ready') error = { code: 'organize-lock', key: editorErrorKey(), stage: 'preview' }
+    publish()
+    return acquired && state === 'ready'
+  }
   const ackFirstUse = () => {
     if (!firstUse) return false
     writeOrganizeOnboarded(storage, profileIdOf())
@@ -1069,7 +1238,6 @@ const createOrganizeRun = ({
       modelSelection?.reasoningEffort === next.reasoningEffort) return true
     modelSelection = next
     runModelSelection = null
-    runId = uuid('orgRun')
     publish()
     return true
   }
@@ -1120,7 +1288,7 @@ const createOrganizeRun = ({
   }
 
   const toggleItem = (sessionId) => {
-    if (state !== 'ready') return false
+    if (!canEdit()) return false
     const item = findItem(sessionId)
     if (item === null || item.skipped === true) return false
     const changed = setSelected(item, item.selected !== true)
@@ -1142,7 +1310,7 @@ const createOrganizeRun = ({
   }
 
   const toggleGroup = (key) => {
-    if (state !== 'ready') return false
+    if (!canEdit()) return false
     const list = groupKeyItems(key).filter(itemSelectable)
     if (list.length === 0) return false
     const selectAll = list.some((item) => item.selected !== true)
@@ -1159,7 +1327,7 @@ const createOrganizeRun = ({
   }
 
   const setTarget = (sessionId, target) => {
-    if (state !== 'ready') return false
+    if (!canEdit()) return false
     const item = findItem(sessionId)
     if (item === null) return false
     if (target === null || target === undefined) {
@@ -1187,7 +1355,7 @@ const createOrganizeRun = ({
   }
 
   const renameGroup = (ref, name) => {
-    if (state !== 'ready') return false
+    if (!canEdit()) return false
     const group = groups.find((candidate) => candidate.ref === ref)
     if (!group) return false
     const next = normalizeName(name)
@@ -1198,7 +1366,7 @@ const createOrganizeRun = ({
   }
 
   const setParent = (ref, parentId) => {
-    if (state !== 'ready') return false
+    if (!canEdit()) return false
     const group = groups.find((candidate) => candidate.ref === ref)
     if (!group) return false
     group.parentId = normalizeParent(parentId)
@@ -1207,7 +1375,7 @@ const createOrganizeRun = ({
   }
 
   const mergeGroup = (ref, target) => {
-    if (state !== 'ready') return false
+    if (!canEdit()) return false
     const group = groups.find((candidate) => candidate.ref === ref)
     if (!group) return false
     const normalized = normalizeTarget(target)
@@ -1226,7 +1394,7 @@ const createOrganizeRun = ({
   }
 
   const skipItem = (sessionId) => {
-    if (state !== 'ready') return false
+    if (!canEdit()) return false
     const item = findItem(sessionId)
     if (item === null) return false
     if (item.skipped === true) {
@@ -1245,7 +1413,7 @@ const createOrganizeRun = ({
   }
 
   const allowChanged = (sessionId) => {
-    if (state !== 'ready') return false
+    if (!canEdit()) return false
     const item = findItem(sessionId)
     if (item === null || !item.changed) return false
     item.allowed = true
@@ -1267,7 +1435,13 @@ const createOrganizeRun = ({
     if (typeof commit !== 'function' || typeof flush !== 'function') return false
     if (!api || typeof api.organizeApply !== 'function') return false
     const token = ++runToken
+    const stamp = profileStamp()
+    const targetRun = observed
     const targetPlan = plan
+    const current = () => stillCurrent(token, stamp)
+    const authorized = () => current() && ownsEditor() && observed?.state === 'ready' &&
+      observed.runId === targetRun.runId && observed.hostEpoch === targetRun.hostEpoch
+    const stale = () => failWith('organize.apply.stale', token, { code: 'organize-stale', retainEditor: true })
     const selected = items.filter(isAppliedItem)
     const assignments = []
     for (const item of selected) {
@@ -1281,17 +1455,18 @@ const createOrganizeRun = ({
     try {
       await flush()
     } catch {
-      return applyError('organize.failed.body')
+      return current() && applyError('organize.failed.body')
     }
-    if (token !== runToken || disposed) return false
+    if (!current()) return false
+    if (!authorized()) return stale()
     // N1: the undo baseline is captured after the flush and before the commit.
     const before = storeSnapshot()
     if (!Number.isInteger(before.revision) || before.revision !== targetPlan.snapshot?.docRevision) {
-      return failWith('organize.apply.stale', token, { code: 'organize-stale', discardPlan: true })
+      return stale()
     }
     const profileId = profileIdOf()
     if (profileId !== targetPlan.snapshot?.profileId) {
-      return failWith('organize.apply.stale', token, { code: 'organize-stale', discardPlan: true })
+      return stale()
     }
     let result
     try {
@@ -1304,21 +1479,22 @@ const createOrganizeRun = ({
         allowChanged: items.filter((item) => item.allowed).map((item) => item.sessionId),
       })
     } catch {
-      return applyError('organize.failed.body')
+      return current() && applyError('organize.failed.body')
     }
-    if (token !== runToken || disposed) return false
+    if (!current()) return false
+    if (!authorized()) return stale()
     if (!result || result.ok !== true) {
       if (
         result?.code === API_ERRORS.ORGANIZE_STALE ||
         result?.code === API_ERRORS.ORGANIZE_PLAN_EXPIRED
       ) {
-        return failWith('organize.apply.stale', token, { code: result.code, discardPlan: true })
+        return failWith('organize.apply.stale', token, { code: result.code, retainEditor: true })
       }
       if (result?.code === API_ERRORS.ORGANIZE_UNAVAILABLE) {
         return failWith('organize.disabled.noService', token, {
           code: result.code,
           params: { reason: result.reason ?? 'no-llm' },
-          discardPlan: true,
+          retainEditor: true,
         })
       }
       if (result?.code === API_ERRORS.ORGANIZE_DISABLED) {
@@ -1331,54 +1507,69 @@ const createOrganizeRun = ({
     }
     const baseRevision = result.baseRevision
     if (!Number.isInteger(baseRevision) || baseRevision !== before.revision) {
-      return failWith('organize.apply.stale', token, { code: 'organize-stale', discardPlan: true })
+      return stale()
     }
     let committed
     try {
       committed = await commit((latest) => {
-        if (!latest || latest.revision !== baseRevision) throw coded('organize-stale')
+        if (!authorized() || !latest || latest.revision !== baseRevision) throw coded('organize-stale')
         return result.doc
-      })
+      }, { rejectConflict: true })
     } catch (commitError) {
-      if (token !== runToken || disposed) return false
+      if (!current()) return false
       // The updater assertion / transport failure happens after the server
       // produced a candidate doc: keep the plan, lock and preview so the user
       // can regenerate or retry instead of losing the run (plan §3.3).
-      if (commitError?.code === 'organize-stale') return applyError('organize.apply.stale')
+      if (['organize-stale', 'conflict', 'profile-changed'].includes(commitError?.code)) return applyError('organize.apply.stale')
       return applyError('organize.failed.body')
     }
-    if (token !== runToken || disposed) return false
     // B4: revision + content post-check (a 409 conflict returns the server doc).
     if (
       !committed ||
       committed.revision !== baseRevision + 1 ||
       !docContainsApplied(committed, result.applied)
     ) {
-      return applyError('organize.apply.stale')
+      return current() && applyError('organize.apply.stale')
     }
-    applied = Array.isArray(result.applied) ? result.applied : []
-    skipped = Array.isArray(result.skipped) ? result.skipped : []
+    const committedApplied = Array.isArray(result.applied) ? result.applied : []
+    const committedSkipped = Array.isArray(result.skipped) ? result.skipped : []
+    // The CAS is definitive. Neither a lost release reply nor a raced status
+    // can reopen this run for a second commit in this controller.
+    committedRun = { profileId, runId: targetRun.runId, applied: committedApplied, skipped: committedSkipped }
+    if (!current()) {
+      void releaseCommitted(profileId, targetRun.runId, current)
+      return true
+    }
+    applied = committedApplied
+    skipped = committedSkipped
     if (undo && typeof undo.capture === 'function') {
       undo.capture({
         profileId,
         beforeDoc: before.doc,
         beforeRevision: before.revision,
         afterRevision: committed.revision,
-        runId,
+        runId: targetRun.runId,
       })
     }
+    state = 'done'
     releaseLock()
     plan = null
     items = []
     groups = []
     overLimit = false
-    overLimitAllowed = false
     pendingConfirm = null
     cancelPrompt = false
     error = null
-    state = 'done'
     publish()
+    void releaseCommitted(profileId, targetRun.runId, current)
     return true
+  }
+
+  const releaseCommitted = async (profileId, runId, current) => {
+    // A delayed/failed release is not a failed apply. Continue reading status
+    // so a successful-but-lost response or host expiry can clear the pointer.
+    try { await api.organizeStop({ profileId, runId, action: 'release' }) } catch { /* detach or read status */ }
+    if (current()) observer.refresh()
   }
 
   const undoLast = async () => {
@@ -1394,34 +1585,14 @@ const createOrganizeRun = ({
     return false
   }
 
-  const regenerate = async () => {
-    if (state !== 'ready' && state !== 'failed') return false
-    const wasOpen = opened
-    runToken += 1
-    cancelHostPlan()
-    items = []
-    groups = []
-    applied = []
-    skipped = []
-    estimateValue = null
-    usage = null
-    overLimit = false
-    overLimitAllowed = false
-    pendingConfirm = null
-    error = null
-    state = 'idle'
-    releaseLock()
-    publish()
-    if (!wasOpen) return true
-    // Regenerate is an explicit new run: it mints a fresh run id.
-    runId = uuid('orgRun')
-    return start()
-  }
+  const regenerate = () => stopAction() === 'release' ? requestStop() : start()
 
   // --- lifecycle ------------------------------------------------------------
   const applyEpoch = () => {
     runToken += 1
-    cancelHostPlan()
+    modelToken += 1
+    detach()
+    plan = null
     if (undo && typeof undo.clear === 'function') undo.clear()
     items = []
     groups = []
@@ -1431,16 +1602,15 @@ const createOrganizeRun = ({
     usage = null
     counts = null
     overLimit = false
-    overLimitAllowed = false
     pendingConfirm = null
     cancelPrompt = false
     error = null
     firstUse = false
-    releaseLock()
     if (opened) {
       opened = false
       dispatchDialog(null)
     }
+    releaseLock()
     state = 'idle'
     lastStoreKey = null
     publish()
@@ -1451,6 +1621,12 @@ const createOrganizeRun = ({
     const key = recordStoreKey()
     if (key === lastStoreKey) return
     lastStoreKey = key
+    const stamp = profileStamp()
+    if (lastProfileStamp !== stamp) {
+      lastProfileStamp = stamp
+      applyEpoch()
+      return
+    }
     publish()
   }
 
@@ -1469,7 +1645,9 @@ const createOrganizeRun = ({
     if (disposed) return
     disposed = true
     runToken += 1
-    cancelHostPlan()
+    observer.dispose()
+    detach()
+    plan = null
     releaseLock()
     if (typeof unsubscribeStore === 'function') unsubscribeStore()
     unsubscribeStore = null
@@ -1489,8 +1667,9 @@ const createOrganizeRun = ({
     entry,
     open,
     requestClose,
-    close: closeNow,
-    cancel: requestClose,
+    close: requestClose,
+    requestStop,
+    claimEditor,
     confirmCancel,
     dismissCancel,
     ackFirstUse,

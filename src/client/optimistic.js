@@ -300,9 +300,10 @@ export const createOptimisticQueue = ({ store, commit, notify = () => {}, t = (k
    * The updater is resolved against the latest doc inside the lock.
    *
    * @param {object | ((doc: object) => object)} updater
+   * @param {{rejectConflict?: boolean}} [options] require an actual CAS success
    * @returns {Promise<object>} the server-confirmed doc
    */
-  const commitStrict = async (updater) => {
+  const commitStrict = async (updater, { rejectConflict = false } = {}) => {
     await flush()
     if (disposed) throw new Error('optimistic-queue-disposed')
     const gate = deferred()
@@ -336,6 +337,7 @@ export const createOptimisticQueue = ({ store, commit, notify = () => {}, t = (k
         trace('queue.strict.end', { ok: false, code: 'conflict' })
         store.dispatch('commit-conflict', { doc: result.doc, revision: result.revision })
         notify({ kind: 'error', message: t('banner.conflict') })
+        if (rejectConflict) throw asReported(new Error(result.message ?? 'conflict'), 'conflict')
         return result.doc
       }
       trace('queue.strict.end', { ok: false, code: result?.code ?? null })

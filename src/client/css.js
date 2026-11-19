@@ -1194,8 +1194,10 @@ export const CSS = `
   cursor: pointer;
 }
 .dsg-organize-close:hover { background: var(--dsw-alias-bg-layer-1, Canvas); color: var(--dsw-alias-label-primary, CanvasText); }
-.dsg-organize-content { flex: 1 1 auto; min-height: 0; }
+.dsg-organize-content { flex: 1 1 auto; min-height: 0; text-align: start; overflow-wrap: anywhere; }
 .dsg-organize-actions { flex-wrap: wrap; }
+.dsg-organize-actions > button { max-inline-size: 100%; white-space: normal; }
+.dsg-organize-editor { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
 .dsg-organize-title { font-size: var(--dsg-font-14, 14px); line-height: 20px; font-weight: 600; color: var(--dsw-alias-label-primary, CanvasText); }
 .dsg-organize-body { font-size: var(--dsg-font-13, 13px); line-height: 20px; color: var(--dsw-alias-label-secondary, CanvasText); white-space: pre-wrap; }
 .dsg-organize-hint { font-size: var(--dsg-font-11, 11px); line-height: 16px; color: var(--dsw-alias-label-secondary, CanvasText); }
@@ -1271,7 +1273,7 @@ export const CSS = `
 .dsg-organize-progress-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .dsg-organize-progress-indicator { display: inline-flex; flex: none; align-items: center; justify-content: center; color: var(--dsw-alias-state-business-primary, #4d6bfe); }
 .dsg-organize-progress-copy { display: flex; flex: 1 1 auto; flex-direction: column; gap: 2px; min-width: 0; }
-.dsg-organize-progress-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--dsg-font-13, 13px); line-height: 18px; font-weight: 600; color: var(--dsw-alias-label-primary, CanvasText); }
+.dsg-organize-progress-title { overflow-wrap: anywhere; font-size: var(--dsg-font-13, 13px); line-height: 18px; font-weight: 600; color: var(--dsw-alias-label-primary, CanvasText); }
 .dsg-organize-progress-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--dsg-font-11, 11px); line-height: 16px; color: var(--dsw-alias-label-secondary, CanvasText); }
 .dsg-organize-progress-track { position: relative; overflow: hidden; width: 100%; height: 3px; border-radius: 999px; background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, CanvasText 10%, transparent)); }
 .dsg-organize-progress-bar { width: 38%; height: 100%; border-radius: inherit; background: var(--dsw-alias-state-business-primary, #4d6bfe); animation: dsg-organize-progress 1.5s ease-in-out infinite; }

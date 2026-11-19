@@ -42,12 +42,12 @@ export const createDocumentSync = ({ store, api, queue, diag, onProfileUnavailab
    * action can never overwrite a newer optimistic drop with a stale snapshot.
    * `saving` stays unpublished for the same reason as 0.2.2 (no view consumer).
    */
-  const commitDoc = (nextDocOrUpdater) => {
+  const commitDoc = (nextDocOrUpdater, options) => {
     const run = commitTail.then(async () => {
       perfMark('commitDoc:start')
       try {
         perfMark('api:commit:start')
-        const committed = await queue.commitStrict(nextDocOrUpdater)
+        const committed = await queue.commitStrict(nextDocOrUpdater, options)
         perfMark('api:commit:end', { ok: true })
         perfMark('store:doc')
         if (typeof globalThis.requestAnimationFrame === 'function') {

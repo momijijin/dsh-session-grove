@@ -7,7 +7,6 @@ import {
   ORGANIZE_APPLY_PATH,
   ORGANIZE_CANCEL_PATH,
   ORGANIZE_ESTIMATE_PATH,
-  ORGANIZE_PLAN_PATH,
   ORGANIZE_STATUS_PATH,
   PROFILES_ACTIVATE_PATH,
   PROFILES_ARCHIVE_PATH,
@@ -399,55 +398,31 @@ test('organizeEstimate posts the documented body and returns estimate+counts', a
   assert.equal(fetchImpl.calls[0].init.method, 'POST')
 })
 
-test('organizePlan posts allowOverLimit/runId and returns the plan contract', async () => {
-  const fetchImpl = fakeFetch((url, init) => {
-    assert.equal(url, 'http://x/dsh-session-grove/organize/plan')
-    const payload = JSON.parse(init.body)
-    assert.equal(payload.allowOverLimit, true)
-    assert.equal(payload.runId, 'orgRun-1')
-    assert.equal(payload.currentSessionId, null, 'explicit null hints stay in the body')
-    return response(200, {
-      ok: true,
-      planId: 'plan-1',
-      snapshot: { profileId: 'default', docRevision: 5, capturedAt: 1 },
-      items: [
-        {
-          sessionId: 's1',
-          title: 'One',
-          updatedAt: 10,
-          current: true,
-          running: false,
-          confidence: 'high',
-          selected: true,
-          pending: false,
-          target: { kind: 'new', ref: 'n1' },
-          reason: 'fits',
-          warnings: [],
-        },
-      ],
-      groups: [{ ref: 'n1', name: 'New', parentId: null, sessionIds: ['s1'] }],
-      estimate: { calls: 1, inputTokens: 100, outputTokens: 20, totalTokens: 120, timeMs: 3000 },
-      usage: { calls: 1, inputTokens: 100, outputTokens: 20, totalTokens: 120, timeMs: 3000, source: 'actual' },
-      warnings: [{ code: 'merged-duplicate' }],
-    })
-  })
+test('background lifecycle uses distinct routes, a whitelisted start and no legacy fallback', async () => {
+  const base = 'http://x/dsh-session-grove/organize'
+  const input = { profileId: 'a & b', runId: 'id-1', ticket: 'ticket', confirmDeep: true, allowOverLimit: false }
+  const responses = [response(200, { ok: true, admission: { token: 'ticket', expiresAt: 100, hostEpoch: 'host' } }),
+    response(202, { ok: true, run: { runId: 'id-1', state: 'queued' } }),
+    response(200, { ok: true, run: null }), response(404, { ok: false, code: 'organize-run-not-found' }),
+    response(200, { ok: true, runId: 'id-1', planId: 'plan-1', items: [] }),
+    response(200, { ok: true, run: { runId: 'id-1', state: 'closed' } })]
+  const fetchImpl = fakeFetch(() => responses.shift())
   const api = createApi({ fetchImpl, baseURI: 'http://x/' })
-  const result = await api.organizePlan({
-    profileId: 'default',
-    mode: 'deep',
-    logic: { preset: '', text: '' },
-    allowOverLimit: true,
-    updatedAtById: {},
-    currentSessionId: null,
-    runId: 'orgRun-1',
-  })
-  assert.equal(result.ok, true)
-  assert.equal(result.planId, 'plan-1')
-  assert.equal(result.items[0].target.ref, 'n1')
-  assert.equal(result.groups[0].sessionIds[0], 's1')
-  assert.equal(result.usage.source, 'actual')
-  assert.deepEqual(result.warnings, [{ code: 'merged-duplicate' }])
-  assert.match(fetchImpl.calls[0].url, new RegExp(ORGANIZE_PLAN_PATH))
+  assert.equal((await api.organizeEstimate({ profileId: input.profileId, runId: input.runId, protocol: 'background-v1' })).admission.token, 'ticket')
+  assert.equal(typeof api.organizeStart, 'function')
+  assert.equal((await api.organizeStart({ ...input, modelSelection: { model: 'do not override' } })).status, 202)
+  assert.equal((await api.organizeRunStatus({ profileId: input.profileId })).run, null)
+  assert.equal((await api.organizeRunStatus(input)).code, 'organize-run-not-found')
+  assert.equal((await api.organizeRunResult(input)).planId, 'plan-1')
+  assert.equal((await api.organizeStop({ ...input, action: 'release' })).run.state, 'closed')
+  assert.deepEqual(fetchImpl.calls.map(({ url, init }) => [url, init.method, init.body === undefined ? null : JSON.parse(init.body)]), [
+    [`${base}/estimate`, 'POST', { profileId: 'a & b', runId: 'id-1', protocol: 'background-v1' }],
+    [`${base}/run/start`, 'POST', input],
+    [`${base}/run/status?profileId=a+%26+b`, 'GET', null],
+    [`${base}/run/status?profileId=a+%26+b&runId=id-1`, 'GET', null],
+    [`${base}/run/result?profileId=a+%26+b&runId=id-1`, 'GET', null],
+    [`${base}/cancel`, 'POST', { profileId: 'a & b', runId: 'id-1', action: 'release' }],
+  ])
 })
 
 test('organizeApply posts groups/assignments/allowChanged and returns the candidate doc', async () => {
@@ -531,24 +506,12 @@ test('organizeApply stale and llm failures keep their codes and reason/docRevisi
   assert.equal(expiredResult.code, API_ERRORS.ORGANIZE_PLAN_EXPIRED)
 })
 
-test('organizeCancel posts only the planId and is idempotent', async () => {
-  const fetchImpl = fakeFetch((url, init) => {
-    assert.equal(url, 'http://x/dsh-session-grove/organize/cancel')
-    assert.deepEqual(JSON.parse(init.body), { planId: 'plan-1' })
-    return response(200, { ok: true })
-  })
-  const result = await createApi({ fetchImpl, baseURI: 'http://x/' }).organizeCancel({ planId: 'plan-1' })
-  assert.equal(result.ok, true)
-  assert.match(fetchImpl.calls[0].url, new RegExp(ORGANIZE_CANCEL_PATH))
-})
-
 test('the organize surface never exposes a signal route', () => {
   for (const path of [
     LOAD_PATH,
     COMMIT_PATH,
     ORGANIZE_STATUS_PATH,
     ORGANIZE_ESTIMATE_PATH,
-    ORGANIZE_PLAN_PATH,
     ORGANIZE_APPLY_PATH,
     ORGANIZE_CANCEL_PATH,
   ]) {

@@ -137,9 +137,9 @@ export const DialogHost = ({ store, props, sessionsById }) => {
   useEffect(() => {
     if (!dialog) return undefined
     const dialogIsOrganize = dialogKind === 'organize'
-    // SPEC §3.12: closing the organize modal is a cancellation (confirm first
-    // while a run is in flight); never drop the dialog without releasing the
-    // lock/plan through the controller. The shell closes any open dialog from
+    // Closing the organize modal detaches observation and the local editor.
+    // Only its explicit stop action can cancel or discard the host run.
+    // Let the controller handle Escape: the shell closes any open dialog from
     // its own document-capture Escape listener and same-node listeners ignore
     // stopPropagation, so organize Escape is captured one level earlier on
     // window and stopped before the document listeners run. Non-organize

@@ -1,0 +1,218 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+const observerModule = () => import('../../src/client/organize-run-observer.js').catch((error) => {
+  if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
+  return {}
+})
+
+const defer = () => {
+  let resolve
+  const promise = new Promise((done) => { resolve = done })
+  return { promise, resolve }
+}
+const settle = async () => {
+  for (let index = 0; index < 16; index += 1) await Promise.resolve()
+}
+const target = { profileId: 'default', runId: 'org-run-1' }
+const run = (seq, extra = {}) => ({
+  ...target, hostEpoch: 'host-a', seq, state: 'running', stage: 'summary', updatedAt: seq,
+  progress: { total: 47, processed: seq, succeeded: seq, skipped: 0, retrying: 0, counts: {} },
+  usage: null, error: null, expiresAt: null, ...extra,
+})
+const response = (value) => ({ ok: true, status: 200, run: value })
+const notFound = { ok: false, status: 404, code: 'organize-run-not-found' }
+const ready = (seq, extra = {}) => run(seq, { state: 'ready', stage: 'preview', expiresAt: 900000, ...extra })
+
+const harness = async (overrides = {}) => {
+  const { createOrganizeRunObserver } = await observerModule()
+  assert.equal(typeof createOrganizeRunObserver, 'function', 'the read-only observer must exist')
+  let now = 0
+  let visible = true
+  let online = true
+  let signal = () => {}
+  const tasks = new Map()
+  const updates = []
+  const status = []
+  const results = []
+  let inFlight = 0
+  let max = 0
+  const observer = createOrganizeRunObserver({
+    api: {
+      async organizeRunStatus(input) {
+        status.push(input)
+        max = Math.max(max, ++inFlight)
+        try { return await (overrides.status?.(input, status.length) ?? response(run(status.length))) }
+        finally { inFlight -= 1 }
+      },
+      async organizeRunResult(input) {
+        results.push(input)
+        return overrides.result?.(input, results.length) ?? { ok: true, runId: input.runId, planId: 'preview' }
+      },
+    },
+    now: () => now,
+    timers: {
+      setTimeout(callback, delay) {
+        const key = Symbol()
+        tasks.set(key, { callback, at: now + delay })
+        return key
+      },
+      clearTimeout(key) { tasks.delete(key) },
+    },
+    connectivity: {
+      visible: () => visible,
+      online: () => online,
+      subscribe(listener) { signal = listener; return () => { signal = () => {} } },
+    },
+    storage: overrides.storage,
+    onUpdate: (update) => updates.push(update),
+  })
+  return {
+    observer, status, results, updates, max: () => max, last: () => updates.at(-1),
+    environment(change) {
+      if (change.visible !== undefined) visible = change.visible
+      if (change.online !== undefined) online = change.online
+      signal()
+    },
+    async tick(ms) {
+      now += ms
+      for (const [key, task] of tasks) {
+        if (task.at > now) continue
+        tasks.delete(key)
+        task.callback()
+      }
+      await settle()
+    },
+  }
+}
+
+test('recovers after reload without local pointer, including blocked storage', async () => {
+  for (const storage of [null, { getItem() { throw Error('blocked') }, setItem() { throw Error('blocked') } }]) {
+    const h = await harness({ storage, status: () => response(run(5)) })
+    h.observer.discover({ profileId: 'default' })
+    await settle()
+    assert.deepEqual(h.status, [{ profileId: 'default' }])
+    assert.equal(h.last().run.progress.processed, 5)
+    await h.tick(2000)
+    assert.deepEqual(h.status[1], target)
+    h.observer.dispose()
+  }
+})
+
+test('keeps last progress and uses 2s foreground, 10s backoff, and transition-only wakeups', async () => {
+  const h = await harness({ status: (_, n) => n === 2 ? { ok: false, code: 'network' } : response(run(n)) })
+  h.observer.watch(target)
+  await settle()
+  await h.tick(1999)
+  assert.equal(h.status.length, 1)
+  await h.tick(1)
+  assert.equal(h.status.length, 2)
+  assert.equal(h.last().connection, 'reconnecting')
+  assert.equal(h.last().run.progress.processed, 1)
+  await h.tick(9999)
+  assert.equal(h.status.length, 2)
+  await h.tick(1)
+  assert.equal(h.last().run.progress.processed, 3)
+  h.environment({ visible: false })
+  await h.tick(20000)
+  h.environment({ online: false })
+  h.environment({ visible: true })
+  await settle()
+  assert.equal(h.status.length, 3)
+  h.environment({ online: true })
+  await settle()
+  assert.equal(h.status.length, 4)
+  h.environment({ online: true, visible: true })
+  await settle()
+  assert.equal(h.status.length, 4)
+  h.observer.dispose()
+})
+
+test('owns only one in-flight status request and rejects stale seq after profile change', async () => {
+  const old = defer()
+  const h = await harness({ status: (input, n) => n === 1 ? old.promise : response(run(n === 2 ? 7 : 6, {
+    ...input, hostEpoch: 'host-b',
+  })) })
+  h.observer.watch(target)
+  h.observer.watch({ profileId: 'work', runId: 'org-run-2' })
+  h.environment({ visible: false })
+  h.environment({ visible: true })
+  await h.tick(20000)
+  assert.equal(h.status.length, 1)
+  old.resolve(response(run(99)))
+  await settle()
+  assert.equal(h.max(), 1)
+  assert.equal(h.last().run.profileId, 'work')
+  assert.equal(h.last().run.seq, 7)
+  await h.tick(2000)
+  assert.equal(h.last().run.seq, 7)
+  assert.equal(h.updates.some((update) => update.run?.seq === 99), false)
+  h.observer.dispose()
+})
+
+test('a new host epoch resets sequence but cannot install a stale awaiting result', async () => {
+  const old = defer()
+  const h = await harness({
+    status: (_, n) => response(n === 1 ? ready(42) : run(0, { hostEpoch: 'host-b', state: 'interrupted', stage: 'accepted' })),
+    result: () => old.promise,
+  })
+  h.observer.watch(target)
+  await settle()
+  assert.equal(h.results.length, 1)
+  await h.tick(2000)
+  assert.equal(h.last().run.state, 'interrupted')
+  old.resolve({ ok: true, runId: target.runId, planId: 'old-plan' })
+  await settle()
+  assert.equal(h.updates.some((update) => update.result?.planId === 'old-plan'), false)
+  await h.tick(20000)
+  assert.equal(h.status.length, 2)
+  h.observer.dispose()
+})
+
+test('ready caches one full result and observes a later terminal error regardless of state', async () => {
+  const error = { code: 'organize-run-io', stage: 'preview' }
+  const h = await harness({ status: (_, n) => response(n < 4 ? ready(n) : run(4, { state: 'cancelled', error })) })
+  h.observer.watch(target)
+  await settle()
+  assert.equal(h.last().result.planId, 'preview')
+  await h.tick(2000)
+  await h.tick(2000)
+  assert.equal(h.results.length, 1)
+  await h.tick(2000)
+  assert.deepEqual(h.last().run.error, error)
+  assert.equal(h.last().result, null)
+  h.observer.dispose()
+})
+
+test('retry authority is named 404 only, discovery falls through a dead local pointer', async () => {
+  const map = new Map()
+  const storage = { getItem: (key) => map.get(key), setItem: (key, value) => map.set(key, value), removeItem: (key) => map.delete(key) }
+  const first = await harness({ storage })
+  first.observer.watch(target)
+  await settle()
+  assert.deepEqual([...map.values()].map(JSON.parse), [target])
+  first.observer.dispose()
+  const second = await harness({ storage, status: (_, n) => n === 1 ? notFound : response(null) })
+  second.observer.discover({ profileId: 'default' })
+  await settle()
+  assert.deepEqual(second.status, [target, { profileId: 'default' }])
+  assert.equal(second.updates.some((update) => update.notFound === true), true)
+  assert.equal(second.last().run, null)
+  assert.equal(map.size, 0)
+  second.observer.dispose()
+})
+
+test('detach during result or status suppresses late writes and makes no further reads', async () => {
+  const pending = defer()
+  const h = await harness({ status: () => response(ready(1)), result: () => pending.promise })
+  h.observer.watch(target)
+  await settle()
+  assert.equal(h.results.length, 1)
+  h.observer.watch(null)
+  const count = h.updates.length
+  pending.resolve({ ok: true, runId: target.runId, planId: 'late' })
+  await h.tick(20000)
+  assert.equal(h.updates.length, count)
+  assert.equal(h.status.length, 1)
+  h.observer.dispose()
+})

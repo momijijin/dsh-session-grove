@@ -133,6 +133,7 @@ const okEstimate = (overrides = {}) => ({
   ok: true,
   estimate: { calls: 1, inputTokens: 100, outputTokens: 50, totalTokens: 150, timeMs: 2000 },
   counts: { eligibleTotal: 4, candidates: 4, empty: 0, unverified: 0, groups: 1 },
+  admission: { token: 'admission-secret', expiresAt: NOW + 900000, hostEpoch: 'host-fixture' },
   ...overrides,
 })
 
@@ -163,12 +164,27 @@ const appliedEntries = () => [
   { sessionId: 's-med', groupId: 'g-1' },
 ]
 
+const settleRun = async () => {
+  for (let index = 0; index < 24; index += 1) await Promise.resolve()
+}
+
+const makeRunStatus = ({ profileId, runId }, state, seq = 1, error = null) => ({
+  profileId, runId, state, seq, hostEpoch: 'host-fixture', stage: error?.stage ?? (state === 'ready' ? 'preview' : 'summary'),
+  updatedAt: NOW, progress: { total: 4, processed: 4, succeeded: 4, skipped: 0, retrying: 0, counts: okEstimate().counts },
+  usage: { calls: 1, inputTokens: 100, outputTokens: 50, totalTokens: 150, completeness: 'reported' },
+  error, expiresAt: state === 'ready' ? NOW + 900000 : null,
+})
+
 const createFakeApi = (overrides = {}) => {
+  let active = null
+  let seq = 0
+  let runState = overrides.runState ?? 'ready'
   const calls = []
   const handlers = {
     status: () => okStatus(),
     estimate: () => okEstimate(),
     plan: () => okPlan(),
+    start: (input) => ({ ok: true, status: 202, run: makeRunStatus(input, 'queued', 0) }),
     apply: () => ({
       ok: true,
       doc: appliedDoc(),
@@ -178,7 +194,7 @@ const createFakeApi = (overrides = {}) => {
       groups: [{ ref: 'n1', name: 'New One', parentId: null, sessionIds: ['s-high'] }],
       warnings: [],
     }),
-    cancel: () => ({ ok: true }),
+    stop: (input) => ({ ok: true, status: 200, run: makeRunStatus(input, input.action === 'cancel' ? 'cancelling' : 'closed', seq + 1) }),
     ...overrides,
   }
   const facade = {
@@ -198,17 +214,35 @@ const createFakeApi = (overrides = {}) => {
       calls.push({ name: 'estimate', payload })
       return handlers.estimate(payload)
     },
-    async organizePlan(payload) {
-      calls.push({ name: 'plan', payload })
-      return handlers.plan(payload)
+    async organizeStart(payload) {
+      calls.push({ name: 'start', payload })
+      active = { profileId: payload.profileId, runId: payload.runId }
+      runState = handlers.runState ?? 'ready'
+      return handlers.start(payload)
+    },
+    async organizeRunStatus(payload) {
+      calls.push({ name: 'run-status', payload })
+      if (handlers.runStatus) return handlers.runStatus(payload)
+      const matches = payload.runId ? active?.runId === payload.runId : ['queued', 'running', 'ready', 'cancelling', 'interrupted'].includes(runState)
+      if (active?.profileId === payload.profileId && matches) {
+        return { ok: true, status: 200, run: makeRunStatus(active, runState, ++seq, handlers.runError ?? null) }
+      }
+      return payload.runId ? { ok: false, status: 404, code: 'organize-run-not-found' } : { ok: true, status: 200, run: null }
+    },
+    async organizeRunResult(payload) {
+      calls.push({ name: 'result', payload })
+      const result = await handlers.plan(payload)
+      return { ...result, runId: payload.runId }
     },
     async organizeApply(payload) {
       calls.push({ name: 'apply', payload })
       return handlers.apply(payload)
     },
-    async organizeCancel(payload) {
-      calls.push({ name: 'cancel', payload })
-      return handlers.cancel(payload)
+    async organizeStop(payload) {
+      calls.push({ name: 'stop', payload })
+      const result = await handlers.stop(payload)
+      if (result.ok) runState = result.run.state
+      return result
     },
   }
   return facade
@@ -218,15 +252,21 @@ const createFakeLock = (overrides = {}) => {
   const calls = { phases: [], releases: 0, acquires: 0 }
   const lock = {
     calls,
-    held: true,
-    mine: true,
+    held: false,
+    mine: false,
     other: false,
     acquire: async () => {
       calls.acquires += 1
-      return overrides.acquire ? overrides.acquire() : true
+      if (lock.other || (overrides.acquire && !await overrides.acquire())) return false
+      lock.held = true
+      lock.mine = true
+      return true
     },
     release: () => {
+      if (!lock.mine) return false
       calls.releases += 1
+      lock.mine = false
+      lock.held = lock.other
       return true
     },
     setPhase: (phase) => {
@@ -242,7 +282,7 @@ const createFakeLock = (overrides = {}) => {
 }
 
 const createHarness = (options = {}) => {
-  const storage = options.storage ?? memoryStorage()
+  const storage = Object.hasOwn(options, 'storage') ? options.storage : memoryStorage()
   const store = createStore({ storage: null })
   store.dispatch('load-success', { doc: options.doc ?? baseDoc(), revision: 5, profileId: 'default' })
   const api = createFakeApi(options.api ?? {})
@@ -275,7 +315,9 @@ const createHarness = (options = {}) => {
     flush,
     t: (key, params) => (params ? `${key}|${JSON.stringify(params)}` : key),
     notify: (toast) => calls.notify.push(toast),
-    now: () => NOW,
+    now: options.now ?? (() => NOW),
+    timers: options.timers ?? { setTimeout() {}, clearTimeout() {} },
+    connectivity: options.connectivity,
     getCurrentSessionId: () => 's-high',
     getSessions: options.getSessions ?? sessionRows,
     lock,
@@ -297,12 +339,15 @@ const skipFirstUse = (harness) => {
 const openAndRefresh = async (harness) => {
   await harness.run.refreshStatus()
   assert.equal(harness.run.open(), true)
+  await settleRun()
 }
 
 const startQuick = async (harness) => {
   skipFirstUse(harness)
   await openAndRefresh(harness)
-  return harness.run.start()
+  const started = await harness.run.start()
+  await settleRun()
+  return started
 }
 
 const findItem = (snapshot, sessionId) => snapshot.preview.pending.find((item) => item.sessionId === sessionId) ??
@@ -444,12 +489,12 @@ test('mode and logic are editable only before a run and logic is remembered per 
 // ---------------------------------------------------------------------------
 // Start / confirm
 // ---------------------------------------------------------------------------
-test('quick start flushes, estimates, plans and lands in ready with the preview', async () => {
+test('quick start flushes, estimates, admits and reads the cached preview', async () => {
   const harness = createHarness()
   await startQuick(harness)
   assert.deepEqual(harness.calls.order, ['flush'])
-  const names = harness.api.calls.map((call) => call.name)
-  assert.deepEqual(names, ['status', 'status', 'estimate', 'plan'])
+  const names = harness.api.calls.filter((call) => call.name !== 'status').map((call) => call.name)
+  assert.deepEqual(names, ['run-status', 'estimate', 'start', 'run-status', 'result'])
   assert.equal(harness.run.getSnapshot().state, 'ready')
   assert.equal(harness.run.getSnapshot().plan.planId, 'plan-1')
   assert.deepEqual(harness.lock.calls.phases, ['estimating', 'running', 'preview'])
@@ -473,7 +518,7 @@ test('quick start flushes, estimates, plans and lands in ready with the preview'
   assert.deepEqual(plan.pending.map((item) => item.sessionId), ['s-low', 's-none'])
   assert.equal(plan.logicUsed, 'organize.logic.hint')
   assert.equal(harness.run.getSnapshot().canApply, true)
-  assert.equal(harness.run.getSnapshot().usage.source, 'estimated')
+  assert.equal(harness.run.getSnapshot().usage.completeness, 'reported')
 })
 
 test('updatedAtById stays within the request budget and excludes non-candidates', async () => {
@@ -502,12 +547,14 @@ test('a deep run stops at the confirmation gate and confirm sends allowOverLimit
   assert.equal(await harness.run.start(), true)
   assert.equal(harness.run.getSnapshot().state, 'confirming')
   assert.deepEqual(harness.run.getSnapshot().confirm, { deep: true, overLimit: false })
-  assert.equal(harness.api.calls.some((call) => call.name === 'plan'), false)
+  assert.equal(harness.api.calls.some((call) => call.name === 'start'), false)
   assert.equal(await harness.run.confirm(), true)
+  await settleRun()
   assert.equal(harness.run.getSnapshot().state, 'ready')
-  const planPayload = harness.api.calls.find((call) => call.name === 'plan').payload
+  const planPayload = harness.api.calls.find((call) => call.name === 'start').payload
   assert.equal(planPayload.allowOverLimit, false)
-  assert.equal(planPayload.mode, 'deep')
+  assert.equal(planPayload.confirmDeep, true)
+  assert.equal(planPayload.ticket, 'admission-secret')
 })
 
 const pickerCatalog = () => ({ ok: true, selection: { provider: 'first', model: 'basic' }, catalog: { groups: [
@@ -532,7 +579,9 @@ test('organize pins the selected model and effort through estimate and confirmat
   assert.deepEqual(harness.api.calls.find((call) => call.name === 'estimate').payload.modelSelection, selected)
   assert.equal(harness.run.setModel('first', 'basic'), false)
   await harness.run.confirm()
-  assert.deepEqual(harness.api.calls.find((call) => call.name === 'plan').payload.modelSelection, selected)
+  const payload = harness.api.calls.find((call) => call.name === 'start').payload
+  assert.deepEqual(payload, { profileId: 'default', runId: 'orgRun-1', ticket: 'admission-secret', confirmDeep: true, allowOverLimit: false })
+  assert.deepEqual(harness.run.getSnapshot().model, selected)
 })
 
 test('organize waits for the user when the original model is not routable', async () => {
@@ -556,7 +605,7 @@ test('the 100k gate combines with the mode confirmation and passes allowOverLimi
   assert.deepEqual(quick.run.getSnapshot().confirm, { deep: false, overLimit: true })
   assert.equal(quick.run.getSnapshot().overLimit, true)
   await quick.run.confirm()
-  assert.equal(quick.api.calls.find((call) => call.name === 'plan').payload.allowOverLimit, true)
+  assert.equal(quick.api.calls.find((call) => call.name === 'start').payload.allowOverLimit, true)
 
   const deep = createHarness({ api: { estimate: () => over } })
   deep.run.setMode('deep')
@@ -565,29 +614,24 @@ test('the 100k gate combines with the mode confirmation and passes allowOverLimi
   await deep.run.start()
   assert.deepEqual(deep.run.getSnapshot().confirm, { deep: true, overLimit: true })
   await deep.run.confirm()
-  assert.equal(deep.api.calls.find((call) => call.name === 'plan').payload.allowOverLimit, true)
+  assert.equal(deep.api.calls.find((call) => call.name === 'start').payload.allowOverLimit, true)
 })
 
-test('a plan with no candidates is a normal empty preview and can never apply', async () => {
-  const emptyEstimate = okEstimate({
-    estimate: { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, timeMs: 0 },
-    counts: { eligibleTotal: 2, candidates: 0, empty: 2, unverified: 0, groups: 1 },
-  })
-  const emptyPlan = okPlan({ planId: null, items: [], groups: [], estimate: emptyEstimate.estimate })
-  const harness = createHarness({ api: { estimate: () => emptyEstimate, plan: () => emptyPlan } })
+test('an empty host run never fetches or applies a preview', async () => {
+  const harness = createHarness({ api: { runState: 'empty' } })
   await startQuick(harness)
-  const snapshot = harness.run.getSnapshot()
-  assert.equal(snapshot.state, 'ready')
-  assert.equal(snapshot.preview.empty, true)
-  assert.equal(snapshot.canApply, false)
+  assert.equal(harness.run.getSnapshot().state, 'empty')
+  assert.equal(harness.run.getSnapshot().plan, null)
+  assert.equal(harness.run.getSnapshot().canApply, false)
   assert.equal(await harness.run.apply(), false)
+  assert.equal(harness.api.calls.some((call) => call.name === 'result' || call.name === 'stop'), false)
   assert.equal(harness.calls.commit, 0)
-  assert.equal(harness.calls.flush, 1, 'only the plan-time flush ran')
 })
 
 // ---------------------------------------------------------------------------
 // Preview editing
 // ---------------------------------------------------------------------------
+
 test('confidence defaults: high/medium selected, low pending; current/running are badges only', async () => {
   const harness = createHarness()
   await startQuick(harness)
@@ -843,7 +887,7 @@ test('apply refuses to start the POST when a local write moved the plan revision
   assert.equal(harness.api.calls.some((call) => call.name === 'apply'), false)
 })
 
-test('a server organize-stale discards the plan, releases the lock and asks for regeneration', async () => {
+test('a server organize-stale invalidates the preview without releasing the host or editor', async () => {
   const stale = { ok: false, code: 'organize-stale', status: 409, docRevision: 6 }
   const harness = createHarness({ api: { apply: () => stale } })
   await startQuick(harness)
@@ -854,7 +898,8 @@ test('a server organize-stale discards the plan, releases the lock and asks for 
   assert.equal(snapshot.error.stage, 'apply')
   assert.equal(snapshot.plan, null)
   assert.equal(snapshot.canApply, false)
-  assert.equal(harness.lock.calls.releases, 1)
+  assert.equal(harness.lock.calls.releases, 0)
+  assert.equal(harness.api.calls.some((call) => call.name === 'stop'), false)
   assert.equal(harness.calls.commit, 0)
   assert.equal(harness.undo.getSnapshot(), null)
 })
@@ -934,7 +979,8 @@ test('apply re-reads the baseline after its own flush and fails when that flush 
   assert.equal(harness.api.calls.some((call) => call.name === 'apply'), false)
   assert.equal(harness.calls.commit, 0)
   assert.equal(harness.undo.getSnapshot(), null)
-  assert.equal(harness.lock.calls.releases, 1)
+  assert.equal(harness.lock.calls.releases, 0)
+  assert.equal(harness.api.calls.some((call) => call.name === 'stop'), false)
 })
 
 test('apply cannot run outside ready and never writes when nothing is selected', async () => {
@@ -948,76 +994,40 @@ test('apply cannot run outside ready and never writes when nothing is selected',
 // ---------------------------------------------------------------------------
 // Cancel / close
 // ---------------------------------------------------------------------------
-test('closing the preview asks for confirmation, then cancels the plan and releases the lock', async () => {
-  const harness = createHarness()
-  await startQuick(harness)
-  assert.equal(harness.run.requestClose(), false)
-  assert.equal(harness.run.getSnapshot().cancelPrompt, true)
-  assert.equal(harness.run.getSnapshot().state, 'ready')
-  assert.equal(harness.run.dismissCancel(), true)
-  assert.equal(harness.run.getSnapshot().cancelPrompt, false)
-  assert.equal(harness.run.getSnapshot().state, 'ready', 'dismissing keeps the preview alive')
-  assert.notEqual(harness.run.getSnapshot().plan, null)
-  assert.equal(harness.run.requestClose(), false)
-  assert.equal(harness.run.confirmCancel(), true)
-  assert.equal(harness.run.getSnapshot().state, 'cancelled')
-  assert.equal(harness.run.getSnapshot().open, false)
-  assert.equal(harness.store.getSnapshot().dialog, null)
-  assert.equal(harness.lock.calls.releases, 1)
-  const cancel = harness.api.calls.find((call) => call.name === 'cancel')
-  assert.deepEqual(cancel.payload, { planId: 'plan-1' })
-  assert.equal(harness.calls.commit, 0)
+test('closing a preview detaches, and only explicit discard releases it', async () => {
+  const h = createHarness()
+  await startQuick(h)
+  assert.equal(h.run.requestClose(), true)
+  assert.equal(h.api.calls.some((call) => call.name === 'stop'), false)
+  assert.equal(h.lock.calls.releases, 1)
+  assert.equal(h.run.open(), true)
+  await settleRun()
+  assert.equal(h.run.getSnapshot().state, 'ready')
+  assert.equal(h.run.requestStop(), true)
+  assert.equal(h.run.getSnapshot().cancelPrompt, 'release')
+  assert.equal(h.run.dismissCancel(), true)
+  assert.equal(h.api.calls.some((call) => call.name === 'stop'), false)
+  assert.equal(h.run.requestStop(), true)
+  assert.equal(await h.run.confirmCancel(), true)
+  await settleRun()
+  assert.equal(h.run.getSnapshot().state, 'closed')
+  assert.deepEqual(h.api.calls.find((call) => call.name === 'stop').payload, { profileId: 'default', runId: 'orgRun-1', action: 'release' })
+  assert.equal(h.calls.commit, 0)
 })
 
-test('the estimating state is observable and close asks for confirmation before the estimate lands', async () => {
-  const harness = createHarness({
-    api: {
-      estimate: () =>
-        new Promise(() => {
-          /* never settles: hold the machine in estimating */
-        }),
-    },
-  })
+test('closing during estimate detaches and fences a late admission ticket', async () => {
+  let resolveEstimate
+  const harness = createHarness({ api: { estimate: () => new Promise((resolve) => { resolveEstimate = resolve }) } })
   skipFirstUse(harness)
   await openAndRefresh(harness)
-  void harness.run.start()
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  const starting = harness.run.start()
+  await settleRun()
   assert.equal(harness.run.getSnapshot().state, 'estimating')
-  assert.equal(harness.run.requestClose(), false)
-  assert.equal(harness.run.getSnapshot().cancelPrompt, true)
-  assert.equal(harness.run.confirmCancel(), true)
-  assert.equal(harness.run.getSnapshot().state, 'cancelled')
+  assert.equal(harness.run.requestClose(), true)
+  resolveEstimate(okEstimate())
+  assert.equal(await starting, false)
+  assert.equal(harness.api.calls.some((call) => call.name === 'start' || call.name === 'stop'), false)
   assert.equal(harness.lock.calls.releases, 1)
-})
-
-test('closing a running run needs the two-step confirmation and writes nothing', async () => {  let releasePlan
-  const harness = createHarness({
-    api: {
-      plan: () =>
-        new Promise((resolve) => {
-          releasePlan = () => resolve(okPlan())
-        }),
-    },
-  })
-  skipFirstUse(harness)
-  await openAndRefresh(harness)
-  const startPromise = harness.run.start()
-  await new Promise((resolve) => setTimeout(resolve, 0))
-  assert.equal(harness.run.getSnapshot().state, 'running')
-  assert.equal(harness.run.requestClose(), false)
-  assert.equal(harness.run.getSnapshot().cancelPrompt, true)
-  assert.equal(harness.run.getSnapshot().state, 'running')
-  assert.equal(harness.run.dismissCancel(), true)
-  assert.equal(harness.run.getSnapshot().cancelPrompt, false)
-  assert.equal(harness.run.requestClose(), false)
-  assert.equal(harness.run.confirmCancel(), true)
-  assert.equal(harness.run.getSnapshot().state, 'cancelled')
-  assert.equal(harness.lock.calls.releases, 1)
-  releasePlan()
-  await startPromise
-  assert.equal(harness.run.getSnapshot().state, 'cancelled', 'the late plan response is ignored')
-  assert.equal(harness.run.getSnapshot().plan, null)
-  assert.equal(harness.calls.commit, 0)
 })
 
 test('closing while applying is refused and closing a done run keeps the terminal state', async () => {
@@ -1031,10 +1041,10 @@ test('closing while applying is refused and closing a done run keeps the termina
   })
   await startQuick(applying)
   void applying.run.apply()
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  await settleRun()
   assert.equal(applying.run.getSnapshot().state, 'applying')
   assert.equal(applying.run.requestClose(), false)
-  assert.equal(applying.run.confirmCancel(), true, 'confirmCancel still force-closes nothing else')
+  assert.equal(await applying.run.confirmCancel(), false, 'there is no live cancellation confirmation')
   assert.equal(applying.calls.commit, 0)
 
   const done = createHarness()
@@ -1073,6 +1083,7 @@ test('starting a new run drops the previous undo snapshot (spec §3.11)', async 
   assert.notEqual(harness.undo.getSnapshot(), null)
   assert.equal(harness.run.requestClose(), true)
   assert.equal(harness.run.open(), true)
+  await settleRun()
   assert.equal(await harness.run.start(), true)
   assert.equal(harness.undo.getSnapshot(), null)
 })
@@ -1127,13 +1138,13 @@ test('LLM failures map credential/sign-in/auth/quota/parse/partial/unknown reaso
   ]
   for (const [reason, key] of reasons) {
     const harness = createHarness({
-      api: { plan: () => ({ ok: false, code: 'organize-llm-failed', status: 502, reason }) },
+      api: { runState: 'failed', runError: { code: 'organize-llm-failed', reason, stage: 'summary' } },
     })
     await startQuick(harness)
     const snapshot = harness.run.getSnapshot()
     assert.equal(snapshot.state, 'failed', reason)
     assert.equal(snapshot.error.key, key, reason)
-    assert.equal(snapshot.error.stage, 'model', reason)
+    assert.equal(snapshot.error.stage, 'summary', reason)
     assert.equal(snapshot.error.params?.reason, reason)
     if (reason === 'partial') {
       assert.deepEqual(snapshot.error.params, { n: 4, reason: 'partial' })
@@ -1143,14 +1154,14 @@ test('LLM failures map credential/sign-in/auth/quota/parse/partial/unknown reaso
 
 test('a truncated LLM failure gets a dedicated message and detail flag', async () => {
   const harness = createHarness({
-    api: { plan: () => ({ ok: false, code: 'organize-llm-failed', status: 502, reason: 'format', truncated: true }) },
+    api: { runState: 'failed', runError: { code: 'organize-llm-failed', reason: 'truncated', stage: 'cluster' } },
   })
   await startQuick(harness)
   const snapshot = harness.run.getSnapshot()
   assert.equal(snapshot.state, 'failed')
   assert.equal(snapshot.error.key, 'organize.failed.truncated')
-  assert.deepEqual(snapshot.error.params, { reason: 'format', truncated: true })
-  assert.equal(snapshot.error.stage, 'model')
+  assert.deepEqual(snapshot.error.params, { reason: 'truncated', truncated: true })
+  assert.equal(snapshot.error.stage, 'cluster')
 })
 
 test('deep organize-too-large falls back to the generic failure body', async () => {
@@ -1161,6 +1172,7 @@ test('deep organize-too-large falls back to the generic failure body', async () 
   await startQuick(harness)
   assert.equal(harness.run.getSnapshot().state, 'confirming')
   await harness.run.confirm()
+  await settleRun()
   assert.equal(harness.run.getSnapshot().state, 'failed')
   assert.equal(harness.run.getSnapshot().error.key, 'organize.failed.body')
 })
@@ -1180,54 +1192,22 @@ test('a plan organize-stale returns to the start page with a regenerate hint', a
 // ---------------------------------------------------------------------------
 // Run id (spec §3.4.1): one id per dialog, reused by failed-page retries
 // ---------------------------------------------------------------------------
-test('a failed deep plan retry reuses the runId so the host summary cache survives', async () => {
-  let planCalls = 0
-  const harness = createHarness({
-    api: {
-      plan: () => {
-        planCalls += 1
-        return planCalls === 1
-          ? { ok: false, code: 'organize-llm-failed', status: 502, reason: 'timeout' }
-          : okPlan()
-      },
-    },
-  })
-  harness.run.setMode('deep')
-  skipFirstUse(harness)
-  await openAndRefresh(harness)
-  assert.equal(await harness.run.start(), true)
-  assert.equal(harness.run.getSnapshot().state, 'confirming')
-  assert.equal(await harness.run.confirm(), false)
-  assert.equal(harness.run.getSnapshot().state, 'failed')
-  const firstPlan = harness.api.calls.find((call) => call.name === 'plan')
-  assert.match(firstPlan.payload.runId, /^orgRun-/)
-  // The failed page retry goes through start() again; deep mode confirms first.
-  assert.equal(await harness.run.start(), true)
-  assert.equal(harness.run.getSnapshot().state, 'confirming')
-  assert.equal(await harness.run.confirm(), true)
-  const plans = harness.api.calls.filter((call) => call.name === 'plan')
-  assert.equal(plans.length, 2)
-  assert.equal(plans[1].payload.runId, firstPlan.payload.runId, 'a retry must keep the runId')
-  assert.equal(harness.run.getSnapshot().state, 'ready')
-})
-
-test('closing and reopening the dialog mints a new runId', async () => {
-  const harness = createHarness()
-  await startQuick(harness)
-  const firstPlan = harness.api.calls.find((call) => call.name === 'plan')
-  assert.match(firstPlan.payload.runId, /^orgRun-/)
-  assert.equal(harness.run.requestClose(), false, 'the preview needs the cancel confirmation')
-  assert.equal(harness.run.confirmCancel(), true)
-  assert.equal(harness.run.open(), true)
-  assert.equal(await harness.run.start(), true)
-  const plans = harness.api.calls.filter((call) => call.name === 'plan')
-  assert.equal(plans.length, 2)
-  assert.notEqual(plans[1].payload.runId, firstPlan.payload.runId, 'a reopened dialog is a new run')
+test('reopening a rejected or detached run is observation, not another admission', async () => {
+  const h = createHarness({ api: { runState: 'running' } })
+  await startQuick(h)
+  const start = h.api.calls.find((call) => call.name === 'start')
+  assert.equal(h.run.requestClose(), true)
+  assert.equal(h.run.open(), true)
+  await settleRun()
+  assert.equal(h.run.getSnapshot().run.runId, start.payload.runId)
+  assert.equal(await h.run.start(), false)
+  assert.equal(h.api.calls.filter((call) => call.name === 'start').length, 1)
 })
 
 // ---------------------------------------------------------------------------
 // Time buckets
 // ---------------------------------------------------------------------------
+
 test('the time preset sends the four fixed buckets for locally eligible sessions only', async () => {
   const harness = createHarness()
   harness.run.setLogic({ preset: 'time', text: '' })
@@ -1244,8 +1224,8 @@ test('the time preset sends the four fixed buckets for locally eligible sessions
   assert.equal('s-archived' in buckets, false)
   assert.equal('s-subagent' in buckets, false)
   assert.equal('s-blank' in buckets, false)
-  const plan = harness.api.calls.find((call) => call.name === 'plan').payload
-  assert.deepEqual(plan.logic.timeBuckets, buckets)
+  const start = harness.api.calls.find((call) => call.name === 'start').payload
+  assert.equal(Object.hasOwn(start, 'logic'), false, 'the ticket binds the estimated buckets')
 })
 
 test('a host timeBuckets rejection retries once without the buckets', async () => {
@@ -1268,6 +1248,7 @@ test('a host timeBuckets rejection retries once without the buckets', async () =
   assert.equal(estimates.length, 2)
   assert.notEqual(estimates[0].payload.logic.timeBuckets, undefined)
   assert.equal(estimates[1].payload.logic.timeBuckets, undefined)
+  await settleRun()
   assert.equal(harness.run.getSnapshot().state, 'ready')
 })
 
@@ -1285,7 +1266,7 @@ test('applyEpoch closes the dialog, clears plan/undo and releases the lock', asy
   assert.equal(snapshot.open, false)
   assert.equal(snapshot.plan, null)
   assert.equal(harness.store.getSnapshot().dialog, null)
-  assert.equal(harness.lock.calls.releases, 2, 'one apply release plus one epoch release')
+  assert.equal(harness.lock.calls.releases, 1, 'the editor was already released by apply')
   assert.equal(harness.undo.getSnapshot(), null)
 })
 
@@ -1307,6 +1288,7 @@ test('subscribe notifies on controller changes and returns an unsubscribe', asyn
   const unsubscribe = harness.run.subscribe((snapshot) => seen.push(snapshot.state))
   await openAndRefresh(harness)
   await harness.run.start()
+  await settleRun()
   assert.ok(seen.includes('idle'))
   assert.ok(seen.includes('ready'))
   unsubscribe()
@@ -1326,22 +1308,24 @@ test('a stolen expired lock notifies once and a failed acquire keeps the failure
   assert.equal(await denied.run.start(), false)
   const snapshot = denied.run.getSnapshot()
   assert.equal(snapshot.state, 'failed')
-  assert.equal(snapshot.error.key, 'organize.lock.heldByOther')
+  assert.equal(snapshot.error.key, 'organize.run.editorUnavailable')
 })
 
-test('regenerate discards the cached plan and starts a fresh run', async () => {
-  const harness = createHarness()
-  await startQuick(harness)
-  const firstPlan = harness.api.calls.find((call) => call.name === 'plan')
-  assert.equal(await harness.run.regenerate(), true)
-  assert.equal(harness.run.getSnapshot().state, 'ready')
-  const cancels = harness.api.calls.filter((call) => call.name === 'cancel')
-  assert.equal(cancels.length, 1)
-  const plans = harness.api.calls.filter((call) => call.name === 'plan')
-  assert.equal(plans.length, 2)
-  assert.notEqual(plans[1].payload.runId, firstPlan.payload.runId, 'regenerate is an explicit new run')
-  assert.equal(harness.lock.calls.releases, 1, 'the old lock is released before re-acquiring')
-  assert.equal(harness.lock.calls.acquires, 2)
+test('regenerating an existing preview first confirms release and does not automatically post', async () => {
+  const h = createHarness()
+  await startQuick(h)
+  assert.equal(h.run.regenerate(), true)
+  assert.equal(h.run.getSnapshot().cancelPrompt, 'release')
+  assert.equal(h.api.calls.filter((call) => call.name === 'start').length, 1)
+  assert.equal(await h.run.confirmCancel(), true)
+  await settleRun()
+  assert.equal(h.run.getSnapshot().state, 'closed')
+  assert.equal(h.api.calls.filter((call) => call.name === 'start').length, 1)
+  assert.equal(await h.run.start(), true)
+  await settleRun()
+  const posts = h.api.calls.filter((call) => call.name === 'start')
+  assert.equal(posts.length, 2)
+  assert.notEqual(posts[0].payload.runId, posts[1].payload.runId)
 })
 
 test('an unavailable status blocks start before any HTTP/mutation', async () => {
@@ -1352,6 +1336,169 @@ test('an unavailable status blocks start before any HTTP/mutation', async () => 
   assert.equal(harness.api.calls.filter((call) => call.name !== 'status').length, 0)
   assert.equal(harness.calls.flush, 0)
   assert.equal(harness.lock.calls.acquires, 0)
+})
+
+test('loses start ACK but reads the same job without re-posting it', async () => {
+  const harness = createHarness({ api: { start: () => ({ ok: false, code: 'network' }) } })
+  await startQuick(harness)
+  const posts = harness.api.calls.filter((call) => call.name === 'start')
+  const reads = harness.api.calls.filter((call) => call.name === 'run-status' && call.payload.runId)
+  assert.equal(posts.length, 1)
+  assert.deepEqual(reads[0].payload, { profileId: 'default', runId: posts[0].payload.runId })
+  assert.equal(harness.run.getSnapshot().plan.planId, 'plan-1')
+  assert.equal(harness.run.getSnapshot().error, null)
+  assert.equal(harness.api.calls.filter((call) => call.name === 'result').length, 1)
+  harness.run.dispose()
+})
+
+test('a held start response does not block reads of the accepted run', async () => {
+  const h = createHarness({ api: { start: () => new Promise(() => {}) } })
+  skipFirstUse(h)
+  await openAndRefresh(h)
+  void h.run.start()
+  await settleRun()
+  assert.equal(h.run.getSnapshot().state, 'ready')
+  assert.equal(h.api.calls.filter((call) => call.name === 'start').length, 1)
+  assert.equal(h.api.calls.filter((call) => call.name === 'result').length, 1)
+})
+
+test('an uncertain start needs authoritative named not-found and a manual exact admission replay', async () => {
+  const harness = createHarness({ api: {
+    start: () => ({ ok: false, code: 'network' }),
+    runStatus: (input) => input.runId ? { ok: false, code: 'organize-run-not-found', status: 404 } : { ok: true, run: null },
+  } })
+  await startQuick(harness)
+  assert.equal(harness.run.getSnapshot().state, 'retry-admission')
+  assert.equal(await harness.run.start(), false)
+  assert.equal(harness.run.setLogic({ preset: 'topic' }), false)
+  const output = () => harness.api.calls.filter((call) => call.name === 'start').map((call) => call.payload)
+  assert.equal(output().length, 1)
+  await harness.run.confirm()
+  assert.equal(output().length, 2)
+  assert.deepEqual(output()[0], output()[1])
+  harness.run.dispose()
+})
+
+test('an inconclusive status cannot unlock either exact replay or replacement admission', async () => {
+  const h = createHarness({ api: {
+    start: () => ({ ok: false, code: 'network' }),
+    runStatus: (input) => input.runId ? { ok: false, code: 'not-json', status: 404 } : { ok: true, run: null },
+  } })
+  await startQuick(h)
+  assert.notEqual(h.run.getSnapshot().state, 'retry-admission')
+  assert.equal(await h.run.confirm(), false)
+  assert.equal(await h.run.start(), false)
+  assert.equal(h.api.calls.filter((call) => call.name === 'start').length, 1)
+})
+
+test('dispose does not cancel and explicit cancel does', async () => {
+  const harness = createHarness({ api: { runState: 'running' } })
+  await startQuick(harness)
+  assert.equal(harness.run.getSnapshot().run.state, 'running')
+  assert.equal(harness.run.requestClose(), true)
+  assert.equal(harness.api.calls.some((call) => call.name === 'stop'), false)
+  assert.equal(harness.run.open(), true)
+  await settleRun()
+  assert.equal(harness.run.requestStop(), true)
+  assert.equal(await harness.run.confirmCancel(), true)
+  assert.deepEqual(harness.api.calls.find((call) => call.name === 'stop').payload, {
+    profileId: 'default', runId: harness.api.calls.find((call) => call.name === 'start').payload.runId, action: 'cancel',
+  })
+  await settleRun()
+  assert.equal(harness.run.getSnapshot().run.state, 'cancelling')
+  harness.run.dispose()
+  assert.equal(harness.api.calls.filter((call) => call.name === 'stop').length, 1)
+})
+
+test('failed apply never releases and successful CAS stays pinned when release fails', async () => {
+  const failing = createHarness()
+  await startQuick(failing)
+  failing.calls.commitOverride = () => Object.assign(Error('conflict'), { code: 'conflict' })
+  assert.equal(await failing.run.apply(), false)
+  assert.equal(failing.calls.commit, 1)
+  assert.equal(failing.api.calls.some((call) => call.name === 'stop'), false)
+  assert.equal(failing.undo.getSnapshot(), null)
+  failing.run.dispose()
+
+  const completed = createHarness({ api: { stop: () => ({ ok: false, code: 'network' }) } })
+  await startQuick(completed)
+  assert.deepEqual(await Promise.all([completed.run.apply(), completed.run.apply()]), [true, false])
+  assert.equal(completed.run.getSnapshot().state, 'done')
+  assert.equal(await completed.run.apply(), false)
+  completed.run.requestClose()
+  assert.equal(completed.run.open(), true)
+  await settleRun()
+  assert.equal(completed.run.getSnapshot().state, 'done')
+  assert.equal(await completed.run.apply(), false)
+  assert.equal(completed.calls.commit, 1)
+  assert.equal(completed.api.calls.filter((call) => call.name === 'stop').length, 1)
+  completed.run.dispose()
+})
+
+test('a confirmed CAS returns done while the release response is still pending', async () => {
+  const h = createHarness({ api: { stop: () => new Promise(() => {}) } })
+  await startQuick(h)
+  let outcome
+  void h.run.apply().then((value) => { outcome = value })
+  await settleRun()
+  assert.equal(outcome, true)
+  assert.equal(h.run.getSnapshot().state, 'done')
+  assert.equal(await h.run.apply(), false)
+  assert.equal(h.calls.commit, 1)
+})
+
+test('no ticket after reload requires fresh confirmation even for quick mode', async () => {
+  const old = createHarness({ api: {
+    start: () => ({ ok: false, code: 'network' }),
+    runStatus: (input) => input.runId ? { ok: false, code: 'network' } : { ok: true, run: null },
+  } })
+  await startQuick(old)
+  old.run.dispose()
+  const next = createHarness({ storage: old.storage })
+  await openAndRefresh(next)
+  assert.equal(next.run.getSnapshot().state, 'missing')
+  assert.equal(await next.run.start(), true)
+  assert.equal(next.run.getSnapshot().state, 'confirming')
+  assert.equal(next.api.calls.some((call) => call.name === 'start'), false)
+})
+
+test('a foreign editor and disabled capability never block read-only discovery', async () => {
+  const lock = createFakeLock()
+  lock.held = lock.other = true
+  const h = createHarness({ storage: null, lock, api: {
+    status: () => okStatus({ enabled: false, available: false }),
+    runStatus: (input) => ({ ok: true, run: makeRunStatus({ ...input, runId: 'foreign' }, 'ready') }),
+  } })
+  await h.run.refreshStatus()
+  assert.equal(h.run.entry().disabled, true)
+  assert.equal(h.run.open({ observeOnly: true }), true)
+  await settleRun()
+  assert.equal(h.run.getSnapshot().state, 'ready')
+  assert.equal(h.run.getSnapshot().canEdit, false)
+  assert.equal(h.run.toggleItem('s-high'), false)
+  assert.equal(await h.run.apply(), false)
+  assert.equal(h.lock.calls.acquires, 0)
+  lock.held = lock.other = false
+  assert.equal(await h.run.claimEditor(), true)
+  assert.equal(h.run.toggleItem('s-high'), true)
+})
+
+test('budget failures use specific codes and retain terminal usage, even on cancelled', async () => {
+  const h = createHarness({ api: { runState: 'cancelled', runError: {
+    code: 'organize-too-large', reason: 'model-budget-exceeded', stage: 'cluster',
+  } } })
+  await startQuick(h)
+  assert.equal(h.run.getSnapshot().state, 'cancelled')
+  assert.equal(h.run.getSnapshot().error.key, 'organize.failed.budgetExceeded')
+  assert.equal(h.run.getSnapshot().error.stage, 'cluster')
+  assert.equal(h.run.getSnapshot().usage.completeness, 'reported')
+  assert.equal(h.api.calls.filter((call) => call.name === 'start').length, 1)
+  const noBudget = createHarness({ api: { estimate: () => ({
+    ok: false, code: 'organize-unavailable', reason: 'model-budget-unavailable',
+  }) } })
+  await startQuick(noBudget)
+  assert.equal(noBudget.run.getSnapshot().error.key, 'organize.failed.budgetUnavailable')
+  assert.equal(noBudget.api.calls.some((call) => call.name === 'start'), false)
 })
 
 test('the controller module is React-free and only the lock key is read from storage helpers', () => {

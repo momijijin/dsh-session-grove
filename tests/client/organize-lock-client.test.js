@@ -283,6 +283,17 @@ test('dispose releases the lock and removes both listeners', async () => {
   assert.equal(await harness.lock.acquire('default'), false, 'a disposed lock cannot be acquired')
 })
 
+test('a delayed heartbeat and phase change never overwrite a replacement editor', async () => {
+  const h = createHarness()
+  await h.lock.acquire('default')
+  const foreign = { ...h.record(), token: 'replacement', windowId: 'another-window' }
+  h.storage.setItem(ORGANIZE_LOCK_KEY, JSON.stringify(foreign))
+  h.intervals[0].handler()
+  assert.deepEqual(h.record(), foreign)
+  assert.equal(h.lock.setPhase('applying'), false)
+  assert.equal(h.lock.getSnapshot().mine, false)
+})
+
 test('a blocked storage degrades to a single-window lock', async () => {
   const lock = createOrganizeLock({
     storage: {
