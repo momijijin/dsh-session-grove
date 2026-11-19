@@ -117,11 +117,10 @@ const legalizeParents = (groups, doc) => {
  * Rule 9: merge new groups by normalized name, then into existing
  * non-archived groups (same parent first, otherwise the first in doc order).
  * A name that exists only on archived groups stays a new group with an
- * `archived-skip` warning. Returns the surviving groups plus a flattened
- * `remap` (`ref -> existing group id | surviving ref`) used to rewrite
- * assignments.
+ * `archived-skip` warning. Returns the survivors and the legacy string remap.
+ * Apply uses `onRemap` to distinguish persisted IDs from draft ref edges.
  */
-const mergeDuplicateGroups = (groups, doc) => {
+const mergeDuplicateGroups = (groups, doc, onRemap) => {
   const source = asDoc(doc)
   const existingGroups = source.groups
   const promptIds = new Set(promptGroups(source).map((group) => group.id))
@@ -148,6 +147,7 @@ const mergeDuplicateGroups = (groups, doc) => {
     const firstRef = byName.get(name)
     if (firstRef !== undefined) {
       remap[ref] = firstRef
+      onRemap?.(ref, { kind: 'new', ref: firstRef })
       warnings.push({ code: 'merged-duplicate', ref })
       continue
     }
@@ -159,6 +159,7 @@ const mergeDuplicateGroups = (groups, doc) => {
       const sameParent = nonArchived.find((group) => (group.parentId ?? null) === parentId)
       const target = sameParent ?? nonArchived[0]
       remap[ref] = target.id
+      onRemap?.(ref, { kind: 'existing', id: target.id })
       warnings.push({ code: 'merged-duplicate', ref })
       continue
     }

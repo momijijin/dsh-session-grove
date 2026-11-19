@@ -61,7 +61,8 @@ const buildApplyPlan = ({
   const warnings = []
 
   // Rules 3/9/10: names, duplicate merging and leaf-parent legalization.
-  const merged = mergeDuplicateGroups(groups, baseDoc)
+  const remap = new Map()
+  const merged = mergeDuplicateGroups(groups, baseDoc, (ref, target) => remap.set(ref, target))
   warnings.push(...merged.warnings)
   const usable = merged.groups.filter((group) => group.name !== '')
   for (const group of merged.groups) {
@@ -73,7 +74,6 @@ const buildApplyPlan = ({
   // Only this new spelling can pick up a stored sibling the legacy merge missed.
   const survivors = []
   const firstByTarget = new Map()
-  const canonicalTargets = new Map()
   for (const group of legalized.groups) {
     const name = group.name.trimEnd()
     const sibling = name === group.name ? undefined : baseDoc.groups.find((existing) =>
@@ -81,7 +81,7 @@ const buildApplyPlan = ({
     const key = JSON.stringify([name, group.parentId])
     const first = firstByTarget.get(key)
     if (sibling || first !== undefined) {
-      canonicalTargets.set(group.ref, sibling ? { kind: 'existing', id: sibling.id } : { kind: 'new', ref: first })
+      remap.set(group.ref, sibling ? { kind: 'existing', id: sibling.id } : { kind: 'new', ref: first })
       warnings.push({ code: 'merged-duplicate', ref: group.ref })
     } else {
       firstByTarget.set(key, group.ref)
@@ -90,17 +90,17 @@ const buildApplyPlan = ({
   }
   const survivorRefs = new Set(survivors.map((group) => group.ref))
   const existingIds = new Set(baseDoc.groups.map((group) => group.id))
-  const remap = merged.remap
 
   const resolveNewRef = (ref) => {
     let current = ref
     const seen = new Set()
-    while (typeof remap[current] === 'string' && !seen.has(current)) {
+    while (!seen.has(current)) {
+      const target = remap.get(current)
+      if (!target) break
+      if (target.kind === 'existing') return target // an existing group ID is not a new-group ref
       seen.add(current)
-      current = remap[current]
+      current = target.ref
     }
-    const canonical = canonicalTargets.get(current)
-    if (canonical) return canonical // an existing group ID is not a new-group ref
     if (survivorRefs.has(current)) return { kind: 'new', ref: current }
     if (existingIds.has(current)) return { kind: 'existing', id: current }
     return null
