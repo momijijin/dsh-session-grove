@@ -188,6 +188,12 @@ const createFakeApi = (overrides = {}) => {
       calls.push({ name: 'status' })
       return handlers.status()
     },
+    ...(typeof handlers.models === 'function' ? {
+      async organizeModels(currentSessionId) {
+        calls.push({ name: 'models', currentSessionId })
+        return handlers.models()
+      },
+    } : {}),
     async organizeEstimate(payload) {
       calls.push({ name: 'estimate', payload })
       return handlers.estimate(payload)
@@ -502,6 +508,40 @@ test('a deep run stops at the confirmation gate and confirm sends allowOverLimit
   const planPayload = harness.api.calls.find((call) => call.name === 'plan').payload
   assert.equal(planPayload.allowOverLimit, false)
   assert.equal(planPayload.mode, 'deep')
+})
+
+const pickerCatalog = () => ({ ok: true, selection: { provider: 'first', model: 'basic' }, catalog: { groups: [
+  { id: 'first', name: 'First', models: [{ id: 'basic', name: 'Basic' }] },
+  { id: 'other', name: 'Other', models: [{ id: 'planner', name: 'Planner', reasoning: {
+    defaultEffort: 'minimal', efforts: [{ id: 'minimal', name: 'Minimal' }, { id: 'max', name: 'Maximum' }],
+  } }] },
+] } })
+
+test('organize pins the selected model and effort through estimate and confirmation', async () => {
+  const harness = createHarness({ initialMode: 'deep', api: { models: pickerCatalog } })
+  skipFirstUse(harness)
+  await openAndRefresh(harness)
+  await Promise.resolve()
+  assert.deepEqual(harness.run.getSnapshot().modelSelection, { provider: 'first', model: 'basic' })
+  assert.equal(harness.api.calls.find((call) => call.name === 'models').currentSessionId, 's-high')
+  assert.equal(harness.run.setModel('other', 'planner'), true)
+  assert.equal(harness.run.setReasoningEffort('unlisted'), false)
+  assert.equal(harness.run.setReasoningEffort('max'), true)
+  const selected = { provider: 'other', model: 'planner', reasoningEffort: 'max' }
+  await harness.run.start()
+  assert.deepEqual(harness.api.calls.find((call) => call.name === 'estimate').payload.modelSelection, selected)
+  assert.equal(harness.run.setModel('first', 'basic'), false)
+  await harness.run.confirm()
+  assert.deepEqual(harness.api.calls.find((call) => call.name === 'plan').payload.modelSelection, selected)
+})
+
+test('organize waits for the user when the original model is not routable', async () => {
+  const harness = createHarness({ api: { models: () => ({ ...pickerCatalog(), selection: null }) } })
+  skipFirstUse(harness)
+  await openAndRefresh(harness)
+  await Promise.resolve()
+  assert.equal(await harness.run.start(), false)
+  assert.equal(harness.api.calls.some((call) => call.name === 'estimate'), false)
 })
 
 test('the 100k gate combines with the mode confirmation and passes allowOverLimit on confirm', async () => {

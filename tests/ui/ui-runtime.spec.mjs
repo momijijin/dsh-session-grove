@@ -1704,6 +1704,8 @@ const fakeOrganize = (snapshot, calls = []) => ({
   dismissCancel: () => calls.push('dismissCancel'),
   ackFirstUse: () => calls.push('ack'),
   setMode: (mode) => calls.push(`mode:${mode}`),
+  setModel: (provider, model) => calls.push(`model:${provider}:${model}`),
+  setReasoningEffort: (effort) => calls.push(`effort:${effort}`),
   setLogic: (logic) => calls.push(`logic:${JSON.stringify(logic)}`),
   start: () => calls.push('start'),
   confirm: () => calls.push('confirm'),
@@ -1798,6 +1800,31 @@ test('OrganizeDialog renders the idle mode cards, logic input and estimate summa
   assert.ok(byTestId(tree, 'session-groups-organize-start'))
   byTestId(tree, 'session-groups-organize-start').props.onClick()
   assert.equal(calls.at(-1), 'start')
+})
+
+test('OrganizeDialog renders only the selected model’s reasoning options and switches providers', async () => {
+  const groups = [
+    { id: 'first', name: 'First', models: [{ id: 'basic', name: 'Basic' }] },
+    { id: 'other', name: 'Other', models: [{ id: 'planner', name: 'Planner', reasoning: {
+      defaultEffort: 'min', efforts: [{ id: 'min', name: 'Minimal' }, { id: 'max', name: 'Maximum' }],
+    } }] },
+  ]
+  const picker = { state: 'ready', groups }
+  const { tree, calls } = await renderOrganize(organizeSnapshot({
+    modelPicker: picker, modelSelection: { provider: 'other', model: 'planner', reasoningEffort: 'min' },
+  }))
+  const model = byTestId(tree, 'session-groups-organize-model-picker')
+  assert.ok(model)
+  assert.equal(flatten(model).filter((node) => node.type === 'optgroup').length, 2)
+  model.props.onChange({ target: { value: '["first","basic"]' } })
+  const effort = byTestId(tree, 'session-groups-organize-effort-picker')
+  assert.deepEqual(flatten(effort).filter((node) => node.type === 'option').map((node) => node.props.value), ['min', 'max'])
+  effort.props.onChange({ target: { value: 'max' } })
+  assert.deepEqual(calls, ['model:first:basic', 'effort:max'])
+  const basic = await renderOrganize(organizeSnapshot({ modelPicker: picker, modelSelection: { provider: 'first', model: 'basic' } }))
+  assert.equal(byTestId(basic.tree, 'session-groups-organize-effort-picker'), undefined)
+  const noSelection = await renderOrganize(organizeSnapshot({ modelPicker: picker, modelSelection: null }))
+  assert.equal(byTestId(noSelection.tree, 'session-groups-organize-start').props.disabled, true)
 })
 
 test('OrganizeDialog separates the preview and model-output tabs behind a stage bar', async () => {

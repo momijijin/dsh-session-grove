@@ -1341,6 +1341,89 @@ test('every missing capability answers 409 organize-unavailable with its reason 
   }
 })
 
+const nativeModelCatalog = () => ({
+  default: { provider: 'prov', model: 'model' },
+  routableProviders: ['prov', 'alternate'],
+  groups: [
+    { id: 'prov', name: 'Primary', models: [{ id: 'model', name: 'Basic' }] },
+    { id: 'alternate', name: 'Alternate', models: [{ id: 'planner', name: 'Planner', reasoning: {
+      efforts: [{ id: 'minimal', name: 'Minimal' }, { id: 'max', name: 'Maximum' }], defaultEffort: 'minimal',
+    } }] },
+  ],
+  failures: [{ id: 'offline', name: 'Offline', message: 'private provider error' }],
+})
+
+const mountModelCatalog = async (t, { selection } = {}) => {
+  const host = makeServices({
+    sessions: [session({ id: 's-live', live: true })], selection,
+    llmOptions: { providers: [{ id: 'prov', name: 'Primary' }, { id: 'alternate', name: 'Alternate' }] },
+  })
+  host.services.sessionController = { modelCatalog: async () => nativeModelCatalog() }
+  const stateOf = host.services.sessionProjections.stateOf
+  host.services.sessionProjections.stateOf = (live, key) => key === 'modelSelection' ? {
+    next: { provider: 'alternate', model: 'planner', reasoningEffort: 'max' },
+  } : stateOf(live, key)
+  const mounted = await makeMounted({ host })
+  t.after(mounted.cleanup)
+  return mounted
+}
+
+const modelRequest = (modelSelection, extra = {}) => ({
+  profileId: 'default', mode: 'deep', logic: { preset: '', text: '' }, modelSelection, ...extra,
+})
+
+test('organize picker uses the native routable catalog and the live session selection', async (t) => {
+  const host = await mountModelCatalog(t, { selection: { provider: 'retired', model: 'old' } })
+  const status = await get(host.mounted, ORGANIZE_STATUS_PATH)
+  assert.equal(status.json.available, true, 'a broken global default must not hide usable models')
+  const { res, json } = await host.mounted.call(ORGANIZE_STATUS_PATH, makeRequest({
+    url: `${ORGANIZE_STATUS_PATH}?catalog=1&currentSessionId=s-live`,
+  }))
+  assert.equal(res.statusCode, 200, JSON.stringify(json))
+  assert.ok(json.catalog, 'the status response must include the requested native catalog')
+  assert.deepEqual(json.catalog.groups.map((group) => group.id), ['prov', 'alternate'])
+  assert.deepEqual(json.catalog.groups[1].models[0].reasoning.efforts.map((effort) => effort.id), ['minimal', 'max'])
+  assert.deepEqual(json.selection, { provider: 'alternate', model: 'planner', reasoningEffort: 'max' })
+  assert.equal(JSON.stringify(json).includes('private provider error'), false)
+  assert.equal(host.llmState.streams.length, 0)
+})
+
+test('the explicit model and effort reach both deep calls instead of the global default', async (t) => {
+  const host = await mountModelCatalog(t)
+  const selected = { provider: 'alternate', model: 'planner', reasoningEffort: 'max' }
+  const estimate = await post(host.mounted, ORGANIZE_ESTIMATE_PATH, modelRequest(selected))
+  assert.equal(estimate.res.statusCode, 200)
+  assert.equal(host.llmState.streams.length, 0)
+  const plan = await post(host.mounted, ORGANIZE_PLAN_PATH, modelRequest(selected, { allowOverLimit: false, runId: 'selected-run' }))
+  assert.equal(plan.res.statusCode, 200)
+  assert.deepEqual(host.llmState.streams.map(({ provider, model, reasoningEffort }) => ({ provider, model, reasoningEffort })), [selected, selected])
+})
+
+test('estimate and plan reject stale model or effort before any paid call', async (t) => {
+  const host = await mountModelCatalog(t)
+  for (const [selection, reason] of [
+    [{ provider: 'alternate', model: 'retired' }, 'model-unavailable'],
+    [{ provider: 'alternate', model: 'planner', reasoningEffort: 'high' }, 'invalid-effort'],
+    [{ provider: 'prov', model: 'model', reasoningEffort: 'low' }, 'invalid-effort'],
+  ]) {
+    const estimate = await post(host.mounted, ORGANIZE_ESTIMATE_PATH, modelRequest(selection))
+    const plan = await post(host.mounted, ORGANIZE_PLAN_PATH, modelRequest(selection, { allowOverLimit: false }))
+    assert.equal(estimate.json.reason, reason)
+    assert.equal(plan.json.reason, reason)
+  }
+  assert.equal(host.llmState.streams.length, 0)
+})
+
+test('changing the selected model does not reuse another model’s summaries for the same run id', async (t) => {
+  const host = await mountModelCatalog(t)
+  const extra = { allowOverLimit: false, runId: 'different-model' }
+  assert.equal((await post(host.mounted, ORGANIZE_PLAN_PATH, modelRequest({ provider: 'prov', model: 'model' }, extra))).res.statusCode, 200)
+  assert.equal((await post(host.mounted, ORGANIZE_PLAN_PATH, modelRequest({ provider: 'alternate', model: 'planner' }, extra))).res.statusCode, 200)
+  assert.deepEqual(host.llmState.streams.map((call) => [call.provider, call.reasoningEffort]), [
+    ['prov', undefined], ['prov', undefined], ['alternate', undefined], ['alternate', undefined],
+  ])
+})
+
 test('plan rejects a profileId that is not the active profile', async (t) => {
   const host = await makeMounted({ sessions: [session()] })
   t.after(host.cleanup)
