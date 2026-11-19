@@ -388,6 +388,49 @@ test('mixed priced and unpriced usage fragments leave the total unknown', async 
   assert.deepEqual(usageUpdates(world), [expected])
 })
 
+test('a final missing-breakdown field retains the reported provider total', async () => {
+  const { execute, world } = fixture(1, { script: () => ({
+    chunks: [{ usage: { inputTokens: 7, totalTokens: 10 } }],
+    usage: { outputTokens: 3 },
+    finalUsage: true,
+  }) })
+  const expected = { calls: 1, inputTokens: 7, outputTokens: 3, totalTokens: 10, completeness: 'reported' }
+  assert.deepEqual((await execute()).usage, expected)
+  assert.deepEqual(usageUpdates(world), [expected])
+})
+
+test('a final correction to an already measured component leaves the earlier total unverified', async () => {
+  const { execute } = fixture(1, { script: () => ({
+    chunks: [{ usage: { inputTokens: 7, outputTokens: 3, totalTokens: 10 } }],
+    usage: { outputTokens: 4 },
+    finalUsage: true,
+  }) })
+  assert.deepEqual((await execute()).usage,
+    { calls: 1, inputTokens: 7, outputTokens: 4, totalTokens: null, completeness: 'partial' })
+})
+
+test('legacy plan uses the labeled estimate when actual usage is incomplete', async () => {
+  for (const mode of ['quick', 'deep']) {
+    const { service } = fixture(1, { script: ({ index }) => index !== 0 ? undefined : {
+      chunks: [{ usage: { inputTokens: 7, outputTokens: 3, totalTokens: 8 } }],
+      usage: { outputTokens: 1 },
+    } })
+    const result = await service.plan({
+      mode, profileId: 'default', modelSelection: MODEL, logic: { preset: 'topic', text: '' }, allowOverLimit: true,
+    })
+    assert.ok(result.estimate.totalTokens > 0)
+    assert.deepEqual(result.usage, { ...result.estimate, source: 'estimated' })
+  }
+})
+
+test('legacy plan still labels a complete measured zero as actual', async () => {
+  const { service } = fixture(1, { script: () => ({ usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } }) })
+  const result = await service.plan({
+    mode: 'quick', profileId: 'default', modelSelection: MODEL, logic: { preset: 'topic', text: '' }, allowOverLimit: true,
+  })
+  assert.deepEqual(result.usage, { source: 'actual', calls: 1, inputTokens: 0, outputTokens: 0, totalTokens: 0, timeMs: 0 })
+})
+
 test('disjoint usage components and a native final rollup give exact totals', async () => {
   const disjoint = [{ usage: { inputTokens: 7 } }, { usage: { outputTokens: 4 } }]
   const components = fixture(1, { script: () => ({ chunks: disjoint, usage: null }) })

@@ -335,10 +335,12 @@ export const createOrganizeService = ({
   }
 
   const legacyUsage = (estimate, usage, startedAt) => {
-    if (!usage || usage.completeness === 'unreported') return { ...estimate, source: 'estimated' }
+    // The legacy wire can label a complete measurement or an estimate, but
+    // cannot represent partial measurement coverage without misleading readers.
+    if (usage?.completeness !== 'reported') return { ...estimate, source: 'estimated' }
     const { calls, inputTokens, outputTokens, totalTokens } = usage
     return {
-      calls, inputTokens: inputTokens ?? 0, outputTokens: outputTokens ?? 0, totalTokens: totalTokens ?? 0,
+      calls, inputTokens, outputTokens, totalTokens,
       timeMs: Math.max(0, now() - startedAt), source: 'actual',
     }
   }

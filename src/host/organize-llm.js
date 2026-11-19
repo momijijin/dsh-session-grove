@@ -117,14 +117,14 @@ const collectUsage = () => {
       const outputTokens = final.outputTokens ?? deltas.outputTokens ?? null
       const sum = inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : null
       const deltaTotal = deltas.totalTokens ?? null
-      const replacedComponents = ['inputTokens', 'outputTokens'].some((key) =>
-        final[key] !== undefined && final[key] !== deltas[key])
-      // Only a full-scope rollup, complete delta totals, or component-only
-      // accounting can establish an exact total. Mixing a provider subtotal
-      // with unpriced components cannot tell us its billing convention.
+      const correctedComponent = ['inputTokens', 'outputTokens'].some((key) =>
+        deltas[key] !== undefined && final[key] !== undefined && final[key] !== deltas[key])
+      // A cumulative report can fill a missing breakdown without changing the
+      // coverage of a provider total. A correction to an already measured
+      // component or an unpriced delta leaves that earlier total unverified.
       const totalTokens = final.totalTokens ?? (deltaTotal === null
         ? sum
-        : missingDeltaTotal || replacedComponents ? null : deltaTotal)
+        : missingDeltaTotal || correctedComponent ? null : deltaTotal)
       return { inputTokens, outputTokens, totalTokens }
     },
   }
