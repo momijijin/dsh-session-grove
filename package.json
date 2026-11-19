@@ -86,6 +86,7 @@
     "test:all-locales": "node e2e/all-locales.spec.mjs",
     "check:ui": "node tests/ui/ui-runtime.spec.mjs",
     "test:ui-browser": "node e2e/ui-runtime.spec.mjs",
+    "test:organize-lifecycle": "node --test e2e/organize-run-lifecycle.spec.mjs",
     "check:style": "node scripts/qa/check-style.mjs",
     "check:lib": "node scripts/qa/check-lib-freshness.mjs"
   },
@@ -97,7 +98,9 @@
   "devDependencies": {
     "@deepseek-ai/schemastery": "~3.18.5",
     "esbuild": "^0.25.0",
-    "playwright": "^1.62.1"
+    "playwright": "^1.62.1",
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
   },
   "license": "MIT"
 }

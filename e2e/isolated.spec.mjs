@@ -1682,8 +1682,8 @@ try {
   if ((await profileItem('default').getAttribute('aria-checked')) !== 'true') {
     throw new Error('default profile row is not marked current')
   }
-  const popoverText = await profilePopover().innerText()
-  if (!/\d+\s*(groups?|sessions?)\s*·\s*\d+\s*(groups?|sessions?)/i.test(popoverText)) {
+  const popoverText = await profileItem('default').locator('.dsg-profile-item-counts').innerText()
+  if (!/^\d+\s+custom groups?\s*·\s*\d+\s+grouped sessions?$/i.test(popoverText.trim())) {
     throw new Error(`profile popover does not show group/session counts: ${popoverText}`)
   }
   await page.keyboard.press('Escape')
