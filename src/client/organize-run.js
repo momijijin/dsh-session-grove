@@ -1027,7 +1027,8 @@ const createOrganizeRun = ({
         state = checkingRun ? 'checking' : 'missing'
       } else if (sameRun(pendingAdmission?.input, missing)) {
         const pending = pendingAdmission
-        pending.retryEligible = admissionState === 'unconsumed' && pending.settled && pending.uncertain && now() < pending.expiresAt
+        pending.retryEligible = admissionState === 'unconsumed' && pending.settled && pending.uncertain &&
+          !pending.acknowledged && now() < pending.expiresAt
         state = pending.retryEligible && !viewOnly ? 'retry-admission' : 'checking'
       }
     } else if (pendingAdmission?.input.profileId === update.profileId) {
@@ -1098,7 +1099,10 @@ const createOrganizeRun = ({
       return stillCurrent(token, stamp) && observed?.profileId === input.profileId && observed.runId === input.runId
     }
     selected.settled = true
-    if (definitiveRejection(reply)) {
+    const refused = definitiveRejection(reply)
+    // A rejection applies to this HTTP attempt only. An earlier transport-
+    // ambiguous copy of this ticket could still be on its way to the host.
+    if (refused && !selected.uncertain) {
       pendingAdmission = null
       unmark(ADMISSION_GUARD_KEY, input)
       if (watchesAdmission(selected)) {
@@ -1115,15 +1119,16 @@ const createOrganizeRun = ({
       ['queued', 'running', 'cancelling', 'ready', 'empty', 'failed', 'cancelled', 'closed', 'expired', 'interrupted'].includes(ack.state) &&
       typeof ack.stage === 'string' && Number.isFinite(ack.updatedAt) && ack.progress != null &&
       Object.hasOwn(ack, 'usage') && Object.hasOwn(ack, 'error') && Object.hasOwn(ack, 'expiresAt')
-    selected.uncertain = !accepted
+    if (accepted) selected.acknowledged = true
+    else selected.uncertain = true
     if (watchesAdmission(selected)) {
-      if (selected.uncertain && !statusError) {
+      if (!accepted && !statusError) {
         connection = 'reconnecting'
         publish()
       }
       observer.settleAdmission()
     }
-    return true
+    return !refused
   }
 
   const start = async () => {

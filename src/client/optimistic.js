@@ -318,14 +318,19 @@ export const createOptimisticQueue = ({ store, commit, notify = () => {}, t = (k
       const profileId = context.profileId ?? undefined
       const result = await (rejectConflict ? commit(nextDoc, baseRevision, profileId, { strictEnvelope: true })
         : commit(nextDoc, baseRevision, profileId))
+      const validRevision = (revision) => Number.isSafeInteger(revision) && revision >= 0
       const validDocument = () => {
-        if (!Number.isSafeInteger(result?.revision) || result.doc?.revision !== result.revision) return false
+        if (!validRevision(result?.revision) || result.doc?.revision !== result.revision) return false
         try { return validateDoc(result.doc).ok === true } catch { return false }
       }
       const definitivelyCommitted = () => result?.commitEnvelope === 'accepted' && result.profileId === context.profileId &&
         result.revision === baseRevision + 1 && validDocument()
-      const definiteConflict = rejectConflict && result?.commitEnvelope === 'conflict' && validDocument()
-      const definiteProfileChange = result?.commitEnvelope === 'profile-changed'
+      const definiteConflict = rejectConflict && result?.commitEnvelope === 'conflict' && result.revision !== baseRevision && validDocument()
+      const definiteProfileChange = rejectConflict && result?.commitEnvelope === 'profile-changed' &&
+        typeof profileId === 'string' && typeof result.activeId === 'string' && /^[a-z0-9][a-z0-9-]{2,63}$/.test(result.activeId) &&
+        result.activeId !== profileId && Object.hasOwn(result, 'revision') &&
+        (result.revision === null || validRevision(result.revision)) &&
+        (!Object.hasOwn(result, 'registryRevision') || validRevision(result.registryRevision))
       const rejected = (code) => Object.assign(asReported(new Error(code), code), { definitive: true })
       const unknown = () => asReported(new Error('organize-commit-unknown'), 'organize-commit-unknown')
       if (!contextMatches(context) || (rejectConflict && disposed)) {
@@ -338,7 +343,8 @@ export const createOptimisticQueue = ({ store, commit, notify = () => {}, t = (k
         if (rejectConflict) throw unknown()
         throw asReported(new Error(result?.message ?? 'profile-changed'), 'profile-changed')
       }
-      if (rejectConflict && result?.code === 'conflict' && !definiteConflict) throw unknown()
+      if (rejectConflict && ((result?.code === 'conflict' && !definiteConflict) ||
+        (result?.code === 'profile-changed' && !definiteProfileChange))) throw unknown()
       if (result?.ok === true) {
         if (rejectConflict && !definitivelyCommitted()) throw unknown()
         trace('queue.strict.end', { ok: true, revision: result.revision })

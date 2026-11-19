@@ -177,9 +177,10 @@ const createOrganizeRunObserver = ({
       return false
     }
     if (job.runId && reply?.status === 404 && reply.code === API_ERRORS.ORGANIZE_RUN_NOT_FOUND) {
-      // Reads started before the POST settled cannot authorize a replay.
-      if (!job.run && beganBeforeAdmissionSettled) return !job.admissionPending
       const admissionState = ['accepting', 'unconsumed', 'closed'].includes(reply.admissionState) ? reply.admissionState : null
+      // Temporary absence from a read begun before POST settlement cannot
+      // authorize replay. Irrevocable named closure needs no delivered ACK.
+      if (!job.run && beganBeforeAdmissionSettled && admissionState !== 'closed') return !job.admissionPending
       job.missing = { runId: job.runId, admissionState }
       job.statusRetry = false
       job.checked = false

@@ -135,6 +135,45 @@ test('T5 round 2: strict CAS only adopts a canonical conflict with a valid Group
   assert.deepEqual(store.getSnapshot().doc, winning)
 })
 
+for (const switched of [false, true]) {
+  test(`T5 round 3: strict 409 requires semantic proof (${switched ? 'old' : 'current'} view)`, async () => {
+    const base = { ...seedDoc(), revision: 7 }
+    const conflict = { ok: false, code: 'conflict' }
+    const profileChange = { ok: false, code: 'profile-changed' }
+    const verify = async (body, expectedCode, definitive = false) => {
+      const store = makeStore(base, 7)
+      const entered = Promise.withResolvers()
+      const release = Promise.withResolvers()
+      const api = createApi({ fetchImpl: async (_, init) => {
+        entered.resolve(JSON.parse(init.body))
+        await release.promise
+        return Response.json(body, { status: 409 })
+      } })
+      const queue = createOptimisticQueue({ store, commit: api.commit })
+      const writing = queue.commitStrict(() => base, { rejectConflict: true })
+      const result = assert.rejects(writing, (error) => error.code === expectedCode && (error.definitive === true) === definitive)
+      assert.equal((await entered.promise).baseRevision, 7)
+      const next = { ...seedDoc(), revision: 4 }
+      if (switched) store.dispatch('load-success', { profileId: 'work', revision: 4, doc: next })
+      release.resolve()
+      await result
+      const winner = definitive && expectedCode === 'conflict' ? body.doc : base
+      assert.deepEqual(store.getSnapshot().doc, switched ? next : winner)
+      if (switched || !definitive) assert.equal(store.getSnapshot().banner, null)
+    }
+    const unknown = 'organize-commit-unknown'
+    await verify({ ...conflict, revision: 7, doc: { ...base, ungrouped: ['different'] } }, unknown)
+    await verify({ ...profileChange, activeId: 'default', revision: 8 }, unknown)
+    await verify({ ...profileChange, activeId: '../../work', revision: 8 }, unknown)
+    await verify({ ...profileChange, activeId: 'work' }, unknown)
+    await verify({ ...profileChange, activeId: 'work', revision: -1 }, unknown)
+    await verify({ ...profileChange, activeId: 'work', revision: 8, registryRevision: -1 }, unknown)
+    await verify({ ...conflict, revision: 8, doc: { ...base, revision: 8 } }, 'conflict', true)
+    await verify({ ...profileChange, activeId: 'work', revision: 8, registryRevision: 1 }, 'profile-changed', true)
+    await verify({ ...profileChange, activeId: 'work', revision: null }, 'profile-changed', true)
+  })
+}
+
 test('optimistic: dispatches the next doc immediately and keeps the confirmed revision', async () => {
   const base = seedDoc()
   const store = makeStore(base, 7)

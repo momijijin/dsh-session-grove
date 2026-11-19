@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { createStore } from '../../src/client/state.js'
 import { createOrganizeRun } from '../../src/client/organize-run.js'
 import { createUndoStore } from '../../src/client/organize-undo.js'
+import { createOrganizeRunCoordinator } from '../../src/host/organize-run-coordinator.js'
 import { ORGANIZE_LOCK_KEY } from '../../src/client/state/persistence.js'
 
 // ---------------------------------------------------------------------------
@@ -1675,6 +1676,132 @@ for (const admissionState of [undefined, 'bogus', 'accepting', 'unconsumed']) {
     ])
   })
 }
+
+for (const refusal of [
+  { ok: false, status: 409, code: 'organize-run-busy' },
+  { ok: false, status: 409, code: 'organize-stale' },
+  { ok: false, status: 403, code: 'organize-disabled' },
+]) {
+  test(`T5 round 3: replay ${refusal.code} cannot discharge the earlier unsettled host delivery`, async () => {
+    const originalIngress = Promise.withResolvers()
+    const originalRegistered = Promise.withResolvers()
+    let original
+    let active
+    let posts = 0
+    const h = createHarness({ api: {
+      start(input) {
+        if (++posts > 1) return refusal
+        original = input
+        void originalIngress.promise.then(() => {
+          active = makeRunStatus(input, 'running')
+          originalRegistered.resolve()
+        })
+        return { ok: false, code: 'network' }
+      },
+      runStatus({ profileId, runId }) {
+        if (active?.profileId === profileId && (!runId || active.runId === runId)) return { ok: true, status: 200, run: active }
+        if (runId) return { ok: false, status: 404, code: 'organize-run-not-found', admissionState: 'unconsumed' }
+        return { ok: true, status: 200, run: null }
+      },
+    } })
+    h.storage.setItem('dsh-session-grove.organize.onboarded.v1', JSON.stringify({ default: true, work: true }))
+    await openAndRefresh(h)
+    await h.run.start()
+    await settleRun()
+    assert.equal(h.run.getSnapshot().state, 'retry-admission')
+    await h.run.confirm()
+    await settleRun()
+    h.store.dispatch('load-success', { doc: baseDoc(), revision: 5, profileId: 'work' })
+    await openAndRefresh(h)
+    assert.equal(h.run.getSnapshot().canStart, false, 'a different POST attempt cannot prove the original will not land')
+    assert.deepEqual(JSON.parse(h.storage.getItem('dsh-session-grove.organize.admission.v1')), {
+      profileId: 'default', runId: original.runId,
+    })
+    assert.equal(await h.run.start(), false)
+    originalIngress.resolve()
+    await originalRegistered.promise
+    h.store.dispatch('load-success', { doc: baseDoc(), revision: 5, profileId: 'default' })
+    await openAndRefresh(h)
+    assert.equal(h.run.getSnapshot().run.runId, original.runId)
+    assert.equal(h.storage.getItem('dsh-session-grove.organize.admission.v1'), null)
+    assert.deepEqual(h.api.calls.filter(({ name }) => name === 'start').map(({ payload }) => payload), [original, original])
+  })
+}
+
+test('T5 round 3: exact replay sees real coordinator busy while original is still before ingress', async (t) => {
+  const ingress = Promise.withResolvers()
+  let original
+  let deliveries = 0
+  const coordinator = createOrganizeRunCoordinator({
+    hostEpoch: 'host-fixture', now: () => NOW, validateBaseline: () => true,
+    recovery: { load: async () => null, write: async () => {}, dispose: async () => {} },
+    schedule: () => () => {}, execute: () => assert.fail('no worker dispatch in this fixture'),
+  })
+  t.after(() => coordinator.dispose())
+  const issue = (input) => coordinator.issue({
+    profileId: input.profileId, runId: input.runId, docRevision: 5, request: { mode: 'quick' }, estimate: { totalTokens: 10 },
+  })
+  const failed = (error) => ({ ok: false, code: error.code, status: error.status, admissionState: error.admissionState })
+  const h = createHarness({ api: {
+    estimate: (input) => ({ ...okEstimate(), admission: issue(input) }),
+    async start(input) {
+      deliveries += 1
+      if (deliveries === 1) {
+        original = ingress.promise.then(() => coordinator.start(input))
+        return { ok: false, code: 'network' }
+      }
+      try { return { ok: true, status: 202, run: await coordinator.start(input) } } catch (error) { return failed(error) }
+    },
+    async runStatus({ profileId, runId }) {
+      try { return { ok: true, status: 200, run: await coordinator.status(profileId, runId) } } catch (error) { return failed(error) }
+    },
+  } })
+  h.storage.setItem('dsh-session-grove.organize.onboarded.v1', JSON.stringify({ default: true, work: true }))
+  await openAndRefresh(h)
+  await h.run.start()
+  await settleRun()
+  assert.equal(h.run.getSnapshot().state, 'retry-admission')
+  const competitor = { profileId: 'third-profile', runId: 'competitor' }
+  const ticket = issue(competitor).token
+  assert.equal((await coordinator.start({ ...competitor, ticket, confirmDeep: false, allowOverLimit: false })).state, 'queued')
+  assert.equal(await h.run.confirm(), false)
+  await settleRun()
+  h.store.dispatch('load-success', { doc: baseDoc(), revision: 5, profileId: 'work' })
+  await openAndRefresh(h)
+  assert.equal(h.run.getSnapshot().canStart, false)
+  assert.ok(h.storage.getItem('dsh-session-grove.organize.admission.v1'))
+  await coordinator.cancel({ ...competitor, action: 'cancel' })
+  ingress.resolve()
+  assert.equal((await original).state, 'queued')
+  h.store.dispatch('load-success', { doc: baseDoc(), revision: 5, profileId: 'default' })
+  await openAndRefresh(h)
+  assert.equal(h.run.getSnapshot().run.state, 'queued')
+  assert.equal(h.storage.getItem('dsh-session-grove.organize.admission.v1'), null)
+  assert.equal(deliveries, 2)
+})
+
+test('T5 round 3: definitive named closure can retire a hung first POST but needs fresh explicit confirmation', async () => {
+  const acknowledgment = Promise.withResolvers()
+  const h = createHarness({ api: {
+    start: () => acknowledgment.promise,
+    runStatus: ({ runId }) => runId
+      ? { ok: false, status: 404, code: 'organize-run-not-found', admissionState: 'closed' }
+      : { ok: true, status: 200, run: null },
+  } })
+  skipFirstUse(h)
+  await openAndRefresh(h)
+  const posting = h.run.start()
+  await settleRun()
+  assert.equal(h.run.getSnapshot().state, 'missing')
+  assert.equal(h.storage.getItem('dsh-session-grove.organize.admission.v1'), null)
+  assert.equal(await h.run.confirm(), false)
+  assert.equal(await h.run.start(), true)
+  assert.equal(h.run.getSnapshot().state, 'confirming')
+  assert.equal(h.api.calls.filter(({ name }) => name === 'start').length, 1)
+  acknowledgment.resolve({ ok: false, status: 409, code: 'organize-admission-expired' })
+  assert.equal(await posting, false)
+  assert.equal(h.run.getSnapshot().state, 'confirming')
+})
 
 test('the controller module is React-free and only the lock key is read from storage helpers', () => {
   const source = readFileSync(new URL('../../src/client/organize-run.js', import.meta.url), 'utf8')
