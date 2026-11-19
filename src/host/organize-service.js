@@ -31,7 +31,7 @@ import {
 import { confidenceFlags, normalizeOrganizeOutput } from '../core/organize-plan.js'
 import { reconcile } from '../core/organize-reconcile.js'
 import { findArchiveViolation } from '../shared/archive.js'
-import { emptyDoc, validateDoc } from '../shared/model.js'
+import { emptyDoc, hasControlChars, validateDoc } from '../shared/model.js'
 import {
   ORGANIZE_DEEP_CONCURRENCY,
   ORGANIZE_PLAN_TTL_MS,
@@ -82,6 +82,18 @@ const invalid = (reason, message, docRevision) =>
   })
 
 const tooLarge = (message) => fail(409, 'organize-too-large', { message })
+const disabled = () => fail(403, 'organize-disabled')
+
+const modelField = (value, limit) =>
+  typeof value === 'string' && value.length > 0 && value.length <= limit && !hasControlChars(value)
+
+const assertModelSelection = (selection) => {
+  if (!selection || typeof selection !== 'object' || Array.isArray(selection)
+    || !modelField(selection.provider, 128) || !modelField(selection.model, 256)
+    || (selection.reasoningEffort !== undefined && !modelField(selection.reasoningEffort, 128))) {
+    throw invalid('modelSelection', 'background organize requires a provider, model and optional reasoning effort')
+  }
+}
 
 const mapQuickBatches = async (items, { signal, assertCurrent }, mapper) => {
   const siblings = new AbortController()
@@ -488,7 +500,7 @@ export const createOrganizeService = ({
     let docRevision = body.docRevision
     const check = async () => {
       signal?.throwIfAborted()
-      if (enabled() !== true) throw fail(403, 'organize-disabled')
+      if (enabled() !== true) throw disabled()
       if (assertCurrent) {
         await assertCurrent()
       } else {
@@ -502,11 +514,12 @@ export const createOrganizeService = ({
         docRevision = current.revision
       }
       signal?.throwIfAborted()
-      if (enabled() !== true) throw fail(403, 'organize-disabled')
+      if (enabled() !== true) throw disabled()
     }
     const { enter, getUsage } = trackExecution(onProgress)
     enter('preflight')
     await check()
+    if (!legacy) assertModelSelection(body.modelSelection)
     const probe = (await probeForSelection(body.modelSelection, signal)) ?? await enumerator.probe()
     if (!probe.available) throw unavailable(probe.reason)
     await check()
@@ -651,7 +664,7 @@ export const createOrganizeService = ({
     if (!draft || draft.record.planId !== result.planId) throw fail(409, 'organize-plan-expired')
     drafts.delete(result)
     draft.signal?.throwIfAborted()
-    const record = { ...draft.record, expiresAt: readyAt + ORGANIZE_PLAN_TTL_MS, assertReady }
+    const record = { ...draft.record, expiresAt: readyAt + ORGANIZE_PLAN_TTL_MS, assertReady, signal: draft.signal }
     plans.clear()
     plans.set(record.planId, record)
     return () => {
@@ -687,28 +700,41 @@ export const createOrganizeService = ({
       throw fail(409, 'organize-plan-expired', { message: 'the plan expired; generate it again' })
     }
     record.assertReady?.()
+    if (record.signal?.aborted) throw fail(409, 'organize-run-not-ready')
+    if (enabled() !== true) throw disabled()
     return record
   }
 
-  const apply = async (body) => {
+  const readApplyBaseline = async (body, record) => {
     const profileId = await activeProfileId()
-    const record = planFor(body.planId)
     const current = await loadDoc(profileId)
+    const stillActive = await activeProfileId()
+    // Read after the asynchronous work: release, expiry and disable must also
+    // fence replay. The client's CAS remains the final write authority.
     planFor(body.planId)
+    if (profileId !== stillActive) throw stale()
     if (current === null) throw unavailable('profile-unavailable')
-    if (record.profileId !== profileId || body.profileId !== profileId) throw stale(current.revision)
-    if (record.docRevision !== body.baseRevision || record.docRevision !== current.revision) {
+    if (record.profileId !== profileId || body.profileId !== profileId
+      || record.docRevision !== body.baseRevision || record.docRevision !== current.revision) {
       throw stale(current.revision)
     }
+    return current
+  }
+
+  const apply = async (body) => {
+    const record = planFor(body.planId)
+    await readApplyBaseline(body, record)
+    planFor(body.planId)
     // Replay: the same planId + baseRevision returns the very first generated
     // document, so its random group ids never change under a retrying client.
     if (record.response !== null) return record.response
     // Applying a finished explicit plan reconciles documents, not models.
     const probe = record.explicitModel ? await enumerator.probe({ model: null }) : undefined
     const snapshot = await enumerator.enumerate({ mode: record.snapshot.mode, probe })
+    const current = await readApplyBaseline(body, record)
     planFor(body.planId)
     if (!snapshot.available) throw unavailable(snapshot.reason)
-    if (snapshot.profileId !== profileId || snapshot.docRevision !== current.revision) throw stale(snapshot.docRevision)
+    if (snapshot.profileId !== record.profileId || snapshot.docRevision !== current.revision) throw stale(current.revision)
     if (record.response !== null) return record.response
     // R8: the request is intersected with the plan snapshot. A session the plan
     // never saw cannot be written even if the body invents it.

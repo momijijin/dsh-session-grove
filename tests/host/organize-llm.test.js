@@ -318,8 +318,8 @@ test('usage chunks accumulate across the stream', async () => {
   const { llm } = makeSeam({
     script: () => [
       { type: 'text-delta', index: 0, text: 'a' },
-      { type: 'usage', usage: { inputTokens: 10, outputTokens: 5 } },
-      { type: 'usage', usage: { inputTokens: 2, outputTokens: 3, totalTokens: 20 } },
+      { type: 'usage', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } },
+      { type: 'usage', usage: { inputTokens: 2, outputTokens: 3, totalTokens: 5 } },
       { type: 'finish', reason: { kind: 'stop' } },
     ],
   })

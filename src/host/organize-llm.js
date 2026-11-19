@@ -116,13 +116,15 @@ const collectUsage = () => {
       const inputTokens = final.inputTokens ?? deltas.inputTokens ?? null
       const outputTokens = final.outputTokens ?? deltas.outputTokens ?? null
       const sum = inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : null
-      // A finish rollup replaces earlier totals. Complete delta totals are
-      // authoritative even when billing conventions differ from input+output.
-      // In a mixed report, do not add overlapping totals to component sums.
       const deltaTotal = deltas.totalTokens ?? null
-      const totalTokens = final.totalTokens ?? (missingDeltaTotal && sum !== null
-        ? Math.max(deltaTotal ?? 0, sum)
-        : deltaTotal ?? sum)
+      const replacedComponents = ['inputTokens', 'outputTokens'].some((key) =>
+        final[key] !== undefined && final[key] !== deltas[key])
+      // Only a full-scope rollup, complete delta totals, or component-only
+      // accounting can establish an exact total. Mixing a provider subtotal
+      // with unpriced components cannot tell us its billing convention.
+      const totalTokens = final.totalTokens ?? (deltaTotal === null
+        ? sum
+        : missingDeltaTotal || replacedComponents ? null : deltaTotal)
       return { inputTokens, outputTokens, totalTokens }
     },
   }
@@ -133,9 +135,10 @@ const TERMINAL_REASONS = new Set(['credential', 'sign-in', 'auth', 'quota', 'mod
 /** Reasons that are terminal for a whole run (no retry, no per-session skip). */
 const isTerminal = (error) => TERMINAL_REASONS.has(error?.reason)
 
-/** Reasons that may be retried by the spec retry policy (spec §3.16). */
-const isRetryable = (error) =>
-  error?.code === 'organize-llm-failed' && !isTerminal(error) && error.reason !== 'format' && error.reason !== 'aborted'
+/** A provider abort may consume a summary retry; a cancelled signal never may. */
+const isRetryable = (error, signal, phase) =>
+  !signal?.aborted && error?.code === 'organize-llm-failed' && !isTerminal(error) && error.reason !== 'format'
+  && (error.reason !== 'aborted' || phase === 'summary')
 
 /**
  * Map an upstream failure code onto the pinned reason vocabulary
@@ -655,7 +658,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
           elapsedMs: elapsed(),
           calls: error?.calls ?? null,
         })
-        if (!isRetryable(error)) {
+        if (!isRetryable(error, signal, phase)) {
           emitLog({
             ...base,
             event: 'failed',
@@ -814,7 +817,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
             elapsedMs: null,
           })
           onItem?.(false)
-          if (isTerminal(error) || error.reason === 'aborted') throw withCounters(error, totals.usage, totals.calls)
+          if (isTerminal(error)) throw withCounters(error, totals.usage, totals.calls)
           failed.push(asString(candidate?.id))
           continue
         }

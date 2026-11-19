@@ -18,7 +18,7 @@ const reply = (wire, groups = [GROUP]) => ({
 })
 const coded = (code) => Object.assign(new Error(code), { code, status: 409 })
 
-const fixture = (count, { script, prepare, scan, excluded = false, preflightError } = {}) => {
+const fixture = (count, { script, prepare, scan, peek, excluded = false, preflightError } = {}) => {
   const records = Array.from({ length: count }, (_, index) => ({
     header: { id: `s${String(index)}`, cwd: `/workspace/${PRIVATE}`, origin: 'user' }, live: false,
   }))
@@ -90,7 +90,11 @@ const fixture = (count, { script, prepare, scan, excluded = false, preflightErro
   const service = createOrganizeService({
     profileManager: {
       activeId: async () => world.profileId,
-      peekFor: async () => ({ kind: 'ok', revision: world.revision, doc: base }),
+      peekFor: async (id) => {
+        const revision = world.revision
+        await peek?.(id)
+        return { kind: 'ok', revision, doc: { ...base, revision } }
+      },
     },
     getService: (name) => services[name], enabled: () => world.enabled,
     now: () => world.now, log: (event) => world.logs.push(event),
@@ -372,6 +376,129 @@ test('uses candidates, not successful summaries or calls, for the 20 percent gat
   await assert.rejects(tooMany.execute({ mode: 'deep' }), { code: 'organize-llm-failed', reason: 'partial' })
   assert.equal(tooMany.world.calls.length, 4)
   assert.equal(stages(tooMany.world.progress).includes('cluster'), false)
+})
+
+test('mixed priced and unpriced usage fragments leave the total unknown', async () => {
+  const { execute, world } = fixture(1, { script: () => ({
+    chunks: [{ usage: { inputTokens: 7, outputTokens: 3, totalTokens: 8 } }],
+    usage: { outputTokens: 1 },
+  }) })
+  const expected = { calls: 1, inputTokens: 7, outputTokens: 4, totalTokens: null, completeness: 'partial' }
+  assert.deepEqual((await execute()).usage, expected)
+  assert.deepEqual(usageUpdates(world), [expected])
+})
+
+test('disjoint usage components and a native final rollup give exact totals', async () => {
+  const disjoint = [{ usage: { inputTokens: 7 } }, { usage: { outputTokens: 4 } }]
+  const components = fixture(1, { script: () => ({ chunks: disjoint, usage: null }) })
+  assert.deepEqual((await components.execute()).usage,
+    { calls: 1, inputTokens: 7, outputTokens: 4, totalTokens: 11, completeness: 'reported' })
+  const rollup = fixture(1, { script: () => ({
+    chunks: [{ usage: { inputTokens: 7, outputTokens: 3, totalTokens: 8 } }, disjoint[1]],
+    usage: { inputTokens: 7, outputTokens: 4, totalTokens: 9 }, finalUsage: true,
+  }) })
+  assert.deepEqual((await rollup.execute()).usage,
+    { calls: 1, inputTokens: 7, outputTokens: 4, totalTokens: 9, completeness: 'reported' })
+})
+
+test('background execution requires explicit model fields and never chooses a fallback', async () => {
+  const { execute, world } = fixture(1)
+  for (const selection of [undefined, null, { provider: MODEL.provider }, { model: MODEL.model },
+    { ...MODEL, reasoningEffort: '' }, { ...MODEL, reasoningEffort: null }]) {
+    await assert.rejects(execute({ modelSelection: selection }), { code: 'organize-invalid', reason: 'modelSelection' })
+  }
+  assert.deepEqual(world.prepares, [])
+  assert.deepEqual(world.calls, [])
+})
+
+test('a background explicit model without effort leaves the choice to the provider', async () => {
+  const { execute, world } = fixture(1)
+  const selection = { provider: MODEL.provider, model: MODEL.model }
+  await execute({ modelSelection: selection })
+  assert.deepEqual(world.prepares[0], selection)
+  assert.equal(world.calls[0].config.provider, MODEL.provider)
+  assert.equal(world.calls[0].config.model, MODEL.model)
+  assert.equal(Object.hasOwn(world.calls[0].config, 'reasoningEffort'), false)
+})
+
+test('deep provider abort retries once then skips rather than cancelling a live run', async () => {
+  const { execute, world } = fixture(5, { script: ({ index }) => index < 2 ? { finish: { kind: 'aborted' } } : undefined })
+  const result = await execute({ mode: 'deep' })
+  assert.equal(result.ok, true)
+  assert.equal(world.calls.length, 7)
+  assert.equal(world.calls[1].wire.title, world.calls[0].wire.title)
+  assert.notEqual(world.calls[2].wire.title, world.calls[0].wire.title)
+  assert.deepEqual(lastProgress(world, 'summary'), { total: 5, processed: 5, succeeded: 4, skipped: 1, retrying: 0 })
+})
+
+test('deep caller cancellation drains an aborted attempt without retrying or skipping it', async () => {
+  const controller = new AbortController()
+  const { promise: entered, resolve: enter } = Promise.withResolvers()
+  const { promise: blocked, resolve: unblock } = Promise.withResolvers()
+  const { execute, world } = fixture(5, { script: async () => {
+    enter()
+    await blocked
+    return { finish: { kind: 'aborted' } }
+  } })
+  let settled = false
+  const rejection = assert.rejects(execute({ mode: 'deep' }, { signal: controller.signal }).finally(() => { settled = true }),
+    { name: 'AbortError' })
+  await entered
+  controller.abort()
+  await turn()
+  const pending = !settled
+  unblock()
+  await rejection
+  assert.equal(pending, true)
+  assert.equal(world.calls.length, 1)
+  assert.equal(world.active, 0)
+  assert.equal(lastProgress(world, 'summary').processed, 0)
+})
+
+test('warm apply replay is rejected if the profile switches during its document read', async () => {
+  const { promise: entered, resolve: enter } = Promise.withResolvers()
+  const { promise: blocked, resolve: unblock } = Promise.withResolvers()
+  let hold = false
+  const { service, execute, apply, world } = fixture(1, { peek: async () => { if (hold) { enter(); await blocked } } })
+  const result = await execute()
+  service.activatePlan(result, { readyAt: world.now, assertReady() {} })
+  await apply(result)
+  hold = true
+  const replay = assert.rejects(apply(result), { code: 'organize-stale' })
+  await entered
+  world.profileId = 'other'
+  unblock()
+  await replay
+})
+
+for (const change of ['revision', 'feature']) {
+  test(`cold apply rejects a ${change} change during its reconciliation scan`, async () => {
+    const { promise: entered, resolve: enter } = Promise.withResolvers()
+    const { promise: blocked, resolve: unblock } = Promise.withResolvers()
+    let queries = 0
+    const { service, execute, apply, world } = fixture(1, { scan: async () => {
+      if (++queries === 2) { enter(); await blocked }
+    } })
+    const result = await execute()
+    service.activatePlan(result, { readyAt: world.now, assertReady() {} })
+    const expected = change === 'revision' ? { code: 'organize-stale', docRevision: 2 } : { code: 'organize-disabled' }
+    const applying = assert.rejects(apply(result), expected)
+    await entered
+    if (change === 'revision') world.revision = 2
+    else world.enabled = false
+    unblock()
+    await applying
+  })
+}
+
+test('an activated apply record still rejects the original aborted signal', async () => {
+  const controller = new AbortController()
+  const { service, execute, apply, world } = fixture(1)
+  const result = await execute({}, { signal: controller.signal })
+  service.activatePlan(result, { readyAt: world.now, assertReady() {} })
+  await apply(result)
+  controller.abort()
+  await assert.rejects(apply(result), { code: 'organize-run-not-ready' })
 })
 
 test('empty scan has no paid usage or apply draft', async () => {
