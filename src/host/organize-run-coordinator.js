@@ -12,9 +12,11 @@ const ERROR_CODES = new Set([
   'organize-disabled', 'organize-stale', 'organize-unavailable', 'organize-invalid',
   'organize-too-large', 'organize-llm-failed',
 ])
+// Stable reasons from the organizer's LLM, capability and worker checks.
 const ERROR_REASONS = new Set([
-  'aborted', 'empty', 'error', 'format', 'invalid-effort', 'model-unavailable', 'no-llm',
-  'no-model', 'no-model-catalog', 'no-query', 'no-registry', 'partial', 'profile-unavailable',
+  'aborted', 'auth', 'credential', 'empty', 'error', 'format', 'invalid-effort', 'model-unavailable',
+  'no-agent', 'no-cache', 'no-llm', 'no-model', 'no-model-catalog', 'no-projections', 'no-provider',
+  'no-query', 'no-registry', 'partial', 'profile-unavailable', 'quota', 'sign-in', 'timeBuckets',
   'timeout', 'too-large', 'truncated',
 ])
 
@@ -136,7 +138,10 @@ export const createOrganizeRunCoordinator = ({
     const previous = run.snapshot
     if (Object.keys(patch).every((key) => isDeepStrictEqual(patch[key], previous[key]))) return
     run.snapshot = { ...previous, ...patch, seq: previous.seq + 1, updatedAt: Math.max(now(), previous.updatedAt) }
-    emit(event, run.snapshot, { progress: structuredClone(run.snapshot.progress), usage: structuredClone(run.snapshot.usage) })
+    const { progress, usage, error } = run.snapshot
+    emit(event, run.snapshot, {
+      progress: structuredClone(progress), usage: structuredClone(usage), ...(error ? { error: { ...error } } : {}),
+    })
   }
 
   const checkBaseline = async ({ profileId, docRevision }) => {
@@ -149,22 +154,23 @@ export const createOrganizeRunCoordinator = ({
   }
 
   // Called under serialize, after execute settles (or before it ever starts).
-  // In-memory state is terminal immediately, but only a successful durable
-  // terminal write frees the slot. A failed write quarantines it.
+  // Revoke the preview immediately, but keep pollers on the prior snapshot
+  // until the durable outcome (including any IO error) is known.
   const finish = async (run, state, error = null) => {
+    run.finalizing = state
     unschedule(run)
     run.preview = null
     run.request = null
-    update(run, { state, error })
-    if (!(await persist(run.snapshot))) {
-      update(run, { error: { code: writeError.code, stage: run.snapshot.stage } })
-      return false
-    }
-    slot = null
-    return true
+    const previous = run.snapshot
+    const terminal = { ...previous, state, error, seq: previous.seq + 1, updatedAt: Math.max(now(), previous.updatedAt) }
+    const written = await persist(terminal)
+    update(run, { state, error: written ? terminal.error : { code: writeError.code, stage: terminal.stage } })
+    run.finalizing = null
+    if (written) slot = null
+    return written
   }
 
-  const isDue = (run) => !closing && run?.snapshot.state === 'ready' && now() >= run.snapshot.expiresAt
+  const isDue = (run) => !closing && run?.snapshot.state === 'ready' && !run.finalizing && now() >= run.snapshot.expiresAt
   const expireDue = () => isDue(slot) ? finish(slot, 'expired') : undefined
   const armExpiry = (run) => {
     run.stopTimer = schedule(() => serialize(() => {
@@ -182,7 +188,7 @@ export const createOrganizeRunCoordinator = ({
       signal.throwIfAborted()
     }
     const onProgress = ({ stage, progress, usage }) => {
-      if (closing || signal.aborted || run.snapshot.state !== 'running') return
+      if (closing || signal.aborted || run.finalizing || run.snapshot.state !== 'running') return
       const previous = run.snapshot
       if (STAGES.indexOf(stage) < STAGES.indexOf(previous.stage)) return
       const countsBase = stage === previous.stage ? previous.progress : initialProgress(previous.progress.counts)
@@ -313,7 +319,6 @@ export const createOrganizeRunCoordinator = ({
 
   const status = async (profileId, runId) => {
     await awaitRecovery()
-    if (isDue(slot)) await serialize(expireDue)
     if (runId !== undefined) return structuredClone(lookup(profileId, runId).snapshot)
     if (slot?.profileId === profileId && ['queued', 'running', 'cancelling', 'ready'].includes(slot.snapshot.state)) {
       return structuredClone(slot.snapshot)
@@ -327,16 +332,16 @@ export const createOrganizeRunCoordinator = ({
     const run = lookup(profileId, runId)
     const assertReady = () => {
       if (closing) throw disposed()
-      if (run.snapshot.state === 'expired' || isDue(run)) throw fail(409, 'organize-plan-expired')
-      if (run.snapshot.state !== 'ready') throw notReady()
+      if (run.snapshot.state === 'expired' || run.finalizing === 'expired' || isDue(run)) {
+        throw fail(409, 'organize-plan-expired')
+      }
+      if (run.finalizing || run.snapshot.state !== 'ready') throw notReady()
     }
-    if (isDue(run)) await serialize(expireDue)
     assertReady()
     try {
       await checkBaseline(run)
     } finally {
       // A release/deadline during validation takes precedence over its outcome.
-      if (isDue(run)) await serialize(expireDue)
       assertReady()
     }
     return structuredClone(run.preview)

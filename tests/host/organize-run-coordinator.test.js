@@ -315,7 +315,7 @@ test('quarantines the slot on terminal IO without retaining the released preview
   assert.deepEqual(written.map(({ state }) => state), ['queued', 'closed'])
 })
 
-test('records an empty result and releases the slot after the terminal marker', async () => {
+test('keeps an empty run pollable while its terminal marker is pending', async () => {
   const entered = makeDeferred()
   const write = makeDeferred()
   const h = setup({ recovery: { write: async ({ state }) => {
@@ -323,17 +323,90 @@ test('records an empty result and releases the slot after the terminal marker', 
   } } })
   await h.coordinator.start(h.input())
   const { task } = await h.startExecution()
+  const running = await h.coordinator.status('p1', 'r1')
   h.model.resolve({ ...plan(null), items: [] })
   await entered.promise
   let started = false
   const next = h.coordinator.start(h.input('r2')).then((snapshot) => { started = true; return snapshot })
-  assert.equal((await h.coordinator.status('p1', 'r1')).state, 'empty')
+  h.calls[0].context.onProgress({ stage: 'validate' })
+  assert.deepEqual(await h.coordinator.status('p1', 'r1'), running)
   assert.equal(started, false)
+  assert.equal(h.calls.length, 1)
   write.resolve()
   await task
   assert.equal((await next).state, 'queued')
+  const empty = await h.coordinator.status('p1', 'r1')
+  assert.equal(empty.state, 'empty')
+  assert.equal(empty.seq, running.seq + 1)
+  assert.equal(empty.error, null)
   await assert.rejects(h.coordinator.result('p1', 'r1'), isError(409, 'organize-run-not-ready'))
 })
+
+test('publishes cancelled with IO on the first terminal observation if its marker fails', async () => {
+  const entered = makeDeferred()
+  const write = makeDeferred()
+  const h = setup({ recovery: { write: async ({ state }) => {
+    if (state === 'cancelled') { entered.resolve(); await write.promise }
+  } } })
+  await h.coordinator.start(h.input())
+  const { task } = await h.startExecution()
+  const cancelling = await h.coordinator.cancel(cancel)
+  h.model.resolve(plan('late'))
+  await entered.promise
+  const blocked = assert.rejects(h.coordinator.start(h.input('r2')), localIO)
+  assert.deepEqual(await h.coordinator.status('p1', 'r1'), cancelling)
+  await assert.rejects(h.coordinator.result('p1', 'r1'), isError(409, 'organize-run-not-ready'))
+  write.reject(new Error('SYNTHETIC_IO_SECRET'))
+  await task
+  const cancelled = await h.coordinator.status('p1', 'r1')
+  assert.deepEqual(cancelled, { ...cancelling, seq: cancelling.seq + 1, state: 'cancelled',
+    error: { code: 'organize-run-io', stage: 'preflight' } })
+  await blocked
+  await h.advance()
+  assert.equal(h.calls.length, 1)
+})
+
+for (const [action, terminal, code] of [
+  ['release', 'closed', 'organize-run-not-ready'],
+  ['expiry', 'expired', 'organize-plan-expired'],
+]) {
+  test(`denies preview during pending ${action} without delaying status`, async () => {
+    const entered = makeDeferred()
+    const write = makeDeferred()
+    const validating = makeDeferred()
+    const baseline = makeDeferred()
+    let blockResult = false
+    const h = setup({
+      recovery: { write: async ({ state }) => {
+        if (state === terminal) { entered.resolve(); await write.promise }
+      } },
+      validateBaseline: () => {
+        if (blockResult) { validating.resolve(); return baseline.promise }
+      },
+    })
+    await h.coordinator.start(h.input())
+    const { task } = await h.startExecution()
+    h.model.resolve(plan())
+    await task
+    const ready = await h.coordinator.status('p1', 'r1')
+    blockResult = true
+    const earlier = h.coordinator.result('p1', 'r1')
+    await validating.promise
+    const closing = action === 'release' ? h.coordinator.cancel(release) : h.advance(TTL)
+    await entered.promise
+    assert.deepEqual(await h.coordinator.status('p1', 'r1'), ready)
+    await assert.rejects(h.coordinator.result('p1', 'r1'), isError(409, code))
+    baseline.resolve(false)
+    await assert.rejects(earlier, isError(409, code))
+    write.resolve()
+    await closing
+    const final = await h.coordinator.status('p1', 'r1')
+    assert.equal(final.state, terminal)
+    assert.equal(final.seq, ready.seq + 1)
+    assert.equal(final.error, null)
+    assert.equal(h.calls.length, 1)
+  })
+}
 
 test('exposes monotone stage and usage snapshots without model or request content', async () => {
   const h = setup()
@@ -367,6 +440,34 @@ test('exposes monotone stage and usage snapshots without model or request conten
   assert.doesNotMatch(JSON.stringify({ failed, logs: h.logs, markers: h.markers }), /SYNTHETIC_|"ticket"/)
   assert.equal(JSON.stringify(h.logs).includes(input.ticket), false)
 })
+
+for (const [code, reasons] of [
+  ['organize-llm-failed', ['credential', 'sign-in', 'auth', 'quota']],
+  ['organize-unavailable', ['no-provider', 'no-cache', 'no-projections', 'no-agent']],
+  ['organize-invalid', ['timeBuckets']],
+  ['SYNTHETIC_UNKNOWN_CODE', ['SYNTHETIC_UNKNOWN_REASON']],
+]) {
+  for (const reason of reasons) {
+    test(`projects safe worker error metadata: ${reason}`, async () => {
+      const h = setup()
+      const input = h.input()
+      await h.coordinator.start(input)
+      const { task } = await h.startExecution()
+      h.model.reject(Object.assign(new Error('SYNTHETIC_WORKER_MESSAGE'), { code, reason }))
+      await task
+      const failed = await h.coordinator.status('p1', 'r1')
+      const expectedError = code === 'SYNTHETIC_UNKNOWN_CODE'
+        ? { code: 'organize-run-failed', stage: 'preflight' }
+        : { code, reason, stage: 'preflight' }
+      assert.equal(failed.state, 'failed')
+      assert.deepEqual(failed.error, expectedError)
+      assert.deepEqual(h.logs.find(({ event, state }) => event === 'state' && state === 'failed')?.error, expectedError)
+      const metadata = JSON.stringify({ failed, logs: h.logs, markers: h.markers })
+      assert.doesNotMatch(metadata, /SYNTHETIC_/)
+      assert.equal(metadata.includes(input.ticket), false)
+    })
+  }
+}
 
 test('does not publish or return a preview for a changed baseline', async () => {
   let valid = true
