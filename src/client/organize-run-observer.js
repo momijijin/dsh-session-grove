@@ -5,7 +5,7 @@ import { API_ERRORS } from './api.js'
 const POINTER_KEY = 'dsh-session-grove.organize.run.v1'
 const POLL_MS = 2000
 const BACKOFF_MS = 10000
-const STATUS_TIMEOUT_MS = 10000
+const READ_TIMEOUT_MS = 10000
 const LIVE_STATES = new Set(['queued', 'running', 'cancelling', 'ready'])
 const RUN_STATES = new Set([...LIVE_STATES, 'empty', 'failed', 'cancelled', 'closed', 'expired', 'interrupted'])
 const usableId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 128
@@ -36,6 +36,7 @@ const createOrganizeRunObserver = ({
   let target = null
   let disposed = false
   let statusFlight = null
+  let resultFlight = null
   let timer = null
   let visible = connectivity.visible()
   let online = connectivity.online()
@@ -64,7 +65,7 @@ const createOrganizeRunObserver = ({
     if (target !== job) return
     onUpdate({
       profileId: job.profileId, runId: job.runId, run: job.run, result: job.result,
-      checking: !job.checked, notFound: job.notFound, statusError: job.statusError, resultError: job.resultError,
+      checking: !job.checked, missing: job.missing, statusError: job.statusError, resultError: job.resultError,
       connection: job.statusError ? 'unavailable' : !online || job.statusRetry || job.resultRetry ? 'reconnecting' : 'connected',
     })
   }
@@ -86,29 +87,41 @@ const createOrganizeRunObserver = ({
     job.due = now() + (job.statusRetry || job.resultRetry ? BACKOFF_MS : POLL_MS)
   }
   const clearResult = (job) => {
+    if (resultFlight?.job === job) resultFlight.controller.abort()
     job.result = null
     job.resultError = null
     job.resultRetry = false
-    job.resultRead = null
+    job.resultRetryAt = 0
   }
   const readResult = async (job, run) => {
-    if (target !== job || !visible || !online || job.result || job.resultError || job.resultRead) return
-    const read = {}
-    job.resultRead = read
+    if (target !== job || !visible || !online || job.result || job.resultError || resultFlight ||
+      job.statusError || job.statusRetry || !job.checked || now() < job.resultRetryAt) return
+    const controller = new AbortController()
+    resultFlight = { controller, job }
+    const deadline = timers.setTimeout(() => controller.abort(), READ_TIMEOUT_MS)
+    deadline?.unref?.()
     let reply
-    try { reply = await api.organizeRunResult({ profileId: run.profileId, runId: run.runId }) }
-    catch { reply = readFailure }
-    if (target !== job || job.resultRead !== read) return
-    job.resultRead = null
-    if (job.run !== run) {
-      if (job.run?.state === 'ready') void readResult(job, job.run)
+    try {
+      reply = await api.organizeRunResult({ profileId: run.profileId, runId: run.runId }, { signal: controller.signal })
+    } catch { reply = readFailure }
+    finally {
+      timers.clearTimeout(deadline)
+      resultFlight = null
+    }
+    if (target !== job || job.run !== run) {
+      // A new ready target might already have passed its status read while the
+      // aborted fetch was still settling. Give that target the now-free lane.
+      if (target?.run?.state === 'ready') void readResult(target, target.run)
       return
     }
+    if (job.statusError || !job.checked) return
+    if (controller.signal.aborted) reply = readFailure
     if (reply?.ok === true && reply.runId === run.runId && usableId(reply.planId)) {
       job.result = reply
       job.resultRetry = false
     } else if (transient(reply)) {
       job.resultRetry = true
+      job.resultRetryAt = now() + BACKOFF_MS
       if (!job.wake) defer(job)
       schedule()
     } else {
@@ -143,7 +156,7 @@ const createOrganizeRunObserver = ({
         (previous.hostEpoch !== received.hostEpoch || received.seq > previous.seq))) {
         job.run = received
         job.runId = received.runId
-        job.notFound = false
+        job.missing = null
         if (!LIVE_STATES.has(received.state)) {
           clearResult(job)
           forget(job.profileId, job.runId)
@@ -164,22 +177,32 @@ const createOrganizeRunObserver = ({
       return false
     }
     if (job.runId && reply?.status === 404 && reply.code === API_ERRORS.ORGANIZE_RUN_NOT_FOUND) {
-      // A request dispatched before the POST settled can race registration.
-      // Keep watching, but never authorize even an exact replay from that miss.
+      // Reads started before the POST settled cannot authorize a replay.
       if (!job.run && beganBeforeAdmissionSettled) return !job.admissionPending
-      job.notFound = true
-      job.checked = !job.fallback || job.run !== null
-      job.stopped = job.checked
-      job.run = null
+      const admissionState = ['accepting', 'unconsumed', 'closed'].includes(reply.admissionState) ? reply.admissionState : null
+      job.missing = { runId: job.runId, admissionState }
       job.statusRetry = false
-      job.statusError = null
-      clearResult(job)
-      if (!job.keepMissing) forget(job.profileId, job.runId)
-      if (!job.stopped) {
-        job.fallback = false
-        job.runId = undefined
+      job.checked = false
+      if (admissionState !== 'closed') {
+        // Incomplete or live negative evidence never retires the named ID.
+        // Retain real prior progress, but close preview authority on ambiguity.
+        job.statusError = job.run ? protocolFailure : null
+        if (job.run) clearResult(job)
+        return false
       }
-      return !job.stopped
+      job.statusError = null
+      job.run = null
+      clearResult(job)
+      forget(job.profileId, job.runId)
+      if (job.fallback || job.keepMissing) {
+        job.fallback = false
+        job.keepMissing = false
+        job.runId = undefined
+        return true
+      }
+      job.checked = true
+      job.stopped = true
+      return false
     }
     if (!job.runId && reply?.ok === true && received === null) {
       if (job.searching && job.run) job.runId = job.run.runId
@@ -191,6 +214,7 @@ const createOrganizeRunObserver = ({
       return false
     }
     const failure = reply?.ok === false ? reply : protocolFailure
+    if (job.missing?.admissionState !== 'closed') job.missing = null
     job.statusRetry = transient(failure)
     if (!job.statusRetry) {
       job.statusError = failure
@@ -204,7 +228,7 @@ const createOrganizeRunObserver = ({
     const flight = new AbortController()
     statusFlight = flight
     job.wake = false
-    const timeout = timers.setTimeout(() => flight.abort(), STATUS_TIMEOUT_MS)
+    const timeout = timers.setTimeout(() => flight.abort(), READ_TIMEOUT_MS)
     timeout?.unref?.()
     const beganBeforeAdmissionSettled = job.admissionPending
     let reply
@@ -233,12 +257,13 @@ const createOrganizeRunObserver = ({
     clearTimer()
     target = null
     statusFlight?.abort()
+    resultFlight?.controller.abort()
     if (disposed || !usableId(profileId)) return
     target = {
       profileId, runId, fallback, paused, admissionPending, keepMissing, due: now(),
       checked: false, stopped: false, searching: false, wake: false,
-      run: null, result: null, resultError: null, resultRead: null, statusError: null,
-      statusRetry: false, resultRetry: false, notFound: false, retiredEpochs: new Set(),
+      run: null, result: null, resultError: null, statusError: null,
+      statusRetry: false, resultRetry: false, resultRetryAt: 0, missing: null, retiredEpochs: new Set(),
     }
     emit(target)
     schedule()
@@ -259,6 +284,7 @@ const createOrganizeRunObserver = ({
     target.paused = false
     target.wake = true
     target.due = now()
+    target.resultRetryAt = 0
     schedule()
   }
   const settleAdmission = () => {

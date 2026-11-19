@@ -75,6 +75,7 @@ export const API_ERRORS = Object.freeze({
 })
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+const isJsonResponse = (raw) => /^application\/json(?:\s*;|\s*$)/i.test(raw.contentType ?? '')
 
 const resolveUrl = (path, baseURI) => {
   try {
@@ -264,11 +265,20 @@ export const createApi = ({
   }
 
   /** POST a new doc with optimistic concurrency, scoped to `profileId`. */
-  const commit = async (doc, baseRevision, profileId) => {
+  const commit = async (doc, baseRevision, profileId, { strictEnvelope = false } = {}) => {
     const payload = { baseRevision, doc }
     if (typeof profileId === 'string' && profileId !== '') payload.profileId = profileId
     const raw = await postJson(COMMIT_PATH, payload)
-    return classify(raw, { committed: true })
+    const outcome = classify(raw, { committed: true })
+    if (!strictEnvelope || !isJsonResponse(raw) || !isObject(raw.body)) return outcome
+    // Do not give organize's strict writer the legacy synthesized 409 as
+    // proof. Establish provenance from the actual, typed wire envelope.
+    if (raw.status === 200 && raw.ok === true && raw.body.ok === true) return { ...outcome, commitEnvelope: 'accepted' }
+    if (raw.status === 409 && raw.ok === false && raw.body.ok === false &&
+      [API_ERRORS.CONFLICT, API_ERRORS.PROFILE_CHANGED].includes(raw.body.code)) {
+      return { ...outcome, commitEnvelope: raw.body.code }
+    }
+    return outcome
   }
 
   /** GET the profile list (SPEC §5.3); archived rows are opt-in. */
@@ -335,7 +345,7 @@ export const createApi = ({
 
   // Lifecycle authority requires the JSON route, not a proxy's HTML/opaque
   // response. In particular neither an opaque POST nor a 404 page proves absence.
-  const classifyRunReply = (raw) => raw.networkError || /^application\/json(?:\s*;|\s*$)/i.test(raw.contentType ?? '')
+  const classifyRunReply = (raw) => raw.networkError || isJsonResponse(raw)
     ? classifyPayload(raw) : { ok: false, code: API_ERRORS.NOT_JSON, status: raw.status }
 
   /** POST only the immutable admission; no execution settings or old plan fallback. */
@@ -349,10 +359,15 @@ export const createApi = ({
     if (runId !== undefined) query.set('runId', runId)
     return query
   }
-  const organizeRunStatus = async ({ profileId, runId } = {}, { signal } = {}) =>
-    classifyRunReply(await getJson(`${ORGANIZE_RUN_STATUS_PATH}?${runQuery(profileId, runId)}`, { cache: 'no-store', signal }))
-  const organizeRunResult = async ({ profileId, runId } = {}) =>
-    classifyRunReply(await getJson(`${ORGANIZE_RUN_RESULT_PATH}?${runQuery(profileId, runId)}`, { cache: 'no-store' }))
+  const organizeRunStatus = async ({ profileId, runId } = {}, { signal } = {}) => {
+    const raw = await getJson(`${ORGANIZE_RUN_STATUS_PATH}?${runQuery(profileId, runId)}`, { cache: 'no-store', signal })
+    const reply = classifyRunReply(raw)
+    const state = raw.body?.admissionState
+    return runId !== undefined && raw.ok === false && reply.status === 404 && reply.code === API_ERRORS.ORGANIZE_RUN_NOT_FOUND &&
+      ['accepting', 'unconsumed', 'closed'].includes(state) ? { ...reply, admissionState: state } : reply
+  }
+  const organizeRunResult = async ({ profileId, runId } = {}, { signal } = {}) =>
+    classifyRunReply(await getJson(`${ORGANIZE_RUN_RESULT_PATH}?${runQuery(profileId, runId)}`, { cache: 'no-store', signal }))
 
   /** POST an apply request; the host returns the next doc and never writes it. */
   const organizeApply = async ({ profileId, planId, baseRevision, groups, assignments, allowChanged } = {}) =>

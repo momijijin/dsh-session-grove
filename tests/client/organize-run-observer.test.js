@@ -21,7 +21,7 @@ const run = (seq, extra = {}) => ({
   usage: null, error: null, expiresAt: null, ...extra,
 })
 const response = (value) => ({ ok: true, status: 200, run: value })
-const notFound = { ok: false, status: 404, code: 'organize-run-not-found' }
+const notFound = { ok: false, status: 404, code: 'organize-run-not-found', admissionState: 'closed' }
 const ready = (seq, extra = {}) => run(seq, { state: 'ready', stage: 'preview', expiresAt: 900000, ...extra })
 
 const harness = async (overrides = {}) => {
@@ -45,9 +45,9 @@ const harness = async (overrides = {}) => {
         try { return await (overrides.status?.(input, status.length, options) ?? response(run(status.length))) }
         finally { inFlight -= 1 }
       },
-      async organizeRunResult(input) {
+      async organizeRunResult(input, options) {
         results.push(input)
-        return overrides.result?.(input, results.length) ?? { ok: true, runId: input.runId, planId: 'preview' }
+        return overrides.result?.(input, results.length, options) ?? { ok: true, runId: input.runId, planId: 'preview' }
       },
     },
     now: () => now,
@@ -196,7 +196,7 @@ test('retry authority is named 404 only, discovery falls through a dead local po
   second.observer.discover({ profileId: 'default' })
   await settle()
   assert.deepEqual(second.status, [target, { profileId: 'default' }])
-  assert.equal(second.updates.some((update) => update.notFound === true), true)
+  assert.equal(second.updates.some((update) => update.missing?.admissionState === 'closed'), true)
   assert.equal(second.last().run, null)
   assert.equal(map.size, 0)
   second.observer.dispose()
@@ -255,6 +255,53 @@ test('review fix: a persisted terminal ID does not hide a different active run',
     assert.deepEqual(h.last().run, newer ?? completed)
     h.observer.dispose()
   }
+})
+
+test('T5 round 2: a hanging result aborts, backs off, and retrieves exactly one preview', async () => {
+  let first
+  const h = await harness({ status: () => response(ready(1)), result: (input, n, options) => {
+    if (n > 1) return { ok: true, runId: input.runId, planId: 'retrieved' }
+    first = options?.signal
+    return new Promise((_, reject) => first?.addEventListener('abort', () => reject(first.reason), { once: true }))
+  } })
+  h.observer.watch(target)
+  await settle()
+  assert.ok(first instanceof AbortSignal)
+  await h.tick(9999)
+  assert.equal(first.aborted, false)
+  await h.tick(1)
+  assert.equal(first.aborted, true)
+  assert.equal(h.last().connection, 'reconnecting')
+  await h.tick(9999)
+  assert.equal(h.results.length, 1)
+  await h.tick(1)
+  assert.equal(h.last().result.planId, 'retrieved')
+  await h.tick(2000)
+  assert.equal(h.results.length, 2)
+  h.observer.dispose()
+})
+
+test('T5 round 2: switching result target aborts the old physical lane before delivering the new preview', async () => {
+  let first
+  let settleFirst
+  const other = { profileId: 'work', runId: 'other' }
+  const h = await harness({ status: (input) => response(ready(1, input)), result: (input, n, options) => {
+    if (n > 1) return { ok: true, runId: input.runId, planId: 'retrieved' }
+    first = options?.signal
+    return new Promise((resolve) => { settleFirst = () => resolve({ ok: true, runId: input.runId, planId: 'stale' }) })
+  } })
+  h.observer.watch(target)
+  await settle()
+  h.observer.watch(other)
+  await settle()
+  assert.equal(first?.aborted, true)
+  assert.equal(h.results.length, 1)
+  settleFirst()
+  await settle()
+  assert.deepEqual(h.results, [target, other])
+  assert.equal(h.last().result.planId, 'retrieved')
+  assert.equal(h.updates.some(({ result }) => result?.planId === 'stale'), false)
+  h.observer.dispose()
 })
 
 test('detach during result or status suppresses late writes and makes no further reads', async () => {

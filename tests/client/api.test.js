@@ -443,6 +443,35 @@ test('review fix: lifecycle lookup forwards AbortSignal and does not accept auth
   })
 })
 
+test('T5 round 2: actual result fetch receives abort and only named 404 projects admission evidence', async () => {
+  const controller = new AbortController()
+  let requestSignal
+  let media = 'application/json'
+  let state = 'accepting'
+  const fetchImpl = fakeFetch((url, init) => {
+    if (url.includes('/result?')) {
+      requestSignal = init.signal
+      if (!requestSignal) return response(200, { ok: true })
+      return new Promise((_, reject) => requestSignal.addEventListener('abort', () => reject(requestSignal.reason), { once: true }))
+    }
+    return response(404, { ok: false, code: 'organize-run-not-found', admissionState: state, ticket: 'must-not-cross' }, media)
+  })
+  const api = createApi({ fetchImpl, baseURI: 'http://x/' })
+  const input = { profileId: 'default', runId: 'r1' }
+  assert.equal((await api.organizeRunStatus(input)).admissionState, 'accepting')
+  assert.equal((await api.organizeRunStatus(input)).ticket, undefined)
+  assert.equal((await api.organizeRunStatus({ profileId: 'default' })).admissionState, undefined)
+  state = 'invalid'
+  assert.equal((await api.organizeRunStatus(input)).admissionState, undefined)
+  state = 'closed'
+  media = 'text/html'
+  assert.equal((await api.organizeRunStatus(input)).admissionState, undefined)
+  const result = api.organizeRunResult(input, { signal: controller.signal })
+  controller.abort()
+  assert.equal(requestSignal, controller.signal)
+  assert.equal((await result).code, 'network')
+})
+
 test('organizeApply posts groups/assignments/allowChanged and returns the candidate doc', async () => {
   const next = { ...doc, revision: 5, groups: [{ id: 'g-new', name: 'New', parentId: null, sessionIds: ['s1'], icon: 'hash', color: 'blue' }] }
   const fetchImpl = fakeFetch((url, init) => {

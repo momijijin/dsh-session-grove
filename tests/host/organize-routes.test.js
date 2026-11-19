@@ -376,6 +376,21 @@ test('ack before model unblocks; same run across retry or windows; status and re
 
 const inputQuery = ({ runId, profileId }) => ({ runId, profileId })
 
+test('T5 round 2: named status projects only scoped negative admission state', async (t) => {
+  const host = await makeMounted({ sessions: [session()] })
+  t.after(host.cleanup)
+  const { input } = await admit(host.mounted, 'undelivered')
+  const scoped = await getOrganizeRun(host.mounted, organizePaths.status, { profileId: input.profileId, runId: input.runId })
+  assert.equal(scoped.res.statusCode, 404)
+  assert.deepEqual(scoped.json, { ok: false, code: 'organize-run-not-found', message: 'organize-run-not-found', admissionState: 'unconsumed' })
+  const foreign = await getOrganizeRun(host.mounted, organizePaths.status, { profileId: 'p-other', runId: input.runId })
+  const foreignMissing = await getOrganizeRun(host.mounted, organizePaths.status, { profileId: 'p-other', runId: 'never-signed' })
+  assert.deepEqual(foreign.json, foreignMissing.json)
+  assert.equal(foreign.json.admissionState, 'closed')
+  const discovery = await getOrganizeRun(host.mounted, organizePaths.status, { profileId: input.profileId })
+  assert.deepEqual(discovery.json, { ok: true, run: null })
+})
+
 test('keeps unauthorized and cross-profile runs private and permits status/cancel when disabled', async (t) => {
   let enabled = true
   const host = await makeMounted({ sessions: [session()], organizeEnabled: () => enabled })

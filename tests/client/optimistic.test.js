@@ -9,6 +9,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
+import { createApi } from '../../src/client/api.js'
 import { createOptimisticQueue } from '../../src/client/optimistic.js'
 import { createStore } from '../../src/client/state.js'
 import { assignSession, createGroup, emptyDoc } from '../../src/shared/model.js'
@@ -69,19 +70,24 @@ test('strict organize commit adopts but rejects a conflict even when it contains
   const store = makeStore(base, 7)
   const winning = { ...base, revision: 8 }
   let writes = 0
-  const queue = createOptimisticQueue({ store, commit: async () => {
+  const api = createApi({ fetchImpl: async () => {
     writes += 1
-    return { ok: false, code: 'conflict', doc: winning, revision: 8 }
+    return Response.json({ ok: false, code: 'conflict', doc: winning, revision: 8 }, { status: 409 })
   } })
+  const queue = createOptimisticQueue({ store, commit: api.commit })
   await assert.rejects(queue.commitStrict(() => winning, { rejectConflict: true }), { code: 'conflict' })
   assert.equal(writes, 1)
-  assert.equal(store.getSnapshot().doc, winning)
+  assert.deepEqual(store.getSnapshot().doc, winning)
 })
 
 test('review fix: strict positive old-profile CAS reaches its caller without changing the new view', async () => {
   const store = makeStore(seedDoc(), 7)
   const ongoing = controlledCommit()
-  const queue = createOptimisticQueue({ store, commit: ongoing.commit })
+  const api = createApi({ fetchImpl: async (_, init) => {
+    const { doc, baseRevision, profileId } = JSON.parse(init.body)
+    return Response.json(await ongoing.commit(doc, baseRevision, profileId))
+  } })
+  const queue = createOptimisticQueue({ store, commit: api.commit })
   const request = queue.commitStrict((doc) => doc, { rejectConflict: true })
   await waitFor(() => ongoing.calls.length === 1)
   assert.equal(ongoing.calls[0].profileId, 'default')
@@ -89,7 +95,7 @@ test('review fix: strict positive old-profile CAS reaches its caller without cha
   store.dispatch('load-success', { profileId: 'work', revision: 4, doc: next })
   const old = { ...ongoing.calls[0].doc, revision: 8 }
   ongoing.calls[0].resolve({ ok: true, status: 200, profileId: 'default', revision: 8, doc: old })
-  assert.equal(await request, old)
+  assert.deepEqual(await request, old)
   assert.equal(store.getSnapshot().profileId, 'work')
   assert.equal(store.getSnapshot().doc, next)
 })
@@ -104,6 +110,29 @@ test('review fix: an opaque late CAS conflict is still an unknown outcome', asyn
   // The generic client classifier uses this shape for an opaque HTTP 409 too.
   ongoing.calls[0].resolve({ ok: false, status: 409, code: 'conflict', conflict: true })
   await assert.rejects(request, { code: 'organize-commit-unknown' })
+})
+
+test('T5 round 2: strict CAS only adopts a canonical conflict with a valid GroupDoc', async () => {
+  const base = { ...seedDoc(), revision: 7 }
+  const winning = { ...base, revision: 8 }
+  for (const [status, body] of [
+    [409, { ok: false, revision: 8, doc: winning }],
+    [409, { ok: true, code: 'conflict', revision: 8, doc: winning }],
+    [409, { ok: false, code: 'conflict', revision: 8, doc: { revision: 8 } }],
+    [200, { ok: true, profileId: 'default', revision: 8, doc: { revision: 8 } }],
+  ]) {
+    const store = makeStore(base, 7)
+    const api = createApi({ fetchImpl: async () => Response.json(body, { status }) })
+    const queue = createOptimisticQueue({ store, commit: api.commit })
+    await assert.rejects(queue.commitStrict(() => winning, { rejectConflict: true }), (error) =>
+      error.code === 'organize-commit-unknown' && error.definitive !== true)
+    assert.deepEqual(store.getSnapshot().doc, base)
+  }
+  const store = makeStore(base, 7)
+  const api = createApi({ fetchImpl: async () => Response.json({ ok: false, code: 'conflict', doc: winning, revision: 8 }, { status: 409 }) })
+  const queue = createOptimisticQueue({ store, commit: api.commit })
+  await assert.rejects(queue.commitStrict(() => winning, { rejectConflict: true }), { code: 'conflict', definitive: true })
+  assert.deepEqual(store.getSnapshot().doc, winning)
 })
 
 test('optimistic: dispatches the next doc immediately and keeps the confirmed revision', async () => {

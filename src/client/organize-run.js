@@ -79,6 +79,7 @@ const ITEM_WARNING_KEYS = Object.freeze({
 const BLOCKING_WARNINGS = new Set(['removed', 'groupedElsewhere', 'archived'])
 const CHANGED_WARNINGS = new Set(['titleChanged', 'contentChanged'])
 const COMMIT_GUARD_KEY = 'dsh-session-grove.organize.commit.v1'
+const ADMISSION_GUARD_KEY = 'dsh-session-grove.organize.admission.v1'
 
 const coded = (code) => {
   const error = new Error(code)
@@ -274,20 +275,29 @@ const createOrganizeRun = ({
       return false
     }
   }
-  const readCommitGuard = () => {
-    try { return JSON.parse(storage?.getItem?.(COMMIT_GUARD_KEY) ?? 'null') }
-    catch { return null }
+  const readMarker = (key) => {
+    try {
+      const marker = JSON.parse(storage?.getItem?.(key) ?? 'null')
+      return typeof marker?.runId === 'string' && marker.runId.length > 0 && marker.runId.length <= 128 &&
+        typeof marker.profileId === 'string' && marker.profileId.length > 0 && marker.profileId.length <= 128 ? marker : null
+    } catch { return null }
+  }
+  const mark = (key, { profileId, runId }) => {
+    try { storage?.setItem?.(key, JSON.stringify({ profileId, runId })) } catch { /* in-memory fence remains */ }
   }
   const sameRun = (left, right) => right != null && left?.profileId === right.profileId && left?.runId === right.runId
-  const guarded = (run) => sameRun(commitGuard, run) || sameRun(readCommitGuard(), run)
+  const unmark = (key, run) => {
+    if (!sameRun(readMarker(key), run)) return
+    try { storage?.removeItem?.(key) } catch { /* fail closed */ }
+  }
+  const guarded = (run) => sameRun(commitGuard, run) || sameRun(readMarker(COMMIT_GUARD_KEY), run)
   const guardCommit = ({ profileId, runId }) => {
     commitGuard = { profileId, runId }
-    try { storage?.setItem?.(COMMIT_GUARD_KEY, JSON.stringify(commitGuard)) } catch { /* in-memory fence remains */ }
+    mark(COMMIT_GUARD_KEY, commitGuard)
   }
   const clearCommitGuard = (run) => {
     if (sameRun(commitGuard, run)) commitGuard = null
-    if (!sameRun(readCommitGuard(), run)) return
-    try { storage?.removeItem?.(COMMIT_GUARD_KEY) } catch { /* fail closed */ }
+    unmark(COMMIT_GUARD_KEY, run)
   }
   const canEdit = () => state === 'ready' && observed?.state === 'ready' && !stopPending && !statusError && !guarded(observed) && ownsEditor()
   const stopAction = () => !stopPending && state !== 'applying' && state !== 'done'
@@ -557,6 +567,7 @@ const createOrganizeRun = ({
   }
 
   const canStart = () => opened && !viewOnly && !checkingRun && !statusError && !stopPending && admission === null && pendingAdmission === null &&
+    readMarker(ADMISSION_GUARD_KEY) === null &&
     (state === 'idle' || state === 'failed' || ['interrupted', 'cancelled', 'closed', 'expired', 'empty', 'missing'].includes(state)) &&
     !['queued', 'running', 'cancelling', 'ready'].includes(observed?.state) &&
     !entryState().disabled && !firstUse && (!usesModelPicker || modelLoad === 'ready' && modelSelection !== null)
@@ -963,7 +974,8 @@ const createOrganizeRun = ({
         groups = []
         cancelPrompt = false
       }
-      if (pendingAdmission?.input.profileId === run.profileId && pendingAdmission.input.runId === run.runId) pendingAdmission = null
+      if (sameRun(pendingAdmission?.input, run)) pendingAdmission = null
+      unmark(ADMISSION_GUARD_KEY, run)
       usage = run.usage ?? null
       if (run.progress?.counts && Object.hasOwn(run.progress.counts, 'candidates')) counts = run.progress.counts
       if (run.state === 'ready' && committedRun?.profileId === run.profileId && committedRun.runId === run.runId) {
@@ -1001,23 +1013,28 @@ const createOrganizeRun = ({
         state = run.state
         releaseLock()
       }
-    } else if (update.statusError) {
-      // This is a read failure, not a statement about execution. Preserve the
-      // last host progress (if any) and keep payment blocked until checked.
-    } else if (update.notFound) {
-      const pending = pendingAdmission
-      if (pending?.input.profileId === update.profileId && pending.input.runId === update.runId) {
-        pending.retryEligible = pending.settled && pending.uncertain && pending.stamp === profileStamp() && now() < pending.expiresAt
-        state = pending.retryEligible && !viewOnly ? 'retry-admission' : 'missing'
-      } else {
-        admission = null
+    } else if (update.missing) {
+      const { runId, admissionState } = update.missing
+      const missing = { profileId: update.profileId, runId }
+      if (admissionState === 'closed') {
+        unmark(ADMISSION_GUARD_KEY, missing)
+        if (sameRun(pendingAdmission?.input, missing)) pendingAdmission = null
         freshConfirm = true
         plan = null
         items = []
         groups = []
         releaseLock()
-        if (!checkingRun) state = 'missing'
+        state = checkingRun ? 'checking' : 'missing'
+      } else if (sameRun(pendingAdmission?.input, missing)) {
+        const pending = pendingAdmission
+        pending.retryEligible = admissionState === 'unconsumed' && pending.settled && pending.uncertain && now() < pending.expiresAt
+        state = pending.retryEligible && !viewOnly ? 'retry-admission' : 'checking'
       }
+    } else if (pendingAdmission?.input.profileId === update.profileId) {
+      // A newer opaque, transport or mismatched read cannot preserve an older
+      // replay offer. Keep waiting for current evidence for the named ID.
+      pendingAdmission.retryEligible = false
+      if (state === 'retry-admission') state = 'checking'
     } else if (state === 'checking' && !checkingRun) {
       state = 'idle'
     }
@@ -1038,21 +1055,28 @@ const createOrganizeRun = ({
     const replay = state === 'retry-admission'
     const selected = replay ? pendingAdmission : admission
     if (!selected || !opened || viewOnly || state === 'running' || (replay && !selected.retryEligible)) return false
-    const { input, stamp } = selected
+    const { input } = selected
+    const stamp = replay ? profileStamp() : selected.stamp
     if (now() >= selected.expiresAt) {
       if (!replay) admission = null
       return failFromResult({ code: API_ERRORS.ORGANIZE_ADMISSION_EXPIRED }, runToken)
     }
-    if (entryState().disabled || statusError || stamp !== profileStamp()) return false
+    const competingPost = () => {
+      const posted = readMarker(ADMISSION_GUARD_KEY)
+      return posted !== null && !sameRun(posted, input)
+    }
+    if (entryState().disabled || statusError || competingPost() || input.profileId !== profileIdOf() || stamp !== profileStamp()) return false
     const activeToken = runToken
     if (replay && !ownsEditor()) {
       if (!await acquireLock(activeToken, stamp, input.profileId)) return false
-      if (!stillCurrent(activeToken, stamp) || !selected.retryEligible || pendingAdmission !== selected) return false
+      if (!stillCurrent(activeToken, stamp) || entryState().disabled || statusError || competingPost() || !selected.retryEligible ||
+        pendingAdmission !== selected || now() >= selected.expiresAt) return false
     }
     if (!ownsEditor()) return failWith(editorErrorKey(), runToken, { code: 'organize-lock' })
     const token = ++runToken
     admission = null
     pendingAdmission = selected
+    mark(ADMISSION_GUARD_KEY, input)
     selected.settled = false
     selected.retryEligible = false
     pendingConfirm = null
@@ -1076,12 +1100,13 @@ const createOrganizeRun = ({
     selected.settled = true
     if (definitiveRejection(reply)) {
       pendingAdmission = null
+      unmark(ADMISSION_GUARD_KEY, input)
       if (watchesAdmission(selected)) {
         observer.watch(null)
         checkingRun = false
         failFromResult(reply, runToken)
         if (reply.code === API_ERRORS.ORGANIZE_RUN_BUSY) observer.discover({ profileId: input.profileId })
-      }
+      } else publish()
       return false
     }
     const ack = reply?.run
@@ -1212,8 +1237,9 @@ const createOrganizeRun = ({
     dispatchDialog({ kind: 'organize', titleKey: 'organize.title' })
     publish()
     if (hasLifecycle) {
-      if (pendingAdmission?.input.profileId === profileIdOf()) {
-        observer.watch(pendingAdmission.input, { admissionPending: !pendingAdmission.settled, keepMissing: true })
+      const posted = pendingAdmission?.input ?? readMarker(ADMISSION_GUARD_KEY)
+      if (posted?.profileId === profileIdOf()) {
+        observer.watch(posted, { admissionPending: pendingAdmission?.settled === false, keepMissing: true })
       } else observer.discover({ profileId: profileIdOf() })
     }
     void refreshStatus()
@@ -1691,12 +1717,18 @@ const createOrganizeRun = ({
     })
   }
 
+  const onMarkerChange = (event) => {
+    if (!disposed && (event.key === ADMISSION_GUARD_KEY || event.key === COMMIT_GUARD_KEY || event.key === null)) publish()
+  }
+  globalThis.addEventListener?.('storage', onMarkerChange)
+
   const entry = () => ({ ...entryState() })
 
   const dispose = () => {
     if (disposed) return
     disposed = true
     runToken += 1
+    globalThis.removeEventListener?.('storage', onMarkerChange)
     observer.dispose()
     detach()
     plan = null

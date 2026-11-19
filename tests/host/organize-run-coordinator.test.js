@@ -80,6 +80,49 @@ const localIO = isError(500, 'organize-run-io')
 const cancel = { profileId: 'p1', runId: 'r1', action: 'cancel' }
 const release = { ...cancel, action: 'release' }
 
+test('T5 round 2: reports scoped negative admission across preflight and durable write past TTL', async () => {
+  const checking = makeDeferred()
+  const finishCheck = makeDeferred()
+  const writing = makeDeferred()
+  const finishWrite = makeDeferred()
+  const h = setup({
+    validateBaseline: async () => { checking.resolve(); await finishCheck.promise },
+    recovery: { write: async () => { writing.resolve(); await finishWrite.promise } },
+  })
+  const input = h.input()
+  const absent = (profileId, runId, admissionState) => assert.rejects(
+    h.coordinator.status(profileId, runId), { ...notFound, admissionState },
+  )
+  await absent('p1', 'r1', 'unconsumed')
+  await absent('other', 'r1', 'closed')
+  await absent('other', 'absent', 'closed')
+  await assert.rejects(h.coordinator.result('p1', 'r1'), (error) => error.code === notFound.code && !('admissionState' in error))
+  const start = h.coordinator.start(input)
+  try {
+    await checking.promise
+    await absent('p1', 'r1', 'accepting')
+    finishCheck.resolve()
+    await writing.promise
+    await h.advance(TTL + 1)
+    await absent('p1', 'r1', 'accepting')
+    assert.equal(await h.coordinator.status('p1'), null)
+    assert.equal(h.calls.length, 0)
+  } finally { finishCheck.resolve(); finishWrite.resolve() }
+  assert.equal((await start).state, 'queued')
+  assert.equal((await h.coordinator.status('p1', 'r1')).state, 'queued')
+})
+
+test('T5 round 2: closed evidence cannot be reversed by clock rollback', async () => {
+  const h = setup()
+  const input = h.input()
+  await h.advance(TTL)
+  await assert.rejects(h.coordinator.status('p1', 'r1'), { ...notFound, admissionState: 'closed' })
+  await h.advance(-TTL)
+  await assert.rejects(h.coordinator.start(input), expired)
+  await assert.rejects(h.coordinator.status('p1', 'r1'), { ...notFound, admissionState: 'closed' })
+  assert.equal(h.calls.length, 0)
+})
+
 test('holds fake model behind fast start', async () => {
   const h = setup()
   const queued = await h.coordinator.start(h.input())

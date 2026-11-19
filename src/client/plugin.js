@@ -272,7 +272,7 @@ export const createPlugin = () => {
 
     queue = createOptimisticQueue({
       store,
-      commit: (doc, revision, profileId) => api.commit(doc, revision, profileId),
+      commit: api.commit,
       notify,
       t: (key, params) => t(key, params),
       trace: (type, detail) => diagTrace(type, detail),

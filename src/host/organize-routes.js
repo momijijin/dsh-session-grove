@@ -351,10 +351,12 @@ export const registerOrganizeRoutes = ({
   }
 
   /** Only stable classifications make it out of this boundary. */
-  const sendError = (res, error, delivered) => {
+  const sendError = (res, error, delivered, namedStatus = false) => {
     const code = organizeErrorCode(error?.code) ?? 'io'
     const status = code !== 'io' && Number.isInteger(error?.status) ? error.status : 503
     const reason = organizeErrorReason(error?.reason)
+    const admissionState = namedStatus && status === 404 && code === 'organize-run-not-found' &&
+      ['accepting', 'unconsumed', 'closed'].includes(error?.admissionState) ? error.admissionState : undefined
     delivered?.details({ status, code })
     if (res.destroyed) return
     sendJson(res, status, {
@@ -362,6 +364,7 @@ export const registerOrganizeRoutes = ({
       ...(reason === undefined ? {} : { reason }),
       ...(error?.truncated === true ? { truncated: true } : {}),
       ...(Number.isSafeInteger(error?.docRevision) ? { docRevision: error.docRevision } : {}),
+      ...(admissionState === undefined ? {} : { admissionState }),
     })
   }
 
@@ -533,6 +536,7 @@ export const registerOrganizeRoutes = ({
     if (!guard(req, res, 'GET')) return
     if (!discovery && !enabled()) return sendDisabled(res)
     const delivery = watchDelivery(res, operation)
+    let namedStatus = false
     try {
       const parsed = parseObserve(req.url, discovery)
       if (!parsed.ok) {
@@ -540,6 +544,7 @@ export const registerOrganizeRoutes = ({
         return sendInvalid(res, parsed)
       }
       const { profileId, runId } = parsed.value
+      namedStatus = discovery && runId !== undefined
       const coordinator = await lifecycle.get()
       const send = (payload, snapshot) => {
         delivery.observe(snapshot)
@@ -553,7 +558,7 @@ export const registerOrganizeRoutes = ({
       assertEnabled()
       await coordinator.result(profileId, runId, send, delivery.observe)
     } catch (error) {
-      sendError(res, error, delivery)
+      sendError(res, error, delivery, namedStatus)
     }
   }, `dsh-session-grove: GET ${path}`)
 

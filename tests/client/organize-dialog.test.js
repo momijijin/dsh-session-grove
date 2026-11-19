@@ -227,7 +227,7 @@ const createFakeApi = (overrides = {}) => {
       if (active?.profileId === payload.profileId && matches) {
         return { ok: true, status: 200, run: makeRunStatus(active, runState, ++seq, handlers.runError ?? null) }
       }
-      return payload.runId ? { ok: false, status: 404, code: 'organize-run-not-found' } : { ok: true, status: 200, run: null }
+      return payload.runId ? { ok: false, status: 404, code: 'organize-run-not-found', admissionState: 'closed' } : { ok: true, status: 200, run: null }
     },
     async organizeRunResult(payload) {
       calls.push({ name: 'result', payload })
@@ -1366,7 +1366,7 @@ test('a held start response does not block reads of the accepted run', async () 
 test('an uncertain start needs authoritative named not-found and a manual exact admission replay', async () => {
   const harness = createHarness({ api: {
     start: () => ({ ok: false, code: 'network' }),
-    runStatus: (input) => input.runId ? { ok: false, code: 'organize-run-not-found', status: 404 } : { ok: true, run: null },
+    runStatus: (input) => input.runId ? { ok: false, code: 'organize-run-not-found', status: 404, admissionState: 'unconsumed' } : { ok: true, run: null },
   } })
   await startQuick(harness)
   assert.equal(harness.run.getSnapshot().state, 'retry-admission')
@@ -1506,7 +1506,7 @@ test('review fix: opaque POST 404 and detach never unlock a replacement admissio
   let finishPost
   let finishRead
   let named = 0
-  const gone = { ok: false, status: 404, code: 'organize-run-not-found' }
+  const gone = { ok: false, status: 404, code: 'organize-run-not-found', admissionState: 'unconsumed' }
   const h = createHarness({ api: {
     start: () => new Promise((resolve) => { finishPost = resolve }),
     runStatus: ({ runId }) => runId
@@ -1606,6 +1606,75 @@ test('review fix: profile change neutralizes capabilities before the new probe s
   assert.equal(h.run.getSnapshot().capability.loaded, false)
   assert.equal(h.run.entry().disabled, true)
 })
+
+test('T5 round 2: returning A to B to A can manually replay the originally packed admission only', async () => {
+  const h = createHarness({ api: {
+    start: () => ({ ok: false, code: 'not-json', status: 404 }),
+    runStatus: ({ runId }) => runId
+      ? { ok: false, status: 404, code: 'organize-run-not-found', admissionState: 'unconsumed' }
+      : { ok: true, status: 200, run: null },
+  } })
+  await startQuick(h)
+  const original = h.api.calls.find(({ name }) => name === 'start').payload
+  h.store.dispatch('load-success', { doc: baseDoc(), revision: 5, profileId: 'work' })
+  await h.run.refreshStatus()
+  assert.equal(h.run.open(), true)
+  await settleRun()
+  assert.equal(h.run.getSnapshot().canStart, false)
+  h.store.dispatch('load-success', { doc: baseDoc(), revision: 5, profileId: 'default' })
+  await openAndRefresh(h)
+  assert.equal(h.run.getSnapshot().state, 'retry-admission')
+  assert.equal(await h.run.start(), false)
+  await h.run.confirm()
+  await settleRun()
+  assert.deepEqual(h.api.calls.filter(({ name }) => name === 'start').map(({ payload }) => payload), [original, original])
+  assert.equal(h.api.calls.filter(({ name }) => name === 'estimate').length, 1)
+})
+
+test('T5 round 2: late definitive A rejection republishes open B without A error', async () => {
+  let rejectA
+  const h = createHarness({ api: {
+    start: () => new Promise((resolve) => { rejectA = resolve }),
+    runStatus: () => ({ ok: true, status: 200, run: null }),
+  } })
+  skipFirstUse(h)
+  h.storage.setItem('dsh-session-grove.organize.onboarded.v1', JSON.stringify({ default: true, work: true }))
+  await openAndRefresh(h)
+  const posting = h.run.start()
+  await settleRun()
+  h.store.dispatch('load-success', { doc: baseDoc(), revision: 5, profileId: 'work' })
+  await openAndRefresh(h)
+  assert.equal(h.run.getSnapshot().canStart, false)
+  rejectA({ ok: false, status: 409, code: 'organize-stale' })
+  await posting
+  assert.equal(h.run.getSnapshot().canStart, true)
+  assert.equal(h.run.getSnapshot().error, null)
+  assert.equal(h.api.calls.filter(({ name }) => name === 'start').length, 1)
+})
+
+for (const admissionState of [undefined, 'bogus', 'accepting', 'unconsumed']) {
+  test(`T5 round 2: cold reload cannot replace an unresolved ID (${admissionState})`, async () => {
+    const storage = memoryStorage()
+    const original = { profileId: 'default', runId: 'previous-window' }
+    if (admissionState === 'unconsumed') {
+      storage.setItem('dsh-session-grove.organize.admission.v1', JSON.stringify(original))
+      const otherObservation = { profileId: 'default', runId: 'advisory-overwrite' }
+      storage.setItem('dsh-session-grove.organize.run.v1', JSON.stringify(otherObservation))
+    } else storage.setItem('dsh-session-grove.organize.run.v1', JSON.stringify(original))
+    const h = createHarness({ storage, api: { runStatus: ({ runId }) => runId
+      ? { ok: false, status: 404, code: 'organize-run-not-found', admissionState }
+      : { ok: true, status: 200, run: null },
+    } })
+    skipFirstUse(h)
+    await openAndRefresh(h)
+    assert.equal(h.run.getSnapshot().canStart, false)
+    assert.equal(await h.run.start(), false)
+    assert.equal(h.run.getSnapshot().state === 'retry-admission', false)
+    assert.deepEqual(h.api.calls.filter(({ name }) => name === 'run-status').map(({ payload }) => payload), [
+      { profileId: 'default', runId: 'previous-window' },
+    ])
+  })
+}
 
 test('the controller module is React-free and only the lock key is read from storage helpers', () => {
   const source = readFileSync(new URL('../../src/client/organize-run.js', import.meta.url), 'utf8')

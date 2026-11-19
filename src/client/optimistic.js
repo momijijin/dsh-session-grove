@@ -38,6 +38,7 @@
  * The module is DOM-free and injects its store/commit/notify dependencies so the
  * queue semantics are unit-tested without React or the network.
  */
+import { validateDoc } from '../shared/model.js'
 
 /** Mark a persistence failure as already surfaced by the queue. */
 const asReported = (error, code) => {
@@ -84,7 +85,7 @@ const deferred = () => {
  *
  * @param {{
  *   store: { getSnapshot: () => object, dispatch: (action: string, payload?: object) => object },
- *   commit: (doc: object, baseRevision: number, profileId?: string) => Promise<object>,
+ *   commit: (doc: object, baseRevision: number, profileId?: string, options?: object) => Promise<object>,
  *   notify?: (toast: { kind: string, message?: string }) => void,
  *   t?: (key: string, params?: object) => string,
  *   onError?: (error: Error) => void,
@@ -314,26 +315,32 @@ export const createOptimisticQueue = ({ store, commit, notify = () => {}, t = (k
       const baseRevision = current.revision
       const context = profileContext()
       trace('queue.strict.start', { revision: baseRevision, profileId: context.profileId })
-      const result = await commit(nextDoc, baseRevision, context.profileId ?? undefined)
-      const definitivelyCommitted = () => result?.ok === true && result.status === 200 &&
-        result.profileId === context.profileId && result.revision === baseRevision + 1 && result.doc?.revision === result.revision
-      const definiteConflict = result?.ok === false && result.code === 'conflict' && result.status === 409 &&
-        result.conflict === true && Number.isSafeInteger(result.revision) && result.doc?.revision === result.revision
+      const profileId = context.profileId ?? undefined
+      const result = await (rejectConflict ? commit(nextDoc, baseRevision, profileId, { strictEnvelope: true })
+        : commit(nextDoc, baseRevision, profileId))
+      const validDocument = () => {
+        if (!Number.isSafeInteger(result?.revision) || result.doc?.revision !== result.revision) return false
+        try { return validateDoc(result.doc).ok === true } catch { return false }
+      }
+      const definitivelyCommitted = () => result?.commitEnvelope === 'accepted' && result.profileId === context.profileId &&
+        result.revision === baseRevision + 1 && validDocument()
+      const definiteConflict = rejectConflict && result?.commitEnvelope === 'conflict' && validDocument()
+      const definiteProfileChange = result?.commitEnvelope === 'profile-changed'
       const rejected = (code) => Object.assign(asReported(new Error(code), code), { definitive: true })
+      const unknown = () => asReported(new Error('organize-commit-unknown'), 'organize-commit-unknown')
       if (!contextMatches(context) || (rejectConflict && disposed)) {
         trace('queue.strict.stale', { reason: 'profile-epoch' })
         // The old operation may finish, but it must not write the new profile's
         // view or undo. An unconfirmed reply remains indeterminate.
         if (rejectConflict && definitivelyCommitted()) return result.doc
         if (rejectConflict && definiteConflict) throw rejected('conflict')
-        if (rejectConflict && result?.ok === false && result.status === 409 && result.code === 'profile-changed') {
-          throw rejected('profile-changed')
-        }
-        const code = rejectConflict ? 'organize-commit-unknown' : 'profile-changed'
-        throw asReported(new Error(code), code)
+        if (rejectConflict && definiteProfileChange) throw rejected('profile-changed')
+        if (rejectConflict) throw unknown()
+        throw asReported(new Error(result?.message ?? 'profile-changed'), 'profile-changed')
       }
+      if (rejectConflict && result?.code === 'conflict' && !definiteConflict) throw unknown()
       if (result?.ok === true) {
-        if (rejectConflict && !definitivelyCommitted()) throw asReported(new Error('organize-commit-unknown'), 'organize-commit-unknown')
+        if (rejectConflict && !definitivelyCommitted()) throw unknown()
         trace('queue.strict.end', { ok: true, revision: result.revision })
         store.dispatch('doc', { doc: result.doc, revision: result.revision })
         return result.doc
@@ -343,7 +350,7 @@ export const createOptimisticQueue = ({ store, commit, notify = () => {}, t = (k
         // back to the confirmed doc and surface the conflict copy.
         trace('queue.strict.end', { ok: false, code: 'profile-changed' })
         store.dispatch('banner', { banner: { kind: 'warning', code: 'conflict' } })
-        if (rejectConflict && result.status === 409) throw rejected('profile-changed')
+        if (rejectConflict && definiteProfileChange) throw rejected('profile-changed')
         const error = new Error(result.message ?? 'profile-changed')
         error.code = 'profile-changed'
         throw error
@@ -352,10 +359,7 @@ export const createOptimisticQueue = ({ store, commit, notify = () => {}, t = (k
         trace('queue.strict.end', { ok: false, code: 'conflict' })
         store.dispatch('commit-conflict', { doc: result.doc, revision: result.revision })
         notify({ kind: 'error', message: t('banner.conflict') })
-        if (rejectConflict) {
-          if (definiteConflict) throw rejected('conflict')
-          throw asReported(new Error(result.message ?? 'conflict'), 'conflict')
-        }
+        if (rejectConflict) throw rejected('conflict')
         return result.doc
       }
       trace('queue.strict.end', { ok: false, code: result?.code ?? null })

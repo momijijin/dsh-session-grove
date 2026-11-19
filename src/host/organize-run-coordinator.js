@@ -296,12 +296,19 @@ export const createOrganizeRunCoordinator = ({
     }, 0)
   }
 
+  // Once a credential was observed expired it cannot become usable again if
+  // the clock rolls back. This does not revoke a durable write already started.
+  const pastAdmission = (record, at = now()) => {
+    if (record.admission.expiresAt <= at) record.admissionClosed = true
+    return record.admissionClosed === true
+  }
+
   const issue = ({ runId, profileId, docRevision, request, estimate }) => {
     if (closing) throw disposed()
     const at = now()
     const previous = records.get(runId)
     if (previous) {
-      if (previous.admission.expiresAt <= at) throw expiredAdmission()
+      if (pastAdmission(previous, at)) throw expiredAdmission()
       if (previous.run || previous.profileId !== profileId || previous.docRevision !== docRevision ||
           !isDeepStrictEqual(previous.request, request) || !isDeepStrictEqual(previous.estimate, estimate)) throw conflict()
       return { ...previous.admission }
@@ -311,7 +318,7 @@ export const createOrganizeRunCoordinator = ({
       // Only an expired entry can be evicted, and never the reserved/active run.
       // At capacity with live credentials, reject instead of opening a replay gap.
       for (const [id, record] of records) {
-        if ((!record.run || record.run !== slot) && !record.accepting && record.admission.expiresAt <= at) {
+        if ((!record.run || record.run !== slot) && !record.accepting && pastAdmission(record, at)) {
           records.delete(id)
           break
         }
@@ -339,7 +346,7 @@ export const createOrganizeRunCoordinator = ({
         return structuredClone(run.snapshot)
       }
       if (writeError) throw writeError
-      if (!record || record.admission.expiresAt <= now()) throw expiredAdmission()
+      if (!record || pastAdmission(record)) throw expiredAdmission()
       if (record.profileId !== profileId) throw conflict()
       if (record.admission.token !== ticket) throw expiredAdmission()
       if (slot) throw fail(409, 'organize-run-busy')
@@ -351,7 +358,7 @@ export const createOrganizeRunCoordinator = ({
       try {
         const verify = await checkBaseline(record)
         if (closing) throw disposed()
-        if (record.admission.expiresAt <= now()) throw expiredAdmission()
+        if (pastAdmission(record)) throw expiredAdmission()
         verify()
         const snapshot = snapshotFor(runId, profileId, hostEpoch, 'queued', 1, now())
         if (!(await persist(snapshot))) throw writeError
@@ -381,7 +388,15 @@ export const createOrganizeRunCoordinator = ({
   const status = async (profileId, runId) => {
     await awaitRecovery()
     if (runId !== undefined) {
-      const run = lookup(profileId, runId)
+      let run
+      try { run = lookup(profileId, runId) } catch (error) {
+        const record = records.get(runId)
+        // Foreign and absent IDs are indistinguishable; never serialize a
+        // record, token, timestamp, baseline or private settings here.
+        error.admissionState = record?.profileId !== profileId ? 'closed' : record.accepting ? 'accepting'
+          : pastAdmission(record) ? 'closed' : 'unconsumed'
+        throw error
+      }
       if (!closing) latchExpiry(run)
       return structuredClone(run.snapshot)
     }
