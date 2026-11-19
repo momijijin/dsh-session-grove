@@ -18,7 +18,6 @@ import {
   buildSummaryInput,
   createOrganizeLlm,
   probeLlm,
-  splitClusterBatches,
 } from '../../src/host/organize-llm.js'
 import { ORGANIZE_LIMITS } from '../../src/core/organize-limits.js'
 import { createOrganizeService } from '../../src/host/organize-service.js'
@@ -27,6 +26,7 @@ import { createOrganizeService } from '../../src/host/organize-service.js'
 
 const defaultProviders = () => [{ id: 'prov', name: 'Prov' }]
 const defaultModels = () => [{ provider: 'prov', id: 'model', name: 'Model' }]
+const fakeMeter = { estimateMessage: ({ content }) => 4 + (content[0]?.text.length ?? 0) }
 
 /**
  * Fake host `llm` service. `script` receives `{options, config, index}` and
@@ -57,8 +57,9 @@ const makeFakeLlm = (options = {}) => {
         const result = await fake.onPrepare(entry, state.prepares.length)
         if (result !== undefined) return result
       }
-      let resolved = { ...config }
-      if (typeof configure === 'function') resolved = { ...resolved, ...configure({ ...config }) }
+      const { provider, model, ...controls } = config
+      const modelInfo = { provider, id: model, name: model, context: { contextWindow: 42000 }, defaultMaxTokens: 8192 }
+      const resolved = { ...(configure?.(controls, modelInfo) ?? controls), provider, model }
       entry.resolved = resolved
       return {
         config: resolved,
@@ -103,6 +104,7 @@ const makeSeam = (options = {}) => {
   const { fake, state, selection } = makeFakeLlm(options)
   const services = {
     llm: options.omitLlm === true ? null : fake,
+    tokenMeter: fakeMeter,
     agentDefaultModel: {
       currentSelection: () => {
         if (typeof options.currentSelection === 'function') return options.currentSelection()
@@ -182,8 +184,8 @@ test('buildQuickInput carries logic.timeBuckets verbatim (rule 8)', () => {
 test('buildSummaryInput keeps the live-600 / cold-50 first-text tiers', () => {
   const live = { id: 's-1', title: 'Live', cwd: '/w', turns: 4, steps: 9, firstText: 'x'.repeat(600) }
   const cold = { id: 's-2', title: 'Cold', cwd: null, turns: 1, steps: 1, firstText: 'y'.repeat(50) }
-  const liveInput = JSON.parse(buildSummaryInput(live, {}))
-  const coldInput = JSON.parse(buildSummaryInput(cold, {}))
+  const liveInput = JSON.parse(buildSummaryInput(live))
+  const coldInput = JSON.parse(buildSummaryInput(cold))
   assert.equal(liveInput.first.length, ORGANIZE_LIMITS.FIRST_TEXT_LIMIT)
   assert.equal(coldInput.first.length, ORGANIZE_LIMITS.OUTLINE_PROMPT_LIMIT)
   assert.equal(liveInput.turns, 4)
@@ -331,24 +333,12 @@ test('finish.reason.kind covers the five states: stop, max-tokens, tool-calls, e
   const stop = makeSeam({ script: () => finishChunks({ kind: 'stop' }, 'ok') })
   assert.equal((await stop.llm.call({ system: 's', user: 'u', maxTokens: 8, deadlineMs: deadline })).finish, 'stop')
 
-  const truncated = makeSeam({
-    script: ({ index }) => (index === 0 ? finishChunks({ kind: 'max-tokens' }, '{"a"') : textChunks('{"a":1}')),
-  })
-  const retried = await truncated.llm.call({ system: 's', user: 'u', maxTokens: 2048, deadlineMs: deadline })
-  assert.equal(retried.text, '{"a":1}')
-  assert.equal(truncated.state.streams.length, 2)
-  assert.equal(truncated.state.streams[1].config.maxTokens, ORGANIZE_LIMITS.QUICK_MAX_TOKENS_RETRY)
-
-  const twice = makeSeam({ script: () => finishChunks({ kind: 'max-tokens' }, '{"a"') })
+  const truncated = makeSeam({ script: () => finishChunks({ kind: 'max-tokens' }, '{"a"') })
   await assert.rejects(
-    () => twice.llm.call({ system: 's', user: 'u', maxTokens: 2048, deadlineMs: deadline }),
-    (error) =>
-      error.code === 'organize-llm-failed' &&
-      error.reason === 'format' &&
-      error.truncated === true &&
-      error.finish === 'max-tokens',
+    () => truncated.llm.call({ system: 's', user: 'u', maxTokens: 2048, deadlineMs: deadline }),
+    { code: 'organize-llm-failed', reason: 'format', truncated: true, finish: 'max-tokens', calls: 1 },
   )
-  assert.equal(twice.state.streams.length, 2, 'the retry cap is attempted exactly once')
+  assert.deepEqual(truncated.state.streams.map(({ config }) => config.maxTokens), [2048])
 
   const toolCalls = makeSeam({ script: () => finishChunks({ kind: 'tool-calls' }, 'x') })
   await assert.rejects(
@@ -424,15 +414,6 @@ test('a missing llm service inside call fails closed with organize-unavailable',
   )
 })
 
-test('a call that already spends the retry budget reports format instead of retrying again', async () => {
-  const { llm, state } = makeSeam({ script: () => finishChunks({ kind: 'max-tokens' }, '{"a"') })
-  await assert.rejects(
-    () => llm.call({ system: 's', user: 'u', maxTokens: ORGANIZE_LIMITS.QUICK_MAX_TOKENS_RETRY, deadlineMs: deadline }),
-    (error) => error.reason === 'format',
-  )
-  assert.equal(state.streams.length, 1)
-})
-
 test('UNSUPPORTED_REASONING_EFFORT retries once without the effort field', async () => {
   const { llm, fake, state } = makeSeam({ script: () => textChunks('{"ok":true}') })
   fake.onPrepare = (entry, count) => {
@@ -444,7 +425,7 @@ test('UNSUPPORTED_REASONING_EFFORT retries once without the effort field', async
   const result = await llm.call({ system: 's', user: 'u', maxTokens: 64, deadlineMs: deadline })
   assert.equal(result.text, '{"ok":true}')
   assert.equal(state.prepares.length, 2)
-  assert.equal(state.prepares[1].configured, false)
+  assert.equal(state.prepares[1].configured, true, 'the replacement handle also needs a budget check')
   assert.equal(state.streams[0].config.reasoningEffort, undefined)
 })
 
@@ -668,50 +649,16 @@ test('summaries are normalized to the summary contract caps', async () => {
 
 /* ------------------------------------------------------ cluster chunking */
 
-test('splitClusterBatches keeps one chunk under the 32k budget', () => {
+test('cluster splits an oversized workspace again without reordering its entries', async () => {
+  const { llm, state } = makeSeam()
   const entries = [
-    { sessionId: 's-1', cwd: '/w/a', text: 'a'.repeat(400) },
-    { sessionId: 's-2', cwd: '/w/b', text: 'b'.repeat(400) },
+    { sessionId: 's-1', cwd: '/w/a', summary: '长'.repeat(20000) },
+    { sessionId: 's-2', cwd: '/w/b', summary: '长'.repeat(20000) },
+    { sessionId: 's-3', cwd: '/w/a', summary: '长'.repeat(20000) },
   ]
-  const { chunks, tooLarge } = splitClusterBatches({ entries, systemText: 'sys' })
-  assert.equal(tooLarge, false)
-  assert.equal(chunks.length, 1)
-  assert.equal(chunks[0].length, 2)
-})
-
-test('splitClusterBatches splits by workspace first, then by batches inside a workspace', () => {
-  const limit = 32000
-  const cjkPerEntry = 30000
-  const entries = [
-    { sessionId: 's-1', cwd: '/w/a', text: '长'.repeat(cjkPerEntry) },
-    { sessionId: 's-2', cwd: '/w/b', text: '长'.repeat(cjkPerEntry) },
-  ]
-  const split = splitClusterBatches({ entries, systemText: '', limit })
-  assert.equal(split.tooLarge, false)
-  assert.equal(split.chunks.length, 2, 'one call per workspace')
-
-  const sameWorkspace = [
-    { sessionId: 's-1', cwd: '/w/a', text: '长'.repeat(20000) },
-    { sessionId: 's-2', cwd: '/w/a', text: '长'.repeat(20000) },
-    { sessionId: 's-3', cwd: '/w/a', text: '长'.repeat(20000) },
-  ]
-  const twoLevel = splitClusterBatches({ entries: sameWorkspace, systemText: '', limit })
-  assert.equal(twoLevel.tooLarge, false)
-  assert.equal(twoLevel.chunks.length, 3, 'second level splits the workspace into <=32k batches')
-  for (const chunk of twoLevel.chunks) {
-    const cost = chunk.reduce((sum, entry) => sum + [...entry.text].length, 0)
-    assert.equal(cost <= limit, true)
-  }
-})
-
-test('splitClusterBatches reports too-large when one summary alone exceeds the budget', () => {
-  const split = splitClusterBatches({
-    entries: [{ sessionId: 's-1', cwd: '/w', text: '长'.repeat(40000) }],
-    systemText: '',
-    limit: 32000,
-  })
-  assert.equal(split.tooLarge, true)
-  assert.equal(split.chunks, null)
+  await llm.cluster({ entries, groups: [], deadlineMs: deadline })
+  assert.deepEqual(state.streams.map(({ options }) =>
+    JSON.parse(options.messages[0].content[0].text).sessions.map(({ id }) => id)), [['s-1'], ['s-3'], ['s-2']])
 })
 
 test('cluster merges same-name groups across chunks and keeps existing target ids', async () => {
@@ -823,9 +770,8 @@ test('cluster rejects a run whose single summary cannot fit the budget', async (
         logic: { preset: '', text: '' },
         entries: [{ id: 's-1', cwd: '/w', summary: '长'.repeat(40000) }],
         deadlineMs: deadline,
-        limit: 32000,
       }),
-    (error) => error.code === 'organize-too-large',
+    { code: 'organize-too-large', reason: 'model-budget-exceeded' },
   )
 })
 
@@ -933,6 +879,7 @@ const fakeHostServices = () => {
     persisted: true,
   }))
   return {
+    tokenMeter: fakeMeter,
     sessionQuery: { listSessions: async () => records },
     sessionProjections: { snapshot: () => ({ values: {} }), stateOf: () => undefined },
     sessionProjectionCache: {

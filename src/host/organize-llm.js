@@ -10,30 +10,27 @@
  *   `prepareCall(config, signal, configure)` -> `stream({...config, messages,
  *   system, signal})`, building the user message locally (the host does not
  *   import `@deepseek-ai/dsh-llm`, so the envelope is spelled out);
- * - `generateJson` adds the spec retry policy (one transient retry, one format
- *   repair, one `max-tokens` escalation to the retry cap) and never lets a credential
- *   failure be retried;
+ * - `generateJson` applies bounded transient retries and format repair;
+ *   every attempt checks the complete input against its bound model metadata;
  * - `summarize` / `cluster` are the deep-mode phases, including the 20% failure
- *   gate denominator (`candidates`, spec §3.2) and the two-level chunking that
- *   keeps every cluster call inside the 32k budget.
+ *   gate denominator (`candidates`, spec §3.2) and model-bound chunking.
  */
 
 import { randomUUID } from 'node:crypto'
 import { foldWhitespace } from '../core/organize-candidates.js'
-import { TOK } from '../core/organize-estimate.js'
 import {
   FIRST_TEXT_LIMIT,
   ORGANIZE_CONCURRENCY,
   ORGANIZE_LIMITS,
   OUTLINE_PROMPT_LIMIT,
   OUTLINE_RESPONSE_LIMIT,
-  QUICK_INPUT_TOKEN_LIMIT,
+  QUICK_BATCH_SIZE,
   QUICK_MAX_TOKENS,
-  QUICK_MAX_TOKENS_RETRY,
   SUMMARY_MAX_TOKENS,
 } from '../core/organize-limits.js'
 import { normalizeGroupName, promptGroups } from '../core/organize-plan.js'
 import { ORGANIZE_QUICK_DEADLINE_MS, ORGANIZE_SUMMARY_DEADLINE_MS } from './constants.js'
+import { budgetExceeded, budgetUnavailable, createOrganizeBudget, isBudgetError } from './organize-budget.js'
 
 /** Deep summary body cap from spec §3.4.1 (not part of the core limit table). */
 export const SUMMARY_CHAR_LIMIT = 160
@@ -221,44 +218,35 @@ const candidateWire = (candidate) => ({
  * Fast-mode input JSON (spec §3.5): non-archived group tree, candidate
  * identities and the logic block (`timeBuckets` passes through verbatim).
  */
-export const buildQuickInput = ({ doc, candidates, logic } = {}) => {
+export const buildQuickInput = ({ doc, groups, candidates, logic } = {}) => {
   const list = Array.isArray(candidates) ? candidates : []
   return JSON.stringify({
     version: 1,
     logic: logic ?? { preset: '', text: '' },
     limits: { maxNewGroups: MAX_NEW_GROUPS },
-    groups: promptGroups(doc),
+    groups: groups ?? promptGroups(doc),
     sessions: list.map(candidateWire),
   })
 }
 
-const excerpt = (turn, key, limit) => {
-  const value = turn?.[key]
-  return typeof value === 'string' ? value.slice(0, limit) : ''
+const excerpt = (value, limit) => [...asString(value)].slice(0, limit).join('')
+
+const turnExcerpt = (turn, limit) => turn == null ? null : {
+  prompt: excerpt(turn.prompt, Math.min(limit, OUTLINE_PROMPT_LIMIT)),
+  response: excerpt(turn.response, Math.min(limit, OUTLINE_RESPONSE_LIMIT)),
 }
 
-const headOf = (turn) =>
-  turn === undefined || turn === null
-    ? null
-    : {
-        prompt: excerpt(turn, 'prompt', OUTLINE_PROMPT_LIMIT),
-        response: excerpt(turn, 'response', OUTLINE_RESPONSE_LIMIT),
-      }
-
-/**
- * Deep-mode per-session input (spec §3.4.1 / §3.9): the first message honours
- * the live-600 / cold-50 tier through `firstText`, plus head and tail turn
- * excerpts (prompt <=50, response <=120).
- */
-export const buildSummaryInput = (candidate) =>
+/** Render only the projected first/head/tail snippets, never session logs. */
+export const buildSummaryInput = (candidate, limit = FIRST_TEXT_LIMIT) =>
   JSON.stringify({
+    id: asString(candidate?.id),
     title: candidate?.title ?? null,
     cwd: candidate?.cwd ?? null,
     turns: Number.isFinite(candidate?.turns) ? candidate.turns : 0,
     steps: Number.isFinite(candidate?.steps) ? candidate.steps : 0,
-    first: asString(candidate?.firstText).slice(0, FIRST_TEXT_LIMIT),
-    head: headOf(candidate?.outlineHead),
-    tail: headOf(candidate?.outlineTail),
+    first: excerpt(candidate?.firstText, limit),
+    head: turnExcerpt(candidate?.outlineHead, limit),
+    tail: turnExcerpt(candidate?.outlineTail, limit),
   })
 
 const clusterEntry = (entry) => ({
@@ -291,64 +279,54 @@ export const buildClusterInput = ({ doc, groups, logic, entries } = {}) => {
   })
 }
 
-/* --------------------------------------------------------- cluster budgeting */
+/* ---------------------------------------------------------- request planning */
 
-const entryCost = (entry) => {
-  const text = typeof entry?.text === 'string' ? entry.text : JSON.stringify(clusterEntry(entry))
-  return TOK(text)
-}
+// This is the complete public native budget projection. In particular, do
+// not pass arbitrary adapter fields into the plugin's normalized hard bounds.
+const nativeBudgetInfo = (modelInfo) => ({
+  context: { contextWindow: modelInfo?.context?.contextWindow },
+  defaultMaxTokens: modelInfo?.defaultMaxTokens,
+})
 
-const chunkSequentially = (entries, budget) => {
-  const chunks = []
-  let current = []
-  let used = 0
-  for (const entry of entries) {
-    const cost = entryCost(entry)
-    if (cost > budget) return { chunks: null, tooLarge: true }
-    if (current.length > 0 && used + cost > budget) {
-      chunks.push(current)
-      current = []
-      used = 0
-    }
-    current.push(entry)
-    used += cost
+const ifFits = (render) => {
+  try {
+    return render()
+  } catch (error) {
+    if (!isBudgetError(error) || error.reason !== 'model-budget-exceeded') throw error
+    return null
   }
-  if (current.length > 0) chunks.push(current)
-  return { chunks, tooLarge: false }
 }
 
-/**
- * Two-level cluster chunking (spec §3.4.3): first by workspace (`cwd`), then,
- * when a workspace batch is still over budget, by snapshot-order batches.
- * A single summary that cannot fit the budget reports `tooLarge` instead of
- * silently truncating sessions.
- */
-export const splitClusterBatches = ({ entries, systemText = '', limit } = {}) => {
-  const list = Array.isArray(entries) ? entries : []
-  const budgetOverride = Number.isFinite(limit) ? limit : QUICK_INPUT_TOKEN_LIMIT
-  const budget = Math.max(1, budgetOverride - TOK(systemText))
-  if (list.length === 0) return { chunks: [list], tooLarge: false }
-  const total = list.reduce((sum, entry) => sum + entryCost(entry), 0)
-  if (total <= budget) return { chunks: [list], tooLarge: false }
+const planInOrder = (entries, render, maxItems = Infinity) => {
+  const planned = []
+  let batch = []
+  let accepted = null
+  for (const entry of entries) {
+    const next = [...batch, entry]
+    const request = next.length <= maxItems ? ifFits(() => render(next)) : null
+    if (request !== null) {
+      batch = next
+      accepted = request
+      continue
+    }
+    if (accepted === null) throw budgetExceeded()
+    planned.push(accepted)
+    batch = [entry]
+    accepted = render(batch) // a singleton must fit; it cannot be dropped
+  }
+  if (accepted !== null) planned.push(accepted)
+  return planned
+}
+
+const workspaceBuckets = (entries) => {
   const byWorkspace = new Map()
-  for (const entry of list) {
-    const key = typeof entry?.cwd === 'string' && entry.cwd !== '' ? entry.cwd : ''
+  for (const entry of entries) {
+    const key = asString(entry?.cwd)
     const bucket = byWorkspace.get(key) ?? []
     bucket.push(entry)
     byWorkspace.set(key, bucket)
   }
-  const chunks = []
-  for (const bucket of byWorkspace.values()) {
-    const cost = bucket.reduce((sum, entry) => sum + entryCost(entry), 0)
-    if (cost <= budget) {
-      chunks.push(bucket)
-      continue
-    }
-    const split = chunkSequentially(bucket, budget)
-    if (split.tooLarge) return { chunks: null, tooLarge: true }
-    chunks.push(...split.chunks)
-  }
-  return { chunks, tooLarge: false }
+  return byWorkspace.values()
 }
 
 /* --------------------------------------------------------- output merging */
@@ -421,6 +399,58 @@ export const mergeClusterOutputs = (outputs) => {
  * @param {{getService: (name: string) => any}} options
  */
 export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
+  const budget = createOrganizeBudget({ getService })
+  const limitsOf = (modelInfo, requestedMaxOutputTokens) => budget.limitsOf({ modelInfo, requestedMaxOutputTokens })
+  const requestOf = (limits, system, user, candidateCount) => ({
+    system, user, candidateCount, ...budget.assertFits({ limits, system, user }),
+  })
+
+  const planQuick = ({ doc, candidates, logic, modelInfo }) => {
+    const groups = promptGroups(doc)
+    const limits = limitsOf(modelInfo, QUICK_MAX_TOKENS)
+    return planInOrder(candidates, (batch) => requestOf(limits, QUICK_SYSTEM_PROMPT,
+      buildQuickInput({ groups, candidates: batch, logic }), batch.length), QUICK_BATCH_SIZE)
+  }
+
+  const planSummaries = ({ candidates, modelInfo }) => {
+    const limits = limitsOf(modelInfo, SUMMARY_MAX_TOKENS)
+    return candidates.map((candidate) => {
+      const render = (length) => requestOf(limits, SUMMARY_SYSTEM_PROMPT, buildSummaryInput(candidate, length), 1)
+      const full = ifFits(() => render(FIRST_TEXT_LIMIT))
+      if (full !== null) return full
+      // The native text heuristic is monotone for growing serialized
+      // snippets. Keep the largest common prefix cap that actually fit.
+      let best = render(0)
+      let low = 1
+      let high = FIRST_TEXT_LIMIT - 1
+      while (low <= high) {
+        const length = Math.floor((low + high) / 2)
+        const trial = ifFits(() => render(length))
+        if (trial === null) high = length - 1
+        else {
+          best = trial
+          low = length + 1
+        }
+      }
+      return best
+    })
+  }
+
+  const planCluster = ({ doc, groups = promptGroups(doc), logic, entries, modelInfo }) => {
+    const limits = limitsOf(modelInfo, QUICK_MAX_TOKENS)
+    const render = (batch) => requestOf(limits, QUICK_SYSTEM_PROMPT,
+      buildClusterInput({ groups, logic, entries: batch }), batch.length)
+    const all = ifFits(() => render(entries))
+    if (all !== null) return [all]
+    const planned = []
+    for (const bucket of workspaceBuckets(entries)) {
+      const fit = ifFits(() => render(bucket))
+      if (fit !== null) planned.push(fit)
+      else planned.push(...planInOrder(bucket, render))
+    }
+    return planned
+  }
+
   const emitLog = (event) => {
     try {
       log(event)
@@ -462,7 +492,9 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
    * One streaming attempt. Failure classes are pinned: transport/finish errors
    * become `organize-llm-failed` with a reason, never a raw adapter error.
    */
-  const callOnce = async ({ system, user, maxTokens, deadlineMs, signal, model, assertCurrent, onAttempt, phase, runId }) => {
+  const callOnce = async ({
+    system, user, maxTokens = QUICK_MAX_TOKENS, deadlineMs, signal, model, assertCurrent, onDispatch, onAttempt, phase, runId,
+  }) => {
     if (signal?.aborted) throw fail('aborted', 'the run was cancelled')
     const service = (() => {
       try {
@@ -494,17 +526,26 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
       maxTokens,
       ...(target.reasoningEffort === undefined ? {} : { reasoningEffort: target.reasoningEffort }),
     }
+    const envelope = { system: asString(system), user: asString(user) }
+    let fit
+    const prepare = (legacyLow) => {
+      fit = null
+      return service.prepareCall(config, combined, (controls, modelInfo) => {
+        const limits = limitsOf(nativeBudgetInfo(modelInfo), maxTokens)
+        fit = budget.assertFits({ limits, ...envelope })
+        return { ...controls, maxTokens: fit.maxTokens, ...(legacyLow ? { reasoningEffort: 'low' } : {}) }
+      })
+    }
     let prepared
     try {
-      prepared = target.explicit === true
-        ? await service.prepareCall(config, combined)
-        : await service.prepareCall(config, combined, (controls) => ({ ...controls, reasoningEffort: 'low' }))
+      prepared = await prepare(target.explicit !== true)
     } catch (error) {
       if (target.explicit !== true && error?.code === 'UNSUPPORTED_REASONING_EFFORT') {
-        // Spec §3.3: omit the field and retry once, changing nothing else.
+        // Legacy route only: omit the unsupported low effort, but recheck
+        // the complete request using the replacement handle's metadata.
         try {
           combined.throwIfAborted()
-          prepared = await service.prepareCall(config, combined)
+          prepared = await prepare(false)
         } catch (fallbackError) {
           throw mapThrown(fallbackError, { signal })
         }
@@ -512,15 +553,13 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
         throw mapThrown(error, { signal })
       }
     }
-    const messages = [
-      {
-        id: randomUUID(),
-        role: 'user',
-        content: [{ type: 'text', text: asString(user) }],
-        source: { kind: 'user' },
-      },
-    ]
-    const options = { ...prepared.config, messages, system: asString(system), signal: combined }
+    if (!fit || prepared?.config?.maxTokens !== fit.maxTokens || prepared.config.provider !== target.provider
+      || prepared.config.model !== target.model || (target.explicit === true && target.reasoningEffort !== undefined
+        && prepared.config.reasoningEffort !== target.reasoningEffort)) throw budgetUnavailable()
+    const messages = [{
+      id: randomUUID(), role: 'user', content: [{ type: 'text', text: envelope.user }], source: { kind: 'user' },
+    }]
+    const options = { ...prepared.config, messages, system: envelope.system, signal: combined }
     const usage = collectUsage()
     let text = ''
     let finish = null
@@ -530,6 +569,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     // into a retryable transport failure or open a stream on a stopped signal.
     await assertCurrent?.()
     if (combined.aborted) throw mapThrown(combined.reason, { signal })
+    onDispatch?.(fit) // synchronous reservation, without counting as reported usage
     const startedAt = Date.now()
     try {
       for await (const chunk of prepared.stream(options)) {
@@ -558,8 +598,8 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     if (kind === 'max-tokens') return withCounters({ text, finish: 'max-tokens' }, report, 1)
     if (kind === 'tool-calls') throw withCounters(fail('format', 'the model answered with tool calls'), report, 1)
     if (kind === 'error' || kind === 'aborted') {
-      const reason = kind === 'aborted' ? 'aborted' : reasonOfFailure(finish.failure)
-      throw withCounters(fail(reason, `the model call finished with ${String(kind)}`), report, 1)
+      const error = kind === 'aborted' ? fail('aborted', 'the model call finished with aborted') : mapThrown(finish.failure)
+      throw withCounters(error, report, 1)
     }
     if (kind !== 'stop') throw withCounters(fail('empty', 'the model reply had an unknown finish state'), report, 1)
     if (text.trim() === '') throw withCounters(fail('empty', 'the model returned an empty reply'), report, 1)
@@ -569,41 +609,15 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
   const withCounters = (value, usage, calls = value.calls ?? 0) =>
     Object.assign(value, { calls, usage: addUsage(zeroUsage(), usage) })
 
-  /**
-   * One logical call: the pinned seam plus the `max-tokens` escalation to the
-   * retry cap. Usage from both attempts is reported.
-   */
   const call = async (options = {}) => {
-    if (options.signal?.aborted === true) throw fail('aborted', 'the run was cancelled')
-    const first = await callOnce(options)
-    if (first.finish !== 'max-tokens') return first
-    const truncated = (calls) => {
-      const error = fail('format', 'the model reply was truncated twice')
-      error.truncated = true
-      error.finish = 'max-tokens'
-      error.calls = calls
-      return error
-    }
-    const current = Number.isFinite(options.maxTokens) ? options.maxTokens : 0
-    if (current >= QUICK_MAX_TOKENS_RETRY) {
-      throw withCounters(truncated(first.calls), first.usage)
-    }
-    options.onRetry?.()
-    let retried
-    try {
-      retried = await callOnce({ ...options, maxTokens: QUICK_MAX_TOKENS_RETRY })
-    } catch (error) {
-      if (error?.code !== 'organize-llm-failed') throw error
-      throw withCounters(error, addUsage(first.usage, error.usage), first.calls + (error.calls ?? 0))
-    }
-    if (retried.finish === 'max-tokens') {
-      throw withCounters(truncated(first.calls + retried.calls), addUsage(first.usage, retried.usage))
-    }
-    return {
-      ...retried,
-      usage: addUsage(first.usage, retried.usage),
-      calls: first.calls + retried.calls,
-    }
+    const result = await callOnce(options)
+    if (result.finish !== 'max-tokens') return result
+    // More output was not reserved. Do not buy a larger attempt, or repeat
+    // the same truncated request with the same cap.
+    const error = fail('format', 'the model reply was truncated at the organize output limit')
+    error.truncated = true
+    error.finish = 'max-tokens'
+    throw withCounters(error, result.usage, result.calls)
   }
 
   /**
@@ -625,6 +639,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     itemId = null,
     candidateCount = null,
     assertCurrent,
+    onDispatch,
     onAttempt,
     onRetry,
   } = {}) => {
@@ -642,7 +657,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
       emitLog({ ...base, event: 'attempt-start', attempt: attempt + 1, maxTokens, promptLength: prompt.length })
       let result
       try {
-        result = await call({ system, user: prompt, maxTokens, deadlineMs, signal, model, assertCurrent, onAttempt, onRetry, phase, runId })
+        result = await call({ system, user: prompt, maxTokens, deadlineMs, signal, model, assertCurrent, onDispatch, onAttempt, phase, runId })
       } catch (error) {
         if (error?.code !== 'organize-llm-failed') throw error
         totals.usage = addUsage(totals.usage, error.usage)
@@ -763,6 +778,8 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
    */
   const summarize = async ({
     candidates,
+    requests,
+    reserve,
     model,
     signal,
     deadlineMs = ORGANIZE_SUMMARY_DEADLINE_MS,
@@ -774,6 +791,9 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     onItem,
   } = {}) => {
     const list = Array.isArray(candidates) ? candidates : []
+    const planned = requests ?? (list.length === 0 ? [] : planSummaries({
+      candidates: list, modelInfo: await preflight(model, signal),
+    }))
     const results = new Map()
     const failed = []
     const totals = { calls: 0, usage: zeroUsage() }
@@ -788,9 +808,8 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
         let generated
         try {
           generated = await generateJson({
-            system: SUMMARY_SYSTEM_PROMPT,
-            user: buildSummaryInput(candidate),
-            maxTokens: SUMMARY_MAX_TOKENS,
+            ...planned[index],
+            onDispatch: reserve?.(planned[index]),
             deadlineMs,
             signal,
             model,
@@ -864,10 +883,11 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     groups,
     logic,
     entries,
+    requests,
+    reserve,
     model,
     signal,
     deadlineMs = ORGANIZE_QUICK_DEADLINE_MS,
-    limit = ORGANIZE_LIMITS.DEEP_CLUSTER_INPUT_TOKEN_LIMIT,
     runId = null,
     assertCurrent,
     onAttempt,
@@ -875,34 +895,22 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     onItem,
     onTotal,
   } = {}) => {
-    const list = (Array.isArray(entries) ? entries : []).map((entry) => ({
-      ...entry,
-      text: JSON.stringify(clusterEntry(entry)),
-    }))
-    const systemText = QUICK_SYSTEM_PROMPT
-    const split = splitClusterBatches({ entries: list, systemText, limit })
-    if (split.tooLarge) {
-      emitLog({ phase: 'cluster', runId, event: 'failed', reason: 'too-large' })
-      throw coded(409, 'organize-too-large', {
-        message: 'the cluster input exceeds the per-call token budget even after splitting',
-      })
-    }
-    onTotal?.(split.chunks.length > 1 ? split.chunks.length : null)
+    const planned = requests ?? planCluster({
+      doc, groups, logic, entries: Array.isArray(entries) ? entries : [], modelInfo: await preflight(model, signal),
+    })
+    onTotal?.(planned.length > 1 ? planned.length : null)
     const outputs = []
     const totals = { calls: 0, usage: zeroUsage() }
-    for (let index = 0; index < split.chunks.length; index += 1) {
-      const chunk = split.chunks[index]
+    for (const request of planned) {
       const generated = await generateJson({
-        system: systemText,
-        user: buildClusterInput({ doc, groups, logic, entries: chunk }),
-        maxTokens: QUICK_MAX_TOKENS,
+        ...request,
+        onDispatch: reserve?.(request),
         deadlineMs,
         signal,
         model,
         attempts: 2,
         phase: 'cluster',
         runId,
-        candidateCount: chunk.length,
         assertCurrent,
         onAttempt,
         onRetry,
@@ -916,7 +924,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
       phase: 'cluster',
       runId,
       event: 'completed',
-      chunks: split.chunks.length,
+      chunks: planned.length,
       calls: totals.calls,
       usage: totals.usage,
     })
@@ -926,27 +934,41 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
       warnings: merged.warnings,
       usage: totals.usage,
       calls: totals.calls,
-      chunks: split.chunks.length,
+      chunks: planned.length,
     }
   }
 
-  const preflight = async (runtime, selection, signal) => {
+  const preflight = async (model, signal) => {
     const timeout = AbortSignal.timeout(ORGANIZE_SUMMARY_DEADLINE_MS)
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
+    const target = model ?? (await probeLlm(getService)).model
+    if (!target) throw coded(409, 'organize-unavailable', { reason: 'no-model' })
+    const { provider, model: id, reasoningEffort } = target
+    const selection = { provider, model: id, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
+    let modelInfo
     try {
-      // Preparation can reject unavailable routes/credentials but does not
-      // dispatch a completion or receive any session data.
+      // Capture planning metadata from the exact route without dispatch or
+      // passing any session data. Paid calls independently bind and recheck.
       combined.throwIfAborted()
-      await runtime.prepareCall(selection, combined)
+      await getService('llm').prepareCall(selection, combined, (controls, boundInfo) => {
+        modelInfo = nativeBudgetInfo(boundInfo)
+        return controls
+      })
       combined.throwIfAborted()
     } catch (error) {
       signal?.throwIfAborted()
       const mapped = mapThrown(error)
+      if (isBudgetError(mapped)) throw mapped
       throw fail(mapped.reason ?? 'error', 'the selected model could not be prepared')
     }
+    if (!modelInfo) throw budgetUnavailable()
+    return modelInfo
   }
 
-  return { probe: () => probeLlm(getService), call, generateJson, summarize, cluster, preflight }
+  return {
+    probe: () => probeLlm(getService), call, generateJson, summarize, cluster, preflight,
+    planQuick, planSummaries, planCluster,
+  }
 }
 
 /* ------------------------------------------------------------- internals */
@@ -958,6 +980,12 @@ const mapThrown = (error, { signal } = {}) => {
     return signal?.aborted === true ? fail('aborted', 'the run was cancelled') : fail('timeout', 'the model call was aborted')
   }
   if (signal?.aborted === true) return fail('aborted', 'the run was cancelled')
+  if (isBudgetError(error)) return error
+  const code = asString(error?.code).toUpperCase()
+  if (code === 'INVALID_MODEL_CONTEXT' || code === 'INVALID_MODEL_MAX_TOKENS') return budgetUnavailable()
+  if (code === 'CONTEXT_LENGTH_EXCEEDED' || code === 'CONTEXT_WINDOW_EXCEEDED' || code === 'PROMPT_TOO_LONG') {
+    return budgetExceeded()
+  }
   return fail(reasonOfFailure(error), 'the model adapter failed')
 }
 

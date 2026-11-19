@@ -1,8 +1,8 @@
 /**
  * Auto-organize host routes (spec §3.2/§3.13/§3.15/§3.16).
  *
- * The fake host exposes exactly the nine services the organizer probes, so each
- * fail-closed reason is reachable by removing one service. The fake LLM never
+ * The fake host exposes the services the organizer probes, so each capability
+ * failure is reachable by removing its service. The fake LLM never
  * talks to a provider: `prepareCall`/`stream` hand back scripted chunks.
  */
 
@@ -89,8 +89,9 @@ const makeFakeLlm = (options = {}) => {
         const override = await options.onPrepare(config, state.prepares.length)
         if (override !== undefined) return override
       }
-      let resolved = { ...config }
-      if (typeof configure === 'function') resolved = { ...resolved, ...configure({ ...config }) }
+      const { provider, model, ...controls } = config
+      const info = { provider, id: model, name: model, context: { contextWindow: 65536 }, defaultMaxTokens: 8192 }
+      const resolved = { ...(configure?.(controls, info) ?? controls), provider, model }
       return {
         config: resolved,
         retryPolicy: {},
@@ -176,6 +177,7 @@ const makeServices = (options = {}) => {
   const llmState = llmBundle.state
   const services = {
     llm,
+    tokenMeter: { estimateMessage: ({ content }) => 4 + (content[0]?.text.length ?? 0) },
     agentDefaultModel: {
       currentSelection: () =>
         options.selection === undefined ? { provider: 'prov', model: 'model' } : options.selection,

@@ -18,33 +18,68 @@ const reply = (wire, groups = [GROUP]) => ({
 })
 const coded = (code) => Object.assign(new Error(code), { code, status: 409 })
 
-const fixture = (count, { script, prepare, scan, peek, excluded = false, preflightError } = {}) => {
+const WIDE = { context: { contextWindow: 65536 }, defaultMaxTokens: 8192 }
+const NARROW = { context: { contextWindow: 1350 }, defaultMaxTokens: 128 }
+const budgetExceeded = { code: 'organize-too-large', reason: 'model-budget-exceeded' }
+const budgetUnavailable = { code: 'organize-unavailable', reason: 'model-budget-unavailable' }
+const measure = (role, text) => (role === 'system' ? 4 : 8) + Math.ceil(text.length / 2)
+
+const fixture = (count, {
+  script, prepare, scan, peek, excluded = false, preflightError,
+  modelInfo = () => WIDE, meter = measure, groups = [], multiWorkspace = false,
+  outline = [{ prompt: PRIVATE, response: PRIVATE }], title = (id) => `${PRIVATE}-${id}`,
+} = {}) => {
   const records = Array.from({ length: count }, (_, index) => ({
-    header: { id: `s${String(index)}`, cwd: `/workspace/${PRIVATE}`, origin: 'user' }, live: false,
+    header: { id: `s${String(index)}`, cwd: `/workspace/${multiWorkspace ? index % 2 : PRIVATE}`, origin: 'user' }, live: false,
   }))
   if (excluded) records.push({ header: { id: 'excluded', origin: 'subagent' }, live: false })
-  const base = { version: 1, revision: 1, groups: [], ungrouped: [] }
+  const base = { version: 1, revision: 1, groups, ungrouped: [] }
   const world = {
     now: NOW, profileId: 'default', revision: 1, enabled: true, active: 0, peak: 0,
-    calls: [], prepares: [], progress: [], logs: [], provider: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+    calls: [], prepares: [], meters: [], forbidden: [], progress: [], logs: [],
+    provider: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+  }
+  const forbidden = (operation) => () => {
+    world.forbidden.push(operation)
+    throw new Error(`forbidden: ${operation}`)
   }
   const services = {
+    tokenMeter: meter === null ? null : {
+      estimateMessage({ role, content }) {
+        const text = content[0]?.text ?? ''
+        world.meters.push({ role, text })
+        return meter(role, text)
+      },
+      measure: forbidden('meter history'),
+      contextPressure: forbidden('history pressure'),
+    },
     llm: {
       listProviders: () => [{ id: 'fallback' }, { id: MODEL.provider }],
       listModels: async () => [{ id: 'fallback-model' }],
       async prepareCall(input, signal, configure) {
-        const config = typeof configure === 'function' ? configure(input) : { ...input }
-        world.prepares.push({ ...config })
-        if (input.maxTokens === undefined && preflightError) throw preflightError
-        if (input.maxTokens !== undefined) await prepare?.(input, signal)
+        const { provider, model, ...controls } = input
+        const planning = input.maxTokens === undefined
+        const info = Object.freeze({ provider, id: model, name: model, ...modelInfo(planning) })
+        if (planning && preflightError) {
+          world.prepares.push({ ...input })
+          throw preflightError
+        }
+        if (!planning) await prepare?.(input, signal)
+        const config = Object.freeze({ ...(configure?.(Object.freeze(controls), info) ?? controls), provider, model })
+        world.prepares.push(config)
+        let dispatched = false
         return {
           config,
           async *stream({ system, messages, signal: streamSignal, ...streamConfig }) {
+            assert.equal(dispatched, false, 'prepared handles are one-shot')
+            assert.deepEqual(streamConfig, config, 'send using the handle’s own config')
+            dispatched = true
             const text = messages[0].content[0].text
             const wire = JSON.parse(text.split('\n\nYour previous reply was:')[0])
             const call = {
               index: world.calls.length, summary: system === SUMMARY_SYSTEM_PROMPT, wire,
               repair: wire !== null && text.includes('Your previous reply was:'), signal: streamSignal, config: streamConfig,
+              system, text, contextWindow: info.context?.contextWindow,
             }
             world.calls.push(call)
             world.peak = Math.max(world.peak, ++world.active)
@@ -72,18 +107,24 @@ const fixture = (count, { script, prepare, scan, peek, excluded = false, preflig
     sessionController: { modelCatalog: async () => ({ groups: [{ id: MODEL.provider, models: [{
       id: MODEL.model, reasoning: { efforts: [{ id: 'high', name: 'High' }] },
     }] }] }) },
-    sessionQuery: { listSessions: async () => { await scan?.(); return records } },
+    sessionQuery: {
+      listSessions: async () => { await scan?.(); return records },
+      readSession: forbidden('read session'),
+      readTitleSnapshots: forbidden('read title snapshots'),
+    },
     sessions: { get: () => null },
     sessionProjections: { snapshot: () => undefined, stateOf: () => undefined },
     sessionProjectionCache: {
       cachedSnapshot: ({ id }) => ({ values: {
-        title: `${PRIVATE}-${id}`,
-        turnOutline: { turns: [{ prompt: PRIVATE, response: PRIVATE }] },
+        title: title(id),
+        turnOutline: { turns: outline },
         sessionStats: { turns: 1, steps: 1 }, sessionListMetadata: { blank: false },
       } }),
       cachedPredecessorTitle: () => undefined,
     },
-    sessionPersistence: { stat: () => ({ revision: 1, sizeBytes: 1000 }) },
+    sessionPersistence: {
+      stat: () => ({ revision: 1, sizeBytes: 1000 }), open: forbidden('open session'), write: forbidden('write session'),
+    },
     workspaceRegistry: { archivedSessionIds: [] },
     agents: { get: () => null },
   }
@@ -96,7 +137,11 @@ const fixture = (count, { script, prepare, scan, peek, excluded = false, preflig
         return { kind: 'ok', revision, doc: { ...base, revision } }
       },
     },
-    getService: (name) => services[name], enabled: () => world.enabled,
+    getService: (name) => {
+      if (name === 'compaction') forbidden('lookup compaction')()
+      return services[name]
+    },
+    enabled: () => world.enabled,
     now: () => world.now, log: (event) => world.logs.push(event),
   })
   const request = {
@@ -113,12 +158,170 @@ const fixture = (count, { script, prepare, scan, peek, excluded = false, preflig
   const apply = ({ planId }) => service.apply({
     planId, profileId: 'default', baseRevision: 1, groups: [], assignments: [], allowChanged: false,
   })
-  return { service, world, execute, apply }
+  const estimate = (overrides = {}) => service.estimate({ ...request, ...overrides })
+  return { service, world, execute, apply, estimate }
 }
 
 const stages = (events) => [...new Set(events.map(({ stage }) => stage))]
 const lastProgress = (world, stage) => world.progress.findLast((event) => event.stage === stage && event.progress)?.progress
 const usageUpdates = (world) => world.progress.flatMap((event) => event.usage ? [event.usage] : [])
+
+test('repartitions fully assembled quick and cluster inputs for the selected model', async () => {
+  const count = 29
+  const ids = Array.from({ length: count }, (_, index) => `s${index}`)
+  const groups = [
+    { id: 'g1', parentId: null, name: 'Shared reference group', sessionIds: [] },
+    { id: 'g2', parentId: 'g1', name: 'Nested reference group', sessionIds: [] },
+  ]
+  for (const mode of ['quick', 'deep']) {
+    const batchCounts = []
+    for (const info of [WIDE, NARROW]) {
+      const { estimate, execute, world } = fixture(count, { groups, multiWorkspace: true, modelInfo: () => info })
+      const quote = (await estimate({ mode })).estimate
+      assert.equal(world.calls.length, 0, 'estimating does not open a stream')
+      const result = await execute({ mode })
+      const batches = world.calls.filter(({ summary }) => !summary)
+      batchCounts.push(batches.length)
+      assert.deepEqual(batches.flatMap(({ wire }) => wire.sessions.map(({ id }) => id)).sort(), [...ids].sort())
+      assert.deepEqual(result.items.map(({ sessionId }) => sessionId), ids)
+      assert.ok(batches.every(({ wire }) => wire.groups.map(({ id }) => id).join() === 'g1,g2'))
+      for (const { contextWindow, config, system, text } of world.calls) {
+        assert.ok(world.meters.some((row) => row.role === 'system' && row.text === system))
+        assert.ok(world.meters.some((row) => row.role === 'user' && row.text === text))
+        assert.ok(measure('system', system) + measure('user', text) + config.maxTokens
+          + Math.min(1024, Math.ceil(contextWindow / 10)) <= contextWindow)
+        assert.ok(config.maxTokens <= info.defaultMaxTokens)
+      }
+      if (mode === 'quick') {
+        assert.ok(batches.every(({ wire }) => wire.sessions.length <= 16))
+        assert.ok(world.peak <= 2)
+        assert.equal(quote.calls, batches.length)
+        assert.equal(quote.inputTokens, batches.reduce((sum, { system, text }) => sum + measure('system', system) + measure('user', text), 0))
+        assert.deepEqual(batches.flatMap(({ wire }) => wire.sessions.map(({ id }) => id)), ids)
+      } else {
+        assert.equal(world.peak, 1)
+        assert.ok(world.calls.slice(0, count).every(({ summary }) => summary))
+        if (info === NARROW) assert.deepEqual(batches.flatMap(({ wire }) => wire.sessions.map(({ id }) => id)), [
+          ...ids.filter((_, index) => index % 2 === 0), ...ids.filter((_, index) => index % 2 === 1),
+        ])
+      }
+      assert.deepEqual(world.forbidden, [])
+    }
+    assert.equal(batchCounts[0], mode === 'quick' ? 2 : 1)
+    assert.ok(batchCounts[1] > batchCounts[0], `${mode} must actually split for the narrow model`)
+  }
+})
+
+test('shortens only the per-session excerpt and stops if the required fields are irreducible', async () => {
+  const outline = [
+    { prompt: 'h'.repeat(50), response: 'H'.repeat(120) },
+    { prompt: 't'.repeat(50), response: 'T'.repeat(120) },
+  ]
+  const meter = (role, text) => measure(role, text) + 5 * (text.match(/[hHtT]{2,}/g) ?? []).join('').length
+  const narrow = { modelInfo: () => NARROW, outline, meter }
+  const { execute, world } = fixture(2, narrow)
+  const result = await execute({ mode: 'deep' })
+  const summary = world.calls[0].wire
+  assert.deepEqual({ id: summary.id, title: summary.title, cwd: summary.cwd, turns: summary.turns, steps: summary.steps },
+    { id: 's0', title: `${PRIVATE}-s0`, cwd: `/workspace/${PRIVATE}`, turns: 1, steps: 1 })
+  const original = [outline[0].prompt, ...Object.values(outline[0]), ...Object.values(outline[1])]
+  const excerpts = [summary.first, ...Object.values(summary.head), ...Object.values(summary.tail)]
+  assert.ok(excerpts.every((text, index) => original[index].startsWith(text)))
+  assert.ok(excerpts.some((text, index) => text.length < original[index].length))
+  assert.ok(excerpts.some((text) => text.length > 0), 'keep some useful excerpt where possible')
+  assert.deepEqual(result.items.map(({ sessionId }) => sessionId), ['s0', 's1'])
+  assert.ok(world.calls.every(({ config }) => config.provider === MODEL.provider && config.reasoningEffort === MODEL.reasoningEffort))
+  assert.deepEqual(world.forbidden, [])
+
+  const impossible = fixture(2, { ...narrow, title: (id) => id === 's1' ? 'Z'.repeat(4000) : id })
+  await assert.rejects(impossible.execute({ mode: 'deep' }), budgetExceeded)
+  assert.equal(impossible.world.calls.length, 0, 'never spend on a knowingly incomplete plan')
+  assert.deepEqual(impossible.world.forbidden, [])
+})
+
+test('preflight rejects missing capacity, output evidence, and unusable metering without dispatch', async () => {
+  for (const options of [
+    { modelInfo: () => ({ defaultMaxTokens: 128 }) },
+    { modelInfo: () => ({ context: { contextWindow: 4096 } }) },
+    { meter: null },
+    { meter: (role) => role === 'user' ? NaN : 4 },
+  ]) {
+    const { estimate, execute, world } = fixture(1, options)
+    await assert.rejects(estimate(), budgetUnavailable)
+    await assert.rejects(execute(), budgetUnavailable)
+    assert.deepEqual(world.calls, [])
+  }
+})
+
+test('rechecks metadata of the actual prepared handle and does not trust native-looking private fields', async () => {
+  const changed = fixture(1, { modelInfo: (planning) => planning ? WIDE : { ...WIDE, context: { contextWindow: 400 } } })
+  assert.equal((await changed.estimate()).estimate.calls, 1)
+  await assert.rejects(changed.execute(), budgetExceeded)
+  assert.deepEqual(changed.world.calls, [])
+
+  const defaultOnly = fixture(1, { modelInfo: () => ({ ...NARROW, inputLimit: 1, outputLimit: 8192 }) })
+  await defaultOnly.execute()
+  assert.equal(defaultOnly.world.calls[0].config.maxTokens, 128)
+  const { provider, model, reasoningEffort } = defaultOnly.world.calls[0].config
+  assert.deepEqual({ provider, model, reasoningEffort }, MODEL)
+})
+
+test('rechecks the complete repair prompt and does not dispatch an oversized retry', async () => {
+  const { execute, world } = fixture(1, { modelInfo: () => NARROW, script: () => ({ value: 'x'.repeat(3500) }) })
+  await assert.rejects(execute(), budgetExceeded)
+  assert.equal(world.calls.length, 1)
+  assert.ok(world.meters.some(({ role, text }) => role === 'user' && text.includes('Your previous reply was:')))
+  assert.deepEqual(usageUpdates(world).at(-1), { ...FULL_USAGE, calls: 1, completeness: 'reported' })
+})
+
+test('a structured context overflow stops without retrying or skipping a summary', async () => {
+  for (const outcome of [
+    { finish: { kind: 'error', failure: { code: 'context_length_exceeded' } } },
+    { throwError: Object.assign(new Error(PRIVATE), { code: 'CONTEXT_WINDOW_EXCEEDED' }) },
+  ]) {
+    const { execute, world } = fixture(5, { script: () => outcome })
+    await assert.rejects(execute({ mode: 'deep' }), budgetExceeded)
+    assert.equal(world.calls.length, 1)
+    assert.equal(usageUpdates(world).at(-1).calls, 1)
+    assert.equal(lastProgress(world, 'summary').processed, 0)
+  }
+})
+
+test('a truncated reply cannot spend above the planned output ceiling', async () => {
+  const { execute, world } = fixture(1, { modelInfo: () => NARROW, script: () => ({ finish: { kind: 'max-tokens' } }) })
+  await assert.rejects(execute(), { code: 'organize-llm-failed', reason: 'format' })
+  assert.deepEqual(world.calls.map(({ config }) => config.maxTokens), [128])
+})
+
+test('a repair that fits the model still cannot exceed the unconfirmed whole-run exposure', async () => {
+  const { estimate, execute, world } = fixture(1, {
+    modelInfo: () => ({ ...WIDE, context: { contextWindow: 140000 } }),
+    meter: (role, text) => role === 'user' ? 45000 + measure(role, text) : measure(role, text),
+    script: () => ({ value: 'invalid response' }),
+  })
+  const quote = (await estimate()).estimate
+  assert.ok(quote.totalTokens < 100000 && quote.totalTokens * 2 > 100000)
+  await assert.rejects(execute({ allowOverLimit: false }), { code: 'organize-too-large' })
+  assert.equal(world.calls.length, 1)
+  assert.ok(world.meters.some(({ text }) => text.includes('Your previous reply was:')))
+  assert.deepEqual(usageUpdates(world).at(-1), { ...FULL_USAGE, calls: 1, completeness: 'reported' })
+})
+
+test('actual summary fields cannot cross the unconfirmed 100k gate before clustering', async () => {
+  const options = {
+    meter: (role, text) => measure(role, text) + 13000 * (text.match(/HOT TOPIC/g) ?? []).length,
+    script: ({ summary }) => summary ? { value: { summary: 'Short summary', topics: ['HOT TOPIC'] } } : undefined,
+  }
+  const { estimate, execute, world } = fixture(8, options)
+  assert.ok((await estimate({ mode: 'deep' })).estimate.totalTokens < 100000)
+  await assert.rejects(execute({ mode: 'deep', allowOverLimit: false }), { code: 'organize-too-large' })
+  assert.equal(world.calls.length, 8)
+  assert.ok(world.calls.every(({ summary }) => summary))
+  assert.equal(usageUpdates(world).at(-1).totalTokens, 80, 'the gate is not based on settled billing')
+  const confirmed = fixture(8, options)
+  await confirmed.execute({ mode: 'deep' })
+  assert.ok(confirmed.world.calls.filter(({ summary }) => !summary).length > 1)
+})
 
 test('runs 47 serialized summaries then clusters once', async () => {
   const { execute, world } = fixture(47, { script: () => turn(), excluded: true })
@@ -139,7 +342,7 @@ test('runs 47 serialized summaries then clusters once', async () => {
 
 test('keeps exact selected model through every call', async () => {
   const errors = [
-    { finish: { kind: 'max-tokens' } },
+    { finish: { kind: 'error', failure: { code: 'TIMEOUT' } } },
     {},
     { finish: { kind: 'error', failure: { code: 'TIMEOUT' } } },
     {},
@@ -154,7 +357,7 @@ test('keeps exact selected model through every call', async () => {
   for (const { provider, model, reasoningEffort } of [...world.prepares, ...world.calls.map((call) => call.config)]) {
     assert.deepEqual({ provider, model, reasoningEffort }, MODEL)
   }
-  assert.deepEqual(world.calls.map(({ config }) => config.maxTokens), [320, 8192, 320, 320, 8192, 8192])
+  assert.deepEqual(world.calls.map(({ config }) => config.maxTokens), [320, 320, 320, 320, 8192, 8192])
   assert.equal(world.calls.at(-1).repair, true)
   assert.deepEqual(world.progress.filter(({ stage, progress }) => stage === 'summary' && progress?.retrying === 1)
     .map(({ progress }) => progress.processed), [0, 1])

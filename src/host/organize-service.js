@@ -19,15 +19,8 @@
 import { randomUUID } from 'node:crypto'
 import { buildApplyPlan } from '../core/organize-apply.js'
 import { TIME_BUCKETS } from '../core/organize-candidates.js'
-import { estimateCluster, estimateDeep, estimateQuick, sumEstimate } from '../core/organize-estimate.js'
-import {
-  CONFIRM_TOKEN_LIMIT,
-  QUICK_BATCH_CONCURRENCY,
-  QUICK_BATCH_SIZE,
-  QUICK_INPUT_TOKEN_LIMIT,
-  QUICK_MAX_CANDIDATES,
-  QUICK_MAX_TOKENS,
-} from '../core/organize-limits.js'
+import { sumEstimate } from '../core/organize-estimate.js'
+import { CONFIRM_TOKEN_LIMIT, OUTPUT_TOKENS_PER_SECOND, QUICK_BATCH_CONCURRENCY, QUICK_MAX_CANDIDATES } from '../core/organize-limits.js'
 import { confidenceFlags, normalizeOrganizeOutput } from '../core/organize-plan.js'
 import { reconcile } from '../core/organize-reconcile.js'
 import { findArchiveViolation } from '../shared/archive.js'
@@ -40,16 +33,7 @@ import {
   ORGANIZE_SUMMARY_DEADLINE_MS,
 } from './constants.js'
 import { createOrganizeEnumerator } from './organize-enumerator.js'
-import {
-  QUICK_SYSTEM_PROMPT,
-  SUMMARY_CHAR_LIMIT,
-  SUMMARY_SYSTEM_PROMPT,
-  buildQuickInput,
-  buildSummaryInput,
-  createOrganizeLlm,
-  mergeClusterOutputs,
-  splitClusterBatches,
-} from './organize-llm.js'
+import { SUMMARY_CHAR_LIMIT, createOrganizeLlm, mergeClusterOutputs } from './organize-llm.js'
 import { modelInCatalog, preferredOrganizeModel, readOrganizeModelCatalog } from './organize-models.js'
 
 /** Zeroed estimate/time shape (empty candidate set, no model call). */
@@ -187,17 +171,50 @@ const trackExecution = (onProgress) => {
   return { enter, getUsage: () => usage }
 }
 
-/** Placeholder summary text used only while pricing a deep estimate (spec §3.9). */
-const estimatedSummaryText = () => 'a'.repeat(SUMMARY_CHAR_LIMIT)
+/** No summary output exists at estimate time; replace this before clustering. */
+const estimatedSummaryText = 'a'.repeat(SUMMARY_CHAR_LIMIT)
 
-const clusterEntryText = (candidate) =>
-  JSON.stringify({
-    id: candidate.id,
-    title: candidate.title ?? null,
-    cwd: candidate.cwd ?? null,
-    updatedAt: Number.isFinite(candidate.updatedAt) ? candidate.updatedAt : 0,
-    summary: estimatedSummaryText(),
-  })
+const requestTokens = ({ inputTokens, maxTokens }) => inputTokens + maxTokens
+
+const estimateRequests = (requests, concurrency) => {
+  let inputTokens = 0
+  let outputTokens = 0
+  let timeMs = 0
+  for (let index = 0; index < requests.length; index += concurrency) {
+    let waveOutput = 0
+    for (const request of requests.slice(index, index + concurrency)) {
+      inputTokens += request.inputTokens
+      outputTokens += request.maxTokens
+      waveOutput = Math.max(waveOutput, request.maxTokens)
+    }
+    timeMs += 2000 + Math.ceil(waveOutput * 1000 / OUTPUT_TOKENS_PER_SECOND)
+  }
+  return { calls: requests.length, inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, timeMs }
+}
+
+// This is dispatch exposure (metered input + reserved output), not actual
+// charges. Include still-planned requests and charge extra attempts before
+// sending, and replace hypothetical cluster requests with actual summaries.
+const confirmationFor = (totalTokens, allowOverLimit) => {
+  let exposure = totalTokens
+  const check = (next) => {
+    if (next > CONFIRM_TOKEN_LIMIT && allowOverLimit !== true) {
+      throw tooLarge(`the run is estimated at more than ${String(CONFIRM_TOKEN_LIMIT)} tokens`)
+    }
+    exposure = next
+  }
+  check(exposure)
+  return {
+    reprice: (previous, actual) => check(exposure - previous + actual),
+    reserve(request) {
+      let included = requestTokens(request)
+      return (fit) => {
+        check(exposure - included + requestTokens(fit))
+        included = 0 // subsequent transient/format attempts are additional
+      }
+    },
+  }
+}
 
 /**
  * Guard the candidate document before it leaves the host.
@@ -279,59 +296,20 @@ export const createOrganizeService = ({
     }
   }
 
-  /** Fast or deep price over the assembled prompts (spec §3.9). */
-  const estimateFor = (snapshot, logic, mode) => {
-    const candidates = snapshot.candidates
-    const groups = snapshot.doc.groups.length
+  /** Price the assembled request plan; no provider stream is opened. */
+  const estimateFor = ({ doc, candidates }, logic, mode, modelInfo) => {
     if (mode === 'quick') {
-      const input = buildQuickInput({ doc: snapshot.doc, candidates, logic })
-      const estimate = estimateQuick({
-        systemText: QUICK_SYSTEM_PROMPT,
-        inputText: input,
-        candidates: candidates.length,
-        groups,
-        calls: Math.ceil(candidates.length / QUICK_BATCH_SIZE),
-        concurrency: QUICK_BATCH_CONCURRENCY,
-      })
       if (candidates.length > QUICK_MAX_CANDIDATES) {
         throw tooLarge(`fast mode handles at most ${String(QUICK_MAX_CANDIDATES)} candidates; use deep mode`)
       }
-      if (estimate.inputTokens > QUICK_INPUT_TOKEN_LIMIT) {
-        throw tooLarge('the fast-mode prompt exceeds the token budget; use deep mode')
-      }
-      return estimate
+      const requests = llm.planQuick({ doc, candidates, logic, modelInfo })
+      return { estimate: estimateRequests(requests, QUICK_BATCH_CONCURRENCY), requests }
     }
-    const summary = estimateDeep({
-      systemText: SUMMARY_SYSTEM_PROMPT,
-      sessionTexts: candidates.map((candidate) => buildSummaryInput(candidate)),
-      analyzed: candidates.length,
-      concurrency: ORGANIZE_DEEP_CONCURRENCY,
-    })
-    const summaryTexts = candidates.map(clusterEntryText)
-    const chunks = splitChunkCount(candidates, summaryTexts)
-    const cluster = estimateCluster({
-      systemText: QUICK_SYSTEM_PROMPT,
-      summaryTexts,
-      candidates: candidates.length,
-      groups,
-      calls: chunks,
-      concurrency: ORGANIZE_DEEP_CONCURRENCY,
-    })
-    return sumEstimate([summary, cluster])
-  }
-
-  /**
-   * Chunk count for the deep estimate. Only the shape of the split is needed
-   * here, so the assembled per-session text is priced exactly and the splitter
-   * runs with the same system prompt as the real cluster phase (spec §3.4.3).
-   */
-  const splitChunkCount = (candidates, summaryTexts) => {
-    const entries = candidates.map((candidate, index) => ({
-      cwd: candidate.cwd,
-      text: summaryTexts[index],
-    }))
-    const split = splitClusterBatches({ entries, systemText: QUICK_SYSTEM_PROMPT })
-    return split.tooLarge ? 1 : split.chunks.length
+    const requests = llm.planSummaries({ candidates, modelInfo })
+    const summary = estimateRequests(requests, ORGANIZE_DEEP_CONCURRENCY)
+    const entries = candidates.map(({ id, title, cwd, updatedAt }) => ({ id, title, cwd, updatedAt, summary: estimatedSummaryText }))
+    const cluster = estimateRequests(llm.planCluster({ doc, logic, entries, modelInfo }), ORGANIZE_DEEP_CONCURRENCY)
+    return { estimate: sumEstimate([summary, cluster]), requests, cluster }
   }
 
   const legacyUsage = (estimate, usage, startedAt) => {
@@ -417,7 +395,6 @@ export const createOrganizeService = ({
     }
     const runtime = getService('llm')
     if (typeof runtime?.prepareCall !== 'function') throw unavailable('no-llm')
-    await llm.preflight(runtime, selection, signal)
     return enumerator.probe({ model: { ...selection, explicit: true } })
   }
 
@@ -492,7 +469,9 @@ export const createOrganizeService = ({
     assertTimeBuckets(body.logic, snapshot.candidates)
     const counts = countsFor(snapshot, false)
     if (snapshot.candidates.length === 0) return { ok: true, estimate: { ...ZERO_ESTIMATE }, counts }
-    return { ok: true, estimate: estimateFor(snapshot, body.logic, body.mode), counts }
+    const modelInfo = await llm.preflight(snapshot.model)
+    const { estimate: price } = estimateFor(snapshot, body.logic, body.mode, modelInfo)
+    return { ok: true, estimate: price, counts }
   }
 
   /* --------------------------------------------------------------- plan */
@@ -524,6 +503,7 @@ export const createOrganizeService = ({
     if (!legacy) assertModelSelection(body.modelSelection)
     const probe = (await probeForSelection(body.modelSelection, signal)) ?? await enumerator.probe()
     if (!probe.available) throw unavailable(probe.reason)
+    let modelInfo = probe.model?.explicit === true ? await llm.preflight(probe.model, signal) : null
     await check()
     enter('scan')
     const snapshot = await enumerator.enumerate({ mode: body.mode, hint: body.hint, probe, signal })
@@ -546,31 +526,27 @@ export const createOrganizeService = ({
       warnings: [],
     }
     if (snapshot.candidates.length === 0) return base
-    const estimateValue = estimateFor(snapshot, body.logic, body.mode)
-    if (estimateValue.totalTokens > CONFIRM_TOKEN_LIMIT && body.allowOverLimit !== true) {
-      throw tooLarge(`the run is estimated at more than ${String(CONFIRM_TOKEN_LIMIT)} tokens`)
+    if (modelInfo === null) {
+      modelInfo = await llm.preflight(snapshot.model, signal)
+      await check()
     }
+    const { estimate: estimateValue, requests, cluster } = estimateFor(snapshot, body.logic, body.mode, modelInfo)
+    const { reprice, reserve } = confirmationFor(estimateValue.totalTokens, body.allowOverLimit)
     const control = { signal, assertCurrent: check, model: snapshot.model, runId: body.runId }
     let raw
     let extraWarnings = []
     if (body.mode === 'quick') {
-      const batches = []
-      for (let index = 0; index < snapshot.candidates.length; index += QUICK_BATCH_SIZE) {
-        batches.push(snapshot.candidates.slice(index, index + QUICK_BATCH_SIZE))
-      }
-      const progress = enter('quick', batches.length)
-      const outputs = await mapQuickBatches(batches, control, async (batch, batchControl) => {
+      const progress = enter('quick', requests.length)
+      const outputs = await mapQuickBatches(requests, control, async (request, batchControl) => {
         const generated = await llm.generateJson({
           ...control,
           ...progress,
           ...batchControl,
-          system: QUICK_SYSTEM_PROMPT,
-          user: buildQuickInput({ doc: snapshot.doc, candidates: batch, logic: body.logic }),
-          maxTokens: QUICK_MAX_TOKENS,
+          ...request,
+          onDispatch: reserve(request),
           deadlineMs: ORGANIZE_QUICK_DEADLINE_MS,
           attempts: 2,
-          phase: batches.length > 1 ? 'quick-batch' : 'quick',
-          candidateCount: batch.length,
+          phase: requests.length > 1 ? 'quick-batch' : 'quick',
         })
         progress.onItem(true)
         return generated.value
@@ -589,6 +565,8 @@ export const createOrganizeService = ({
           ...control,
           ...progress,
           candidates: snapshot.candidates,
+          requests,
+          reserve,
           deadlineMs: ORGANIZE_SUMMARY_DEADLINE_MS,
           concurrency: ORGANIZE_DEEP_CONCURRENCY,
         })
@@ -604,12 +582,15 @@ export const createOrganizeService = ({
         )
       }
       await check()
+      const clusterRequests = llm.planCluster({
+        doc: snapshot.doc, logic: body.logic, entries: analysed.summaries, modelInfo,
+      })
+      reprice(cluster.totalTokens, estimateRequests(clusterRequests, ORGANIZE_DEEP_CONCURRENCY).totalTokens)
       const clustered = await llm.cluster({
         ...control,
         ...enter('cluster'),
-        doc: snapshot.doc,
-        logic: body.logic,
-        entries: analysed.summaries,
+        requests: clusterRequests,
+        reserve,
         deadlineMs: ORGANIZE_QUICK_DEADLINE_MS,
       })
       raw = clustered.raw

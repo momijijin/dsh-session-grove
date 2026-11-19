@@ -86,8 +86,9 @@ const makeFakeLlm = (world) => {
     listModels: async () => [{ provider: 'prov', id: 'model', name: 'Model' }],
     prepareCall: async (config, signal, configure) => {
       world.counters.prepares += 1
-      let resolved = { ...config }
-      if (typeof configure === 'function') resolved = { ...resolved, ...configure({ ...config }) }
+      const { provider, model, ...controls } = config
+      const info = { provider, id: model, name: model, context: { contextWindow: 65536 }, defaultMaxTokens: 8192 }
+      const resolved = { ...(configure?.(controls, info) ?? controls), provider, model }
       return {
         config: resolved,
         retryPolicy: {},
@@ -132,6 +133,7 @@ const makeServices = (world, llm) => {
   Object.defineProperty(registry, 'archivedSessionIds', { get: () => [...world.archived] })
   return {
     llm,
+    tokenMeter: { estimateMessage: ({ content }) => 4 + (content[0]?.text.length ?? 0) },
     agentDefaultModel: { currentSelection: () => ({ provider: 'prov', model: 'model' }) },
     sessionQuery: {
       listSessions: async () => {
