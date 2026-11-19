@@ -388,6 +388,25 @@ test('normalizeOrganizeOutput resolves a unique group name or path target', () =
   assert.equal(byName.assignments[0].target.id, idOf(doc, 'Ideas'))
 })
 
+test('existing root and child path aliases stay distinct at the group-name cap', () => {
+  const rootName = 'a'.repeat(79)
+  const withRoot = createGroup(emptyDoc(), { name: rootName }, 'g-root')
+  const doc = createGroup(withRoot, { name: 'Child', parentId: 'g-root' }, 'g-child')
+  const candidates = ['path', 'name', 'explicit']
+  const result = normalize({ assignments: [
+    rawAssignment('path', rootName + ' / Child'),
+    rawAssignment('name', rootName),
+    rawAssignment('explicit', 'g-child'),
+  ] }, { doc, candidates })
+  assert.deepEqual(result.assignments.map(({ sessionId, target }) => [sessionId, target]), [
+    ['path', { kind: 'existing', id: 'g-child' }],
+    ['name', { kind: 'existing', id: 'g-root' }],
+    ['explicit', { kind: 'existing', id: 'g-child' }],
+  ])
+  assert.deepEqual(result.unassigned, [])
+  assert.deepEqual(result.warnings, [])
+})
+
 test('normalizeOrganizeOutput repairs parents (new ref, invented id, archived, too deep)', () => {
   const doc = fixtureDoc()
   const oldId = idOf(doc, 'Old')

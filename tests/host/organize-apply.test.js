@@ -211,7 +211,7 @@ const makeMounted = async (options = {}) => {
     : null
   const baseDoc = {
     version: 1,
-    groups: archivedGroup === null ? [group] : [group, archivedGroup],
+    groups: [group, ...(archivedGroup === null ? [] : [archivedGroup]), ...(options.extraGroups ?? [])],
     ungrouped: options.ungrouped ?? [],
   }
   await temp.store.commit(0, baseDoc)
@@ -405,11 +405,12 @@ test('mounted Apply gives names that differ only at the length cap one canonical
   assert.deepEqual(equivalent, first)
 
   const combined = await apply({ ...draft,
-    groups: [...groups, { ref: 'alias', name: storedName, parentId: 'g-1' }],
-    assignments: [draft.assignments[0], { sessionId: 's-2', target: { kind: 'new', ref: 'alias' } }],
+    groups: [...groups, { ref: 'alias', name: storedName, parentId: 'g-1' }, { ref: 'old-alias', name: storedName, parentId: 'g-1' }],
+    assignments: [draft.assignments[0], { sessionId: 's-2', target: { kind: 'new', ref: 'old-alias' } }],
   })
   assert.equal(combined.doc.groups.length, 2, 'equivalent names in one candidate cannot create duplicate siblings')
-  assert.deepEqual(combined.applied, first.applied)
+  assert.deepEqual(combined.applied, first.applied, 'the legacy alias still reaches the first survivor')
+  assert.deepEqual(combined.groups, first.groups)
   const otherParent = await apply({ ...draft, groups: [{ ...groups[0], name: storedName, parentId: null }] })
   assert.equal(newGroupOf(otherParent.doc).parentId, null)
   assert.notEqual(newGroupOf(otherParent.doc).id, firstGroup.id)
@@ -417,6 +418,53 @@ test('mounted Apply gives names that differ only at the length cap one canonical
   assert.equal(host.world.counters.listSessions, listSessions + 5)
   assert.equal(host.world.counters.streams, streams)
   assert.equal(host.world.counters.prepares, prepares)
+  assert.equal(host.commits.count, 0)
+  assert.deepEqual(await fs.readFile(host.temp.filePath), before)
+})
+
+test('mounted Apply separates cap-equivalent new names by legalized parent', async (t) => {
+  const parent = { id: 'g-parent', name: 'Parent', icon: 'folder', parentId: null, sessionIds: [] }
+  const host = await makeMounted({ extraGroups: [parent] })
+  t.after(host.cleanup)
+  const plan = await planQuick(host)
+  assert.equal(plan.res.statusCode, 200)
+  const storedName = 'b'.repeat(79)
+  const groups = [
+    { ref: 'n1', name: 'b'.repeat(79) + ' c', parentId: 'g-parent' },
+    { ref: 'n2', name: storedName, parentId: null },
+  ]
+  const draft = applyBody(plan.json.planId, {
+    groups, assignments: ['n1', 'n2'].map((ref, index) => ({ sessionId: `s-${index + 1}`, target: { kind: 'new', ref } })),
+  })
+  const before = await fs.readFile(host.temp.filePath)
+  const counters = { ...host.world.counters }
+  const apply = async (input) => {
+    const { res, json } = await post(host.mounted, ORGANIZE_APPLY_PATH, input)
+    assert.equal(res.statusCode, 200)
+    assert.equal(json.baseRevision, draft.baseRevision)
+    assert.deepEqual(json.skipped, [])
+    return json
+  }
+  const split = await apply(draft)
+  assert.deepEqual(split.groups, [
+    { ref: 'n1', name: storedName, parentId: 'g-parent', sessionIds: ['s-1'] },
+    { ref: 'n2', name: storedName, parentId: null, sessionIds: ['s-2'] },
+  ])
+  const [child, root] = split.applied.map(({ groupId }) => split.doc.groups.find(({ id }) => id === groupId))
+  assert.deepEqual([child.name, child.parentId, child.sessionIds], [storedName, 'g-parent', ['s-1']])
+  assert.deepEqual([root.name, root.parentId, root.sessionIds], [storedName, null, ['s-2']])
+  assert.notEqual(child.id, root.id)
+  assert.deepEqual(await apply(draft), split)
+
+  const repaired = await apply({ ...draft, groups: [{ ...groups[0], parentId: 'missing-parent' }, groups[1]] })
+  assert.deepEqual(repaired.groups, [{ ref: 'n1', name: storedName, parentId: null, sessionIds: ['s-1', 's-2'] }])
+  assert.deepEqual(repaired.applied.map(({ groupId }) => groupId), [root.id, root.id])
+  assert.deepEqual(repaired.warnings, [{ code: 'parent-repaired', ref: 'n1' }, { code: 'merged-duplicate', ref: 'n2' }])
+
+  const legacy = await apply({ ...draft, groups: [{ ...groups[0], name: storedName }, groups[1]] })
+  assert.deepEqual(legacy.groups, [{ ref: 'n1', name: storedName, parentId: 'g-parent', sessionIds: ['s-1', 's-2'] }])
+  assert.deepEqual(legacy.applied.map(({ groupId }) => groupId), [child.id, child.id], 'legacy equal normalized names still merge first-wins')
+  assert.deepEqual(host.world.counters, { ...counters, listSessions: counters.listSessions + 4 })
   assert.equal(host.commits.count, 0)
   assert.deepEqual(await fs.readFile(host.temp.filePath), before)
 })
