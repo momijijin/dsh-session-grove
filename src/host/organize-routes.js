@@ -496,11 +496,11 @@ export const registerOrganizeRoutes = ({
   )
 
   const estimatePath = postRoute(ORGANIZE_ESTIMATE_PATH, parseEstimateBody, async ({ runId, ...request }, send) => {
-    if (runId === undefined) return send(200, await service.estimate(request))
     const verify = captureBaseline(request.profileId)
-    const coordinator = await lifecycle.get()
-    const { response, docRevision } = await service.estimateAdmission(request)
+    const coordinator = runId === undefined ? null : await lifecycle.get()
+    const { response, docRevision } = await service.estimateWithBaseline(request)
     verify()
+    if (!coordinator) return send(200, response)
     const admission = coordinator.issue({ runId, profileId: request.profileId, docRevision, request, estimate: response.estimate })
     send(200, { ...response, admission })
   })

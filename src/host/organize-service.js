@@ -464,7 +464,7 @@ export const createOrganizeService = ({
 
   /* ----------------------------------------------------------- estimate */
 
-  const priceEstimate = async (body, bound = false) => {
+  const priceEstimate = async (body) => {
     const profileId = await activeProfileId()
     const current = await loadDoc(profileId)
     if (current === null) throw unavailable('profile-unavailable')
@@ -472,7 +472,7 @@ export const createOrganizeService = ({
     const probe = await probeForSelection(body.modelSelection)
     const snapshot = await enumerator.enumerate({ mode: body.mode, hint: body.hint, probe })
     if (!snapshot.available) throw unavailable(snapshot.reason)
-    if (bound && (snapshot.profileId !== profileId || snapshot.docRevision !== current.revision)) throw stale(snapshot.docRevision)
+    if (snapshot.profileId !== profileId || snapshot.docRevision !== current.revision) throw stale(snapshot.docRevision)
     assertTimeBuckets(body.logic, snapshot.candidates)
     const counts = countsFor(snapshot, false)
     const envelope = (estimate) => ({ response: { ok: true, estimate, counts }, docRevision: current.revision })
@@ -482,7 +482,6 @@ export const createOrganizeService = ({
     return envelope(price)
   }
   const estimate = async (body) => (await priceEstimate(body)).response
-  const estimateAdmission = (body) => priceEstimate(body, true)
 
   /* --------------------------------------------------------------- plan */
 
@@ -797,5 +796,5 @@ export const createOrganizeService = ({
     statusCache = null
   }
 
-  return { status, models, estimate, estimateAdmission, plan, executePlan, activatePlan, apply, cancel, dispose }
+  return { status, models, estimate, estimateWithBaseline: priceEstimate, plan, executePlan, activatePlan, apply, cancel, dispose }
 }

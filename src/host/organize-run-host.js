@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { realpathSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { createOrganizeRunCoordinator } from './organize-run-coordinator.js'
 import { openOrganizeRunRecovery } from './organize-run-recovery.js'
+import { storageIdentity } from './storage-identity.js'
 
 // A host remount can re-evaluate this module. Keep the exact release handle
 // in the host realm until it releases; the durable claim still fences other
@@ -13,17 +12,10 @@ const errorFor = (code, status) => Object.assign(new Error(code), { code, status
 const busy = () => errorFor('organize-run-owner-busy', 409)
 const disposed = () => errorFor('organize-run-disposed', 409)
 
-const storageKey = (storageDir) => {
-  if (!storageDir) return null
-  let path = resolve(storageDir)
-  try { path = realpathSync.native(path) } catch { /* new storage directory */ }
-  return process.platform === 'win32' ? path.toLowerCase() : path
-}
-
 /** A lazy mount generation. Its exact release survives a failed Cordis teardown. */
 export const createOrganizeRunHost = ({ storageDir, now, log = () => {}, ...controls }) => {
   const hostEpoch = randomUUID()
-  const key = storageKey(storageDir)
+  let key
   let mount
   let closed = false
 
@@ -59,7 +51,13 @@ export const createOrganizeRunHost = ({ storageDir, now, log = () => {}, ...cont
 
   const get = async () => {
     if (closed) throw disposed()
-    if (key === null) throw errorFor('organize-run-io', 500)
+    if (!storageDir) throw errorFor('organize-run-io', 500)
+    try {
+      key ??= storageIdentity(storageDir)
+    } catch {
+      log({ event: 'io', hostEpoch, operation: 'open', code: 'organize-run-io' })
+      throw errorFor('organize-run-io', 500)
+    }
     const previous = owners.get(key)
     if (previous && previous !== mount) {
       if (!previous.closing || previous.releasing) throw busy()

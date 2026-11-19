@@ -12,6 +12,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
+import { join } from 'node:path'
 import { buildApplyPlan } from '../../src/core/organize-apply.js'
 import { reconcile } from '../../src/core/organize-reconcile.js'
 import {
@@ -411,12 +412,18 @@ for (const firstRead of ['apply', 'result']) {
   })
 }
 
-for (const gate of ['document peek after capture', 'final active profile check']) {
-  test(`managed commit during ${gate} prevents a stale candidate replay`, async (t) => {
+for (const { gate, alias } of [
+  { gate: 'document peek after capture' },
+  { gate: 'final active profile check' },
+  { gate: 'document peek after capture', alias: true },
+]) {
+  test(`managed commit ${alias ? 'through a directory alias ' : ''}during ${gate} prevents a stale candidate replay`, async (t) => {
     const home = await makeTempProfileHome()
     const manager = createTestProfileManager(home)
+    const aliasDir = join(home.dir, 'storage-alias')
+    if (alias) await fs.symlink(home.storageDir, aliasDir, process.platform === 'win32' ? 'junction' : 'dir')
     // Use an independent managed writer instance, not the reader's object.
-    const writer = createTestProfileManager(home)
+    const writer = createTestProfileManager(home, alias ? { storageDir: aliasDir } : undefined)
     const world = makeWorld()
     const mounted = await mountRoutes({ profileManager: manager, connection: openConnection(),
       services: makeServices(world, makeFakeLlm(world)), organizeEnabled: true })
@@ -468,6 +475,52 @@ for (const gate of ['document peek after capture', 'final active profile check']
     assert.equal(stale.res.statusCode, 409)
     assert.equal(stale.json.code, 'organize-stale')
     assert.equal('doc' in stale.json, false)
+  })
+}
+
+for (const phase of ['initial document read', 'model metadata read']) {
+  test(`legacy estimate rejects a profile switch during the ${phase} without issuing admission`, async (t) => {
+    const home = await makeTempProfileHome()
+    const manager = createTestProfileManager(home)
+    const writer = createTestProfileManager(home)
+    const world = makeWorld()
+    const llm = makeFakeLlm(world)
+    const base = { version: 1, groups: [], ungrouped: [] }
+    await manager.storeFor('default').save(base)
+    await writer.storeFor(PROFILE_ID).save({ ...base, groups: [{ id: 'other', name: 'Other', icon: 'folder', parentId: null, sessionIds: [] }] })
+    assert.equal((await writer.registry.createProfile({ baseRevision: 0, id: PROFILE_ID, name: 'Other' })).kind, 'ok')
+    assert.equal((await writer.registry.activateProfile({ id: 'default', expectedRegistryRevision: 1 })).kind, 'ok')
+    const mounted = await mountRoutes({ profileManager: manager, connection: openConnection(),
+      services: makeServices(world, llm), organizeEnabled: true })
+    t.after(async () => { await mounted.cleanup(); await home.cleanup() })
+    const estimate = () => post(mounted, organizePaths.estimate, { profileId: 'default', mode: 'quick' })
+    const control = await estimate()
+    assert.equal(control.res.statusCode, 200)
+    assert.equal(control.json.counts.groups, 0)
+    assert.equal('admission' in control.json, false)
+    const captured = Promise.withResolvers()
+    const unblock = Promise.withResolvers()
+    const deferRead = (read) => async (...args) => {
+      const sampled = await read(...args)
+      captured.resolve()
+      await unblock.promise
+      return sampled
+    }
+    if (phase === 'initial document read') manager.peekFor = deferRead(manager.peekFor)
+    else llm.prepareCall = deferRead(llm.prepareCall)
+    const pending = estimate()
+    try {
+      assert.equal(await Promise.race([captured.promise.then(() => true), pending.then(() => false)]), true)
+      assert.equal((await writer.registry.activateProfile({ id: PROFILE_ID, expectedRegistryRevision: 2 })).kind, 'ok')
+    } finally {
+      unblock.resolve()
+    }
+    const rejected = await pending
+    assert.equal(world.counters.streams, 0)
+    assert.equal((await fs.readdir(home.storageDir)).some((name) => name.startsWith('organize-run-claim-')), false)
+    assert.equal(rejected.res.statusCode, 409)
+    assert.equal(rejected.json.code, 'organize-stale')
+    assert.equal('admission' in rejected.json || 'counts' in rejected.json, false)
   })
 }
 
