@@ -1,0 +1,267 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+import { openOrganizeRunRecovery } from '../../src/host/organize-run-recovery.js'
+
+const fields = ['hostEpoch', 'profileId', 'runId', 'state', 'updatedAt']
+const markerName = 'organize-run-recovery.json'
+const claimPrefix = 'organize-run-claim-'
+const busy = { code: 'organize-run-owner-busy' }
+const invalid = { code: 'organize-run-recovery-invalid' }
+const marker = (hostEpoch, state = 'running') => ({
+  runId: `run-${hostEpoch}`, profileId: 'profile-a', hostEpoch, state, updatedAt: 123,
+})
+
+const fixture = async (t) => {
+  const storageDir = await mkdtemp(join(tmpdir(), 'dsg-run-recovery-'))
+  const cleanups = []
+  t.after(async () => {
+    try {
+      await Promise.all(cleanups.map((cleanup) => cleanup()))
+    } finally {
+      await rm(storageDir, { recursive: true, force: true })
+    }
+  })
+  return {
+    storageDir,
+    cleanups,
+    markerPath: join(storageDir, markerName),
+    claimNames: async () => (await readdir(storageDir)).filter((name) => name.startsWith(claimPrefix)),
+    open: (hostEpoch, overrides) => openOrganizeRunRecovery({ storageDir, hostEpoch, ...overrides }),
+  }
+}
+
+const moduleUrl = new URL('../../src/host/organize-run-recovery.js', import.meta.url).href
+const processCode = `
+  import { once } from 'node:events';
+  import { openOrganizeRunRecovery } from ${JSON.stringify(moduleUrl)};
+
+  const [{storageDir, hostEpoch, marker}] = await once(process, 'message');
+  let recovery;
+  try {
+    recovery = await openOrganizeRunRecovery({ storageDir, hostEpoch });
+  } catch (error) {
+    process.send({ acquired: false, code: error.code });
+    process.disconnect();
+  }
+  if (recovery) {
+    await recovery.write(marker);
+    const command = once(process, 'message');
+    process.send({ acquired: true });
+    if ((await command)[0] === 'dispose') await recovery.dispose();
+    process.disconnect();
+  }
+`
+
+const contender = ({ storageDir, cleanups }, hostEpoch) => {
+  const child = spawn(process.execPath, ['--input-type=module', '-e', processCode], {
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+  })
+  const closed = once(child, 'close')
+  cleanups.push(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill()
+    await closed
+  })
+  return {
+    attempt: async () => {
+      const result = once(child, 'message')
+      child.send({ storageDir, hostEpoch, marker: marker(hostEpoch) })
+      return Promise.race([
+        result.then(([message]) => message),
+        closed.then(([code]) => { throw new Error(`Claim process exited without replying (${code})`) }),
+      ])
+    },
+    finish: async (command) => {
+      if (command) child.send(command)
+      assert.deepEqual(await closed, [0, null])
+    },
+  }
+}
+
+const withTimeout = { timeout: 10_000 }
+
+test('restores only metadata after boot', async (t) => {
+  const { open, markerPath } = await fixture(t)
+  const first = await open('first')
+  assert.equal(await first.load(), null)
+  const original = marker('first', 'ready')
+  await first.write({ ...original, ticket: 'TEST_SECRET', preview: { output: 'TEST_MODEL_OUTPUT' } })
+  assert.deepEqual(await first.load(), original)
+  await first.dispose()
+
+  const beforeBoot = await readFile(markerPath, 'utf8')
+  const persisted = JSON.parse(beforeBoot)
+  assert.deepEqual(Object.keys(persisted).sort(), fields)
+  assert.deepEqual(persisted, original)
+
+  const restarted = await open('second')
+  const restored = await restarted.load()
+  assert.equal(restored.state, 'interrupted')
+  assert.deepEqual(Object.keys(restored).sort(), fields)
+  assert.deepEqual(restored, { ...original, state: 'interrupted' })
+  assert.equal(await readFile(markerPath, 'utf8'), beforeBoot)
+  await restarted.dispose()
+})
+
+test('preserves old terminal markers after boot', async (t) => {
+  const { open } = await fixture(t)
+  for (const state of ['empty', 'failed', 'cancelled', 'closed', 'expired', 'interrupted']) {
+    const first = await open('first')
+    const finished = marker('first', state)
+    await first.write(finished)
+    await first.dispose()
+
+    const restarted = await open('second')
+    assert.deepEqual(await restarted.load(), finished)
+    await restarted.dispose()
+  }
+})
+
+test('refuses a live owner despite old mtime', withTimeout, async (t) => {
+  const env = await fixture(t)
+  const owner = await env.open('first')
+  await owner.write(marker('first'))
+  const [claim] = await env.claimNames()
+  const old = new Date('2000-01-01T00:00:00Z')
+  await utimes(join(env.storageDir, claim), old, old)
+  const before = await readFile(env.markerPath, 'utf8')
+
+  const other = contender(env, 'second')
+  assert.deepEqual(await other.attempt(), { acquired: false, code: busy.code })
+  await other.finish()
+  assert.equal(await readFile(env.markerPath, 'utf8'), before)
+  assert.deepEqual(await env.claimNames(), [claim])
+  await owner.write(marker('first', 'closed'))
+  assert.equal((await owner.load()).state, 'closed')
+  await owner.dispose()
+})
+
+test('dead owner is reclaimable', withTimeout, async (t) => {
+  const env = await fixture(t)
+  const oldProcess = contender(env, 'crashed')
+  assert.deepEqual(await oldProcess.attempt(), { acquired: true })
+  await oldProcess.finish('exit-without-dispose')
+  const [deadClaim] = await env.claimNames()
+  const groupPath = join(env.storageDir, 'dsh-session-grove.json')
+  await writeFile(groupPath, 'unchanged group fixture')
+
+  const current = await env.open('restarted')
+  const activeClaims = await env.claimNames()
+  assert.equal(activeClaims.length, 1)
+  assert.notEqual(activeClaims[0], deadClaim)
+  assert.deepEqual(await current.load(), marker('crashed', 'interrupted'))
+  assert.equal(await readFile(groupPath, 'utf8'), 'unchanged group fixture')
+  await current.dispose()
+  assert.deepEqual(await env.claimNames(), [])
+})
+
+test('never gives two live processes ownership', withTimeout, async (t) => {
+  const env = await fixture(t)
+  const original = await env.open('original')
+  await original.write(marker('original', 'closed'))
+  await original.dispose()
+  const before = await readFile(env.markerPath, 'utf8')
+  const candidates = [contender(env, 'a'), contender(env, 'b')]
+  const outcomes = await Promise.all(candidates.map((entry) => entry.attempt()))
+  const winners = outcomes.flatMap((result, index) => result.acquired ? [index] : [])
+  assert.ok(winners.length <= 1, 'simultaneously live processes both acquired the same storage')
+  for (const outcome of outcomes.filter((result) => !result.acquired)) assert.equal(outcome.code, busy.code)
+  assert.equal((await env.claimNames()).length, winners.length)
+  if (winners.length === 0) {
+    assert.equal(await readFile(env.markerPath, 'utf8'), before)
+  } else {
+    assert.deepEqual(JSON.parse(await readFile(env.markerPath, 'utf8')), marker(winners[0] === 0 ? 'a' : 'b'))
+  }
+  await Promise.all(candidates.map((entry, index) => entry.finish(outcomes[index].acquired ? 'dispose' : undefined)))
+  assert.deepEqual(await env.claimNames(), [])
+})
+
+test('uncertain liveness fails closed without deleting the claim or changing the marker', async (t) => {
+  const env = await fixture(t)
+  const owner = await env.open('first', { pid: process.pid === 1 ? 2 : 1 })
+  const [originalClaim] = await env.claimNames()
+  await owner.write(marker('first'))
+  const before = await readFile(env.markerPath, 'utf8')
+
+  for (const isAlive of [() => undefined, async () => null, () => 0, () => { throw new Error('unknown') }]) {
+    await assert.rejects(env.open('second', { isAlive }), busy)
+    assert.deepEqual(await env.claimNames(), [originalClaim])
+    assert.equal(await readFile(env.markerPath, 'utf8'), before)
+  }
+  await owner.dispose()
+})
+
+test('does not remove or ignore a non-file claim', async (t) => {
+  const env = await fixture(t)
+  const claimDirectory = `${claimPrefix}123-${'a'.repeat(32)}`
+  const path = join(env.storageDir, claimDirectory)
+  await mkdir(path)
+  const sentinel = join(path, 'preserve.txt')
+  await writeFile(sentinel, 'not a claim file')
+  await assert.rejects(env.open('first', { isAlive: () => false }), busy)
+  assert.equal(await readFile(sentinel, 'utf8'), 'not a claim file')
+  assert.deepEqual(await env.claimNames(), [claimDirectory])
+})
+
+test('dispose fences the old handle and waits for its pending writes', async (t) => {
+  const env = await fixture(t)
+  const owner = await env.open('first')
+  await assert.rejects(env.open('first', { isAlive: () => false }), busy)
+  const writes = [owner.write(marker('first', 'queued')), owner.write(marker('first', 'running'))]
+  const dispose = owner.dispose()
+  await dispose
+  const current = await env.open('second')
+  const [currentClaim] = await env.claimNames()
+  assert.equal(JSON.parse(await readFile(env.markerPath, 'utf8')).state, 'running')
+  await Promise.all(writes)
+  await assert.rejects(owner.write(marker('first', 'closed')))
+  await assert.rejects(owner.load())
+  await owner.dispose()
+  assert.deepEqual(await env.claimNames(), [currentClaim])
+  assert.deepEqual(await current.load(), marker('first', 'interrupted'))
+  await current.dispose()
+})
+
+test('writes bounded scalar metadata and never replaces a valid marker on bad input', async (t) => {
+  const env = await fixture(t)
+  const owner = await env.open('first', { now: () => 777 })
+  await owner.write({ runId: 'minimal', profileId: 'profile-a', state: 'queued' })
+  assert.deepEqual(await owner.load(), {
+    runId: 'minimal', profileId: 'profile-a', hostEpoch: 'first', state: 'queued', updatedAt: 777,
+  })
+  const before = await readFile(env.markerPath, 'utf8')
+  for (const overrides of [
+    { hostEpoch: 'someone-else' }, { runId: '' }, { runId: { text: 'not an identifier' } },
+    { profileId: '界'.repeat(8_000) }, { state: 'preview' }, { updatedAt: null },
+  ]) {
+    await assert.rejects(owner.write({ ...marker('first'), ...overrides }), invalid)
+    assert.equal(await readFile(env.markerPath, 'utf8'), before)
+  }
+  await owner.dispose()
+})
+
+test('oversized and corrupt marker files are rejected without repair', async (t) => {
+  const env = await fixture(t)
+  const owner = await env.open('first')
+  for (const text of [JSON.stringify({ ...marker('first'), extra: '界'.repeat(8_000) }), '{broken']) {
+    await writeFile(env.markerPath, text)
+    await assert.rejects(owner.load(), invalid)
+    assert.equal(await readFile(env.markerPath, 'utf8'), text)
+  }
+  await owner.dispose()
+})
+
+test('load projects only metadata even from an on-disk file with unknown keys', async (t) => {
+  const env = await fixture(t)
+  const owner = await env.open('first')
+  const before = JSON.stringify({ ...marker('first'), progress: { text: 'not metadata' } })
+  await writeFile(env.markerPath, before)
+  assert.deepEqual(await owner.load(), marker('first'))
+  assert.equal(await readFile(env.markerPath, 'utf8'), before)
+  await owner.dispose()
+})
