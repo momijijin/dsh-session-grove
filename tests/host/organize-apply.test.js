@@ -526,6 +526,51 @@ test('mounted Apply reuses an eligible stored sibling for a cap-only alias', asy
   assert.deepEqual(await fs.readFile(host.temp.filePath), before)
 })
 
+test('mounted Apply keeps a legacy existing-ID chain separate from a cap-alias ref', async (t) => {
+  const storedName = 'a'.repeat(79)
+  const extraGroups = [
+    { id: 'g-left', name: 'Left', parentId: null },
+    { id: 'g-left-existing', name: storedName, parentId: 'g-left' },
+    { id: 'g-right', name: 'Right', parentId: null },
+    { id: 'g-right-existing', name: storedName, parentId: 'g-right' },
+  ].map((group) => ({ ...group, icon: 'folder', sessionIds: [] }))
+  const sessions = ['s-1', 's-2', 's-3'].map((id) => session(id))
+  const host = await makeMounted({ extraGroups, sessions })
+  t.after(host.cleanup)
+  const plan = await planQuick(host)
+  assert.equal(plan.res.statusCode, 200)
+  const groups = [
+    { ref: 'g-left-existing', name: storedName + ' b', parentId: 'g-right' },
+    { ref: 'short', name: storedName, parentId: 'g-left' },
+    { ref: 'short-chain', name: storedName, parentId: 'g-left' },
+  ]
+  const draft = applyBody(plan.json.planId, {
+    groups, assignments: groups.map(({ ref }, index) => ({ sessionId: sessions[index].id, target: { kind: 'new', ref } })),
+  })
+  const before = await fs.readFile(host.temp.filePath)
+  const counters = { ...host.world.counters }
+  const apply = async () => {
+    const { res, json } = await post(host.mounted, ORGANIZE_APPLY_PATH, draft)
+    assert.equal(res.statusCode, 200)
+    assert.equal(json.baseRevision, 1)
+    return json
+  }
+  const result = await apply()
+  assert.deepEqual(result.applied, [
+    { sessionId: 's-1', groupId: 'g-right-existing' },
+    { sessionId: 's-2', groupId: 'g-left-existing' },
+    { sessionId: 's-3', groupId: 'g-left-existing' },
+  ])
+  assert.deepEqual(result.doc.groups.find(({ id }) => id === 'g-left-existing').sessionIds, ['s-2', 's-3'])
+  assert.deepEqual(result.doc.groups.find(({ id }) => id === 'g-right-existing').sessionIds, ['s-1'])
+  assert.deepEqual(result.groups, [])
+  assert.deepEqual(result.skipped, [])
+  assert.deepEqual(await apply(), result)
+  assert.deepEqual(host.world.counters, { ...counters, listSessions: counters.listSessions + 2 })
+  assert.equal(host.commits.count, 0)
+  assert.deepEqual(await fs.readFile(host.temp.filePath), before)
+})
+
 for (const archivedByParent of [false, true]) {
   test(`mounted Apply excludes a cap-equivalent ${archivedByParent ? 'effectively archived' : 'archived'} target`, async (t) => {
     const storedName = 'a'.repeat(79)
@@ -1142,6 +1187,35 @@ test('a session removed after planning is skipped, and a newly archived one as w
   const archived = await post(archivedHost.mounted, ORGANIZE_APPLY_PATH, applyBody(archivedPlan.json.planId))
   assert.equal(archived.res.statusCode, 200)
   assert.deepEqual(archived.json.skipped, [{ sessionId: 's-2', reason: 'archived' }])
+})
+
+test('pure Apply keeps a persisted ID distinct from an equally spelled fresh ref', () => {
+  const storedName = 'a'.repeat(79)
+  const doc = { version: 1, revision: 1, groups: [
+    { id: 'g-existing', name: storedName, icon: 'folder', parentId: null, sessionIds: [] },
+  ], ungrouped: [] }
+  const before = structuredClone(doc)
+  const groups = [
+    { ref: 'g-existing', name: 'Independent', parentId: null },
+    { ref: 'legacy', name: storedName, parentId: null },
+    { ref: 'cap', name: storedName + ' b', parentId: null },
+  ]
+  const allocated = []
+  const result = buildApplyPlan({
+    doc, groups,
+    assignments: ['legacy', 'cap', 'g-existing'].map((ref, index) => ({ sessionId: `s-${index + 1}`, target: { kind: 'new', ref } })),
+    allocateGroupId: (target) => { allocated.push(target); return 'g-fresh' },
+  })
+  assert.deepEqual(result.applied, [
+    { sessionId: 's-1', groupId: 'g-existing' },
+    { sessionId: 's-2', groupId: 'g-existing' },
+    { sessionId: 's-3', groupId: 'g-fresh' },
+  ])
+  assert.deepEqual(allocated, [{ name: 'Independent', parentId: null }])
+  assert.deepEqual(result.doc.groups.map(({ id, sessionIds }) => [id, sessionIds]), [
+    ['g-existing', ['s-1', 's-2']], ['g-fresh', ['s-3']],
+  ])
+  assert.deepEqual(doc, before)
 })
 
 test('the pure reconciliation matrix classifies grouped/archived/changed sessions once', () => {
