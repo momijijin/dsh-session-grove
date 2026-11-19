@@ -22,7 +22,7 @@ percentages.
 | Small context, RTL and expiry | 47 summaries + two cluster batches (24 + 23) against a synthetic 4,200-token native window and an 800-token output default; all 47 identities survive exactly once. At 360×620, Arabic RTL preview measures 340×588 and content scrolls vertically without horizontal overflow. Ready TTL is 15 minutes; expiry is tested by advancing the fixture host clock, not waiting another 15 minutes. |
 | Apply / Undo safety | Preview and observations do not change revision. One manual Apply commits revision 0 → 1 then releases; Undo commits 1 → 2 via the same CAS. Denied and stale Apply do not write; a racing real CAS conflict returns 409 and neither releases nor overwrites the winning document. Archive, title/content and profile reconciliation also remain covered by the unit/contract suites. |
 | Same-pack isolated installed host | `test:isolated` initially exited 1 on a stale English profile-count assertion; same pack on a fresh home passed once the test was corrected (no product change). Narrow matrix 30/0/0; profile preview 560×560, sidebar 256 px, scroll 3659 > 466, row gaps [0,0,0]. `test:ui-browser` passed on a separate fresh home. |
-| Same-pack locale host | A third fresh home with the Japanese fixture: `test:locale-pack` and `test:all-locales` passed (23/23 locale/alias cases). This exercises the host locale smoke/switch surfaces; it is not an organizer-flow sweep in all languages. |
+| Same-pack community locale host | In a fresh temporary home with the Japanese fixture, `test:locale-pack` **PASS** (Japanese onboarding/dialog) and `test:all-locales` **PASS 23/23** (locale/alias cases). The sweep checked the header, new-group dialog, group menu, profile popover/preview and settings/config with organize off. This is not organizer locale coverage, official-host A+ O or user desktop acceptance. |
 
 The installed host lanes used the single code-evidence tarball SHA-256
 `CF65FF58683D2143917DA4CE174B6054FFEBFC5773C45324804681A58D2E53E3`
@@ -51,7 +51,7 @@ per-run model-picker change uses six additional keys (499 × 19) and is covered
 by model-catalog/argument/revalidation contract tests and a UI runtime case;
 the dated A+ evidence below is not a rerun against that change.
 
-For `.67`, the coverage denominator is exactly what `npm test` loaded:
+For that November 17 `.67` baseline, the coverage denominator is what `npm test` loaded:
 **107 of the 136** `src/**/*.js` files. Every `src/core`, `src/host`,
 `src/shared` and `src/adapters` module is in the denominator; the **29**
 unloaded files are all client modules — 28 non-entry client modules plus the
@@ -114,11 +114,11 @@ tests call `previewWidth`/`commitWidth` directly) and fixes the `frame-batch` /
 `drag-frame` / `dialog-frame` header comments; none of that changes runtime
 behavior.
 
-**`.67` A+ evidence (2026-11-17, code-evidence package).** The package is
-`dsh-session-grove-0.4.0-beta.67.tgz`, **1,089,345 bytes**, sha256
+**Historical `.67` community A+ evidence (2026-11-17, first code-evidence package).**
+The package is `dsh-session-grove-0.4.0-beta.67.tgz`, **1,089,345 bytes**, sha256
 `AF73ABCD4315384755B5E1771F9CA21C8C4A14CBB754B70BA4C798042D39DF22`, **268
 files**, packed to `%TEMP%\dsg-org-67\` (outside the repository) from the
-current tree. The packaged `lib/client.js` is **824,426 bytes**, sha256
+November 17 tree. The packaged `lib/client.js` is **824,426 bytes**, sha256
 `F86A6623809373D25C6CE680F91F6E44E8A32CCC2A5EC4DD68B7341A7E5BD2AF`, version
 stamp `.67`; it is byte-for-byte identical to the on-disk `lib/client.js` and
 to a fresh `npm run build`. Its packaged docs predate this evidence block and
@@ -145,11 +145,11 @@ user's explicit authorization**, not user runs.
   "executedRatio":1}`, coverage JSON `pageErrors: []`; this spec takes **no
   screenshots** (0); log `%TEMP%\dsg-org-67\ui-browser-B.log`.
 - Neither command needed a retry and no failure screenshot exists.
-- `test:locale-pack` and `test:all-locales` were **not run** for `.67` (no
-  locale resource changed); both must be run before any release, so this block
-  claims neither.
+- The November 17 evidence packages did **not** run `test:locale-pack` or
+  `test:all-locales`. The separate November 19 T6 community results above
+  used a later code-evidence package and do not apply to these older packs.
 
-**0.2.2 compatibility A+ (2026-11-17, agent debug runs at the user's explicit authorization; not user runs).** The locally running desktop is `dsh-desktop 0.14.0` with `@deepseek-ai/dsh 0.2.2-rc.1` and Cordis 4.1.0; its profile is `dsh-profile-web`. The 0.2.2 adapter audit found the plugin's used slots (`sidebar.workspaces`, `sidebar.footer.action`, `plugins.bundle.config`), client row fields (`id`/`displayTitle`/`projectionValues`/`retainedBy`), `useSessions` / `useWorkspaces` / `useSessionStatus`, `uiWorkspace`, `webServer`, `connection`, `sessions`, `sessionTitle.get` and `workspaceRegistry.archivedSessionIds` still present. In 0.2.2 the `ctx.slots` service is owned by `dsh-client-ui-renderer` (`dsh-client-ui-slots` is pure core), so the manifest lists both. Code-evidence package: `$TEMP\dsg-compat-022\dsh-session-grove-0.4.0-beta.67.tgz`, **1,095,110 bytes**, sha256 `41B825513689E4B1F38B0107E61FBF9DCDE06B643BF58F368B316D2E2ABEAA2C`, 268 files; packaged `lib/client.js` **827,325 bytes**, sha256 `C433ED00120DD5C78DCD7CB336B3C7E4F877187F50ECB5B39F4FDF2ADBC85D10`. The isolated host was started with the updated `start-isolated-web.ps1` fallback to `resources\app.asar\node_modules\@deepseek-ai\dsh\lib\bin.js`; installed plugin version reports `0.4.0-beta.67`.
+**Community Desktop 0.14.0 / DSH 0.2.2-rc.1 isolated A+ (2026-11-17, agent debug runs; not official A+ O or user desktop acceptance).** This historical compatibility lane used `dsh-desktop 0.14.0` with `@deepseek-ai/dsh 0.2.2-rc.1` and Cordis 4.1.0. It is separate from the November 19 T6 pack and temporary-host run. The 0.2.2 adapter audit found the plugin's used slots (`sidebar.workspaces`, `sidebar.footer.action`, `plugins.bundle.config`), client row fields (`id`/`displayTitle`/`projectionValues`/`retainedBy`), `useSessions` / `useWorkspaces` / `useSessionStatus`, `uiWorkspace`, `webServer`, `connection`, `sessions`, `sessionTitle.get` and `workspaceRegistry.archivedSessionIds` still present. In 0.2.2 the `ctx.slots` service is owned by `dsh-client-ui-renderer` (`dsh-client-ui-slots` is pure core), so the manifest lists both. Code-evidence package: `$TEMP\dsg-compat-022\dsh-session-grove-0.4.0-beta.67.tgz`, **1,095,110 bytes**, sha256 `41B825513689E4B1F38B0107E61FBF9DCDE06B643BF58F368B316D2E2ABEAA2C`, 268 files; packaged `lib/client.js` **827,325 bytes**, sha256 `C433ED00120DD5C78DCD7CB336B3C7E4F877187F50ECB5B39F4FDF2ADBC85D10`. The isolated host was started with the updated `start-isolated-web.ps1` fallback to `resources\app.asar\node_modules\@deepseek-ai\dsh\lib\bin.js`; installed plugin version reports `0.4.0-beta.67`.
 
 - `npm run test:isolated` — **PASS** (exit 0) on fresh home `<temp>\dsh-sg-e2e-20261117-154142` (port 4431): narrow matrix **30 pass / 0 skip / 0 failure**, **71 screenshots**, preview geometry dialog **560×560**, narrow sidebar **256px**, body scroll **3659>466**, row gaps **[0,0,0]**. The Desktop 0.14.0 shell has an **8px** host inset (community 2.0.18 has 12px); the e2e now measures that inset instead of hard-coding 12 and accepts the 300px Tier D title staying expanded because its measured title box lands in the documented 42–50px hysteresis band. Default-off organize still produces expected `403 organize-disabled` console lines for `/organize/status`; they are not page errors and did not fail the suite.
 - `npm run test:ui-browser` — **PASS** (exit 0) on a second fresh home `<temp>\dsh-sg-e2e-20261117-154430` (port 4432): `UI_RUNTIME {"bundleEntries":1,"executedBytes":3378425,"sourceBytes":3378425,"executedRatio":1}`; coverage JSON `pageErrors: []`. No screenshots in this spec.
@@ -698,16 +698,16 @@ cells remain historical through `.61` (no official `.62` run).
 
 ## Not verified
 
-- **`.67` user desktop acceptance is not claimed.** The A+ evidence above
-  (2026-11-17) is an agent debug run at the user's explicit authorization for
-  `test:isolated` and `test:ui-browser`, not a user run; the user's own desktop
-  steps (spec §6.2) have not been run for `.67`. The latest user desktop
-  acceptance remains the 2026-11-15 run of the `.66` behavior. The latest
-  published release is `v0.4.0-beta.66` (2026-11-16; GitHub Release plus npm
-  `latest`); `.67` is a local batch with no tag or Release of its own.
-- **`.67` locale gates were not run.** `test:locale-pack` and
-  `test:all-locales` were not run for this batch (no locale resource changed);
-  both must pass before a release, and the `.67` A+ block above claims neither.
+- **`.67` official-host A+ O and user desktop acceptance are unverified.**
+  The November 17 isolated A+ runs and November 19 T6 installed-host runs
+  were agent-run community-host checks on different packs, not user runs.
+  The latest user desktop acceptance remains the 2026-11-15 `.66` run; the
+  latest published release is `v0.4.0-beta.66` (2026-11-16). `.67` has no tag
+  or Release of its own.
+- **A full `.67` organizer locale sweep is unverified.** The November 19
+  community locale-pack PASS and all-locales PASS 23/23 cover ordinary plugin
+  surfaces with organize off. The separate synthetic organizer browser test
+  samples Arabic RTL, not every organizer locale or a native desktop.
 - **`.66` has release-lane real-runtime evidence; no fresh user desktop
   acceptance after Step 14.** The two fresh-home lanes above (`test:isolated`;
   `test:locale-pack` + `test:all-locales`) are agent debug runs at the user's
@@ -741,9 +741,10 @@ cells remain historical through `.61` (no official `.62` run).
 - The profile two-window active/`profile-changed` path has community A+ C
   (`.62`) and official A+ O (`.60`/`.61`, one context, two pages); a
   cross-desktop or cross-process multi-window run is still not recorded.
-- Full A+ remains English-only; Japanese has the onboarding/dialog fixture.
-- All 19 packaged dictionaries have header/dialog/group-menu/settings smoke
-  coverage through `.62` (23 cases), not full-surface A+.
+- The default-language full A+ path is English; Japanese has a separate
+  onboarding/dialog fixture. The `.67` November 19 community locale sweep
+  passed 23 language/alias cases for ordinary UI surfaces, not full-surface
+  A+ in every locale. The `.62` table above remains historical evidence.
 - No native/client visual pass beyond ru/hi/ar narrow-sidebar screenshots; the
   `.62` archived-group dimming and disabled-`+` effective opacity (~.28) still
   need a real-desktop visual check (the 2026-11-11 user desktop acceptance
