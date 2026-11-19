@@ -16,7 +16,7 @@
  * route layer only has to serialize them.
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
 import { buildApplyPlan } from '../core/organize-apply.js'
 import { TIME_BUCKETS } from '../core/organize-candidates.js'
 import { sumEstimate } from '../core/organize-estimate.js'
@@ -43,6 +43,18 @@ const ZERO_ESTIMATE = Object.freeze({ calls: 0, inputTokens: 0, outputTokens: 0,
 const MAX_RUN_CACHES = 5
 
 const TIME_BUCKET_NAMES = new Set(TIME_BUCKETS)
+
+// A plan keeps only a nonce for allocation. Equivalent normalized, legalized
+// targets get the same opaque ID regardless of refs, membership or retry order.
+// Probe a bounded sequence against IDs occupied by the base and this candidate.
+const allocateApplyGroupId = (nonce, { name, parentId }, occupied) => {
+  for (let attempt = 0; attempt < 32; attempt += 1) {
+    const hash = createHmac('sha256', nonce).update(JSON.stringify([name, parentId, attempt])).digest('hex')
+    const id = `g-${hash.slice(0, 12)}`
+    if (!occupied.has(id)) return id
+  }
+  throw new Error('organize group ID allocation exhausted')
+}
 
 const coded = (status, code, extra = {}) =>
   Object.assign(new Error(extra.message ?? code), { status, code }, extra)
@@ -652,8 +664,7 @@ export const createOrganizeService = ({
           sessions: snapshot.candidates.map(({ id, title, fingerprint }) => ({ id, title, fingerprint })),
         },
         sessionIds: new Set(snapshot.candidates.map(({ id }) => id)),
-        // First apply fixes the random group IDs across candidate replays.
-        response: null,
+        groupIdNonce: randomUUID(),
       },
     })
     return result
@@ -739,17 +750,22 @@ export const createOrganizeService = ({
     }
     await readApplyBaseline(body, record)
     assertFresh()
-    // Replay: the same planId + baseRevision returns the very first generated
-    // document, so its random group ids never change under a retrying client.
-    if (record.response !== null) return publish(record.response)
-    // Applying a finished explicit plan reconciles documents, not models.
+    // Even an exact retry reconciles native state and the submitted choices.
+    // Do the final asynchronous baseline read before sampling native metadata.
     const probe = record.explicitModel ? await enumerator.probe({ model: null }) : undefined
-    const snapshot = await enumerator.enumerate({ mode: record.snapshot.mode, probe })
-    const current = await readApplyBaseline(body, record)
+    let current
+    const snapshot = await enumerator.enumerate({
+      mode: record.snapshot.mode,
+      profileId: record.profileId,
+      probe,
+      beforeMetadata: async () => {
+        current = await readApplyBaseline(body, record)
+        assertFresh()
+      },
+    })
     assertFresh()
     if (!snapshot.available) throw unavailable(snapshot.reason)
-    if (snapshot.profileId !== record.profileId || snapshot.docRevision !== current.revision) throw stale(current.revision)
-    if (record.response !== null) return publish(record.response)
+    if (snapshot.docRevision !== current.revision) throw stale(current.revision)
     // R8: the request is intersected with the plan snapshot. A session the plan
     // never saw cannot be written even if the body invents it.
     const known = record.sessionIds
@@ -776,6 +792,7 @@ export const createOrganizeService = ({
       assignments,
       allowChanged: body.allowChanged,
       reconcile: reconciliation,
+      allocateGroupId: (target, occupied) => allocateApplyGroupId(record.groupIdNonce, target, occupied),
     })
     assertCandidateDoc({ before: current.doc, next: built.doc, docRevision: current.revision })
     const response = {
@@ -788,7 +805,6 @@ export const createOrganizeService = ({
       warnings: built.warnings,
     }
     assertFresh()
-    record.response = response
     return publish(response)
   }
 

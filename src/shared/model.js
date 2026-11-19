@@ -146,14 +146,14 @@ const insertGroupAt = (doc, group, index) => {
   doc.groups.splice(doc.groups.indexOf(siblings[at]), 0, group)
 }
 
-export const createGroup = (doc, { name, icon = DEFAULT_NEW_GROUP_ICON, color = DEFAULT_GROUP_COLOR, colorHex, parentId = null, index } = {}) => {
+export const createGroup = (doc, { name, icon = DEFAULT_NEW_GROUP_ICON, color = DEFAULT_GROUP_COLOR, colorHex, parentId = null, index } = {}, id = newGroupId()) => {
   const next = cloneDoc(doc)
   const cleanName = normalizeName(name)
   if (parentId !== null && !findGroup(next, parentId)) throw new Error('parent-not-found')
   if (parentId !== null && groupDepth(next, parentId) >= MAX_DEPTH) throw new Error('depth-exceeded')
   const hex = colorHex === undefined ? null : normalizeColorHex(colorHex)
   const group = {
-    id: newGroupId(),
+    id,
     name: cleanName,
     icon: normalizeIcon(icon),
     color: normalizeColor(color),

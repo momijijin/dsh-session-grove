@@ -153,9 +153,9 @@ export const createOrganizeEnumerator = ({ profileManager, getService } = {}) =>
   }
 
   /**
-   * @param {{mode?: 'quick'|'deep', hint?: object, probe?: object, signal?: AbortSignal, profileId?: string}} options
+   * @param {{mode?: 'quick'|'deep', hint?: object, probe?: object, signal?: AbortSignal, profileId?: string, beforeMetadata?: () => Promise<void>}} options
    */
-  const enumerate = async ({ mode = 'quick', hint = {}, probe: knownProbe, signal, profileId: pinnedProfileId } = {}) => {
+  const enumerate = async ({ mode = 'quick', hint = {}, probe: knownProbe, signal, profileId: pinnedProfileId, beforeMetadata } = {}) => {
     signal?.throwIfAborted()
     const capability = knownProbe ?? (await probeOrganize(getService))
     signal?.throwIfAborted()
@@ -197,38 +197,25 @@ export const createOrganizeEnumerator = ({ profileManager, getService } = {}) =>
         all: new Map(),
       }
     }
-    let archivedIds
-    try {
-      archivedIds = serviceOf(getService, 'workspaceRegistry')?.archivedSessionIds
-    } catch {
-      archivedIds = undefined
-    }
-    if (!Array.isArray(archivedIds)) {
-      // Fail closed: treating a missing registry as "no archived sessions"
-      // would silently re-organize archived conversations (spec §3.2/§3.16).
-      return {
-        available: false,
-        reason: 'no-registry',
-        model: capability.model,
-        profileId,
-        doc,
-        docRevision,
-        counts: null,
-        candidates: [],
-        all: new Map(),
-      }
-    }
     let records
     try {
       records = await serviceOf(getService, 'sessionQuery')?.listSessions?.()
     } catch {
       records = null
     }
+    if (beforeMetadata) await beforeMetadata()
     signal?.throwIfAborted()
-    if (!Array.isArray(records)) {
+    let archivedIds
+    try {
+      archivedIds = serviceOf(getService, 'workspaceRegistry')?.archivedSessionIds
+    } catch {
+      archivedIds = undefined
+    }
+    if (!Array.isArray(archivedIds) || !Array.isArray(records)) {
+      // Fail closed: a missing registry must not look like an empty archive.
       return {
         available: false,
-        reason: 'no-query',
+        reason: !Array.isArray(archivedIds) ? 'no-registry' : 'no-query',
         model: capability.model,
         profileId,
         doc,

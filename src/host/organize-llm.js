@@ -134,7 +134,8 @@ const isTerminal = (error) => TERMINAL_REASONS.has(error?.reason)
 
 /** A provider abort may consume a summary retry; a cancelled signal never may. */
 const isRetryable = (error, signal, phase) =>
-  !signal?.aborted && error?.code === 'organize-llm-failed' && !isTerminal(error) && error.reason !== 'format'
+  !signal?.aborted && error?.code === 'organize-llm-failed' && !isTerminal(error)
+  && error.reason !== 'format' && error.reason !== 'truncated'
   && (error.reason !== 'aborted' || phase === 'summary')
 
 /**
@@ -517,9 +518,15 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
       }
       target = probe.model
     }
-    const deadline = Number.isFinite(deadlineMs) ? deadlineMs : ORGANIZE_QUICK_DEADLINE_MS
-    const timeout = AbortSignal.timeout(Math.max(1, deadline))
+    const deadline = Math.max(1, Number.isFinite(deadlineMs) ? deadlineMs : ORGANIZE_QUICK_DEADLINE_MS)
+    const expiresAt = performance.now() + deadline
+    const timeout = AbortSignal.timeout(deadline)
     const combined = signal === undefined || signal === null ? timeout : AbortSignal.any([signal, timeout])
+    // A provider may drain before the event loop delivers the timer callback.
+    const overdue = () => timeout.aborted || performance.now() >= expiresAt
+    const stopped = (expired = overdue()) => signal?.aborted
+      ? fail('aborted', 'the run was cancelled')
+      : expired ? fail('timeout', 'the model call timed out') : null
     const config = {
       provider: target.provider,
       model: target.model,
@@ -540,14 +547,15 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     try {
       prepared = await prepare(target.explicit !== true)
     } catch (error) {
+      const stop = stopped()
+      if (stop) throw stop
       if (target.explicit !== true && error?.code === 'UNSUPPORTED_REASONING_EFFORT') {
         // Legacy route only: omit the unsupported low effort, but recheck
         // the complete request using the replacement handle's metadata.
         try {
-          combined.throwIfAborted()
           prepared = await prepare(false)
         } catch (fallbackError) {
-          throw mapThrown(fallbackError, { signal })
+          throw stopped() ?? mapThrown(fallbackError, { signal })
         }
       } else {
         throw mapThrown(error, { signal })
@@ -569,7 +577,8 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     // into a retryable transport failure or open a stream on a stopped signal.
     const verify = await assertCurrent?.()
     if (typeof verify === 'function') verify()
-    if (combined.aborted) throw mapThrown(combined.reason, { signal })
+    const beforeDispatch = stopped()
+    if (beforeDispatch) throw beforeDispatch
     onDispatch?.(fit) // synchronous reservation, without counting as reported usage
     const startedAt = Date.now()
     try {
@@ -589,11 +598,12 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     } catch (error) {
       problem = mapThrown(error, { signal })
     }
+    const expiredAtSettlement = overdue()
     const report = usage.report()
     onAttempt?.(report)
     emitLog({ phase, runId, event: 'stream-settled', elapsedMs: Math.max(0, Date.now() - startedAt), usage: report })
-    if (problem) throw withCounters(problem, report, 1)
-    if (signal?.aborted) throw withCounters(fail('aborted', 'the run was cancelled'), report, 1)
+    const stop = stopped(expiredAtSettlement) ?? problem
+    if (stop) throw withCounters(stop, report, 1)
     if (finish === null) throw withCounters(fail('empty', 'the model reply ended without a finish reason'), report, 1)
     const kind = finish.kind
     if (kind === 'max-tokens') return withCounters({ text, finish: 'max-tokens' }, report, 1)
@@ -615,7 +625,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     if (result.finish !== 'max-tokens') return result
     // More output was not reserved. Do not buy a larger attempt, or repeat
     // the same truncated request with the same cap.
-    const error = fail('format', 'the model reply was truncated at the organize output limit')
+    const error = fail('truncated', 'the model reply was truncated at the organize output limit')
     error.truncated = true
     error.finish = 'max-tokens'
     throw withCounters(error, result.usage, result.calls)

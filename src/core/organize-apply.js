@@ -14,7 +14,7 @@
  * - `applied`: `[{ sessionId, groupId }]`; `skipped`: `[{ sessionId, reason }]`
  */
 import { effectiveArchived } from '../shared/archive.js'
-import { assignSession, createGroup, findGroup } from '../shared/model.js'
+import { assignSession, createGroup, findGroup, newGroupId } from '../shared/model.js'
 import { legalizeParents, mergeDuplicateGroups } from './organize-plan.js'
 
 const EMPTY_DOC = Object.freeze({ version: 1, revision: 0, groups: [], ungrouped: [] })
@@ -45,6 +45,7 @@ const buildApplyPlan = ({
   assignments,
   allowChanged,
   reconcile,
+  allocateGroupId,
 } = {}) => {
   const baseDoc = asDoc(doc)
   const reconciliation = reconcile && typeof reconcile === 'object' ? reconcile : {}
@@ -146,10 +147,11 @@ const buildApplyPlan = ({
   const createdIds = new Map()
   for (const group of survivors) {
     if (!createdRefs.has(group.ref)) continue
-    const before = new Set(nextDoc.groups.map((item) => item.id))
-    nextDoc = createGroup(nextDoc, { name: group.name, parentId: group.parentId })
-    const created = nextDoc.groups.find((item) => !before.has(item.id))
-    createdIds.set(group.ref, created.id)
+    const { name, parentId } = group
+    const id = allocateGroupId?.({ name, parentId }, existingIds) ?? newGroupId()
+    nextDoc = createGroup(nextDoc, { name, parentId }, id)
+    existingIds.add(id)
+    createdIds.set(group.ref, id)
   }
 
   const applied = []
