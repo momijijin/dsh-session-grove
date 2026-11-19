@@ -469,6 +469,96 @@ test('mounted Apply separates cap-equivalent new names by legalized parent', asy
   assert.deepEqual(await fs.readFile(host.temp.filePath), before)
 })
 
+test('mounted Apply reuses an eligible stored sibling for a cap-only alias', async (t) => {
+  const storedName = 'a'.repeat(79)
+  const parent = { id: 'g-parent', name: 'Parent', icon: 'folder', parentId: null, sessionIds: [] }
+  const existing = { id: 'g-existing', name: storedName, icon: 'folder', parentId: 'g-parent', sessionIds: [] }
+  const sessions = ['s-1', 's-2', 's-3', 's-4'].map((id) => session(id))
+  const host = await makeMounted({ extraGroups: [parent, existing], sessions })
+  t.after(host.cleanup)
+  const plan = await planQuick(host)
+  assert.equal(plan.res.statusCode, 200)
+  const long = { ref: 'long', name: storedName + ' b', parentId: 'g-parent' }
+  const short = { ref: 'short', name: storedName, parentId: 'g-parent' }
+  const before = await fs.readFile(host.temp.filePath)
+  const counters = { ...host.world.counters }
+  const apply = async (groups, refs) => {
+    const { res, json } = await post(host.mounted, ORGANIZE_APPLY_PATH, applyBody(plan.json.planId, {
+      groups, assignments: refs.map((ref, index) => ({ sessionId: sessions[index].id, target: { kind: 'new', ref } })),
+    }))
+    assert.equal(res.statusCode, 200)
+    assert.equal(json.baseRevision, 1)
+    assert.deepEqual(json.skipped, [])
+    return json
+  }
+  const assertExisting = (result, ids) => {
+    assert.deepEqual(result.applied, ids.map((sessionId) => ({ sessionId, groupId: 'g-existing' })))
+    assert.deepEqual(result.groups, [])
+    assert.equal(result.doc.groups.length, 3)
+    assert.deepEqual(result.doc.groups.find(({ id }) => id === 'g-existing').sessionIds, ids)
+  }
+  const longOnly = await apply([long], ['long'])
+  const shortOnly = await apply([short], ['short'])
+  for (const result of [longOnly, shortOnly]) assertExisting(result, ['s-1'])
+  assert.deepEqual(longOnly.doc, shortOnly.doc)
+  assert.deepEqual(await apply([long], ['long']), longOnly)
+
+  const mixed = await apply([long, short, { ...long, ref: 'long-alias' }, { ...short, ref: 'short-alias' }],
+    ['long', 'short', 'long-alias', 'short-alias'])
+  assertExisting(mixed, sessions.map(({ id }) => id))
+
+  const collision = await apply([long, { ref: 'g-existing', name: 'New destination', parentId: null }], ['long', 'g-existing'])
+  const unrelated = collision.doc.groups.find(({ name }) => name === 'New destination')
+  assert.notEqual(unrelated.id, 'g-existing')
+  assert.deepEqual(collision.applied, [{ sessionId: 's-1', groupId: 'g-existing' }, { sessionId: 's-2', groupId: unrelated.id }])
+
+  const rootLong = { ...long, parentId: null }
+  const otherParent = await apply([rootLong], ['long'])
+  const root = otherParent.doc.groups.find(({ name, parentId }) => name === storedName && parentId === null)
+  assert.notEqual(root.id, 'g-existing')
+  assert.deepEqual(otherParent.applied, [{ sessionId: 's-1', groupId: root.id }])
+  assert.deepEqual(otherParent.doc.groups.find(({ id }) => id === 'g-existing').sessionIds, [])
+  assert.deepEqual(await apply([rootLong], ['long']), otherParent)
+  assertExisting(await apply([{ ...short, parentId: null }], ['short']), ['s-1'])
+
+  assert.deepEqual(host.world.counters, { ...counters, listSessions: counters.listSessions + 8 })
+  assert.equal(host.commits.count, 0)
+  assert.deepEqual(await fs.readFile(host.temp.filePath), before)
+})
+
+for (const archivedByParent of [false, true]) {
+  test(`mounted Apply excludes a cap-equivalent ${archivedByParent ? 'effectively archived' : 'archived'} target`, async (t) => {
+    const storedName = 'a'.repeat(79)
+    const parent = { id: 'g-parent', name: 'Parent', icon: 'folder', parentId: null, sessionIds: [], archived: archivedByParent }
+    const existing = { id: 'g-existing', name: storedName, icon: 'folder', parentId: 'g-parent', sessionIds: [], archived: !archivedByParent }
+    const host = await makeMounted({ extraGroups: [parent, existing] })
+    t.after(host.cleanup)
+    const plan = await planQuick(host)
+    assert.equal(plan.res.statusCode, 200)
+    const before = await fs.readFile(host.temp.filePath)
+    const counters = { ...host.world.counters }
+    const apply = async (name) => {
+      const { res, json } = await post(host.mounted, ORGANIZE_APPLY_PATH, applyBody(plan.json.planId, { groups: [{ ref: 'n1', name, parentId: 'g-parent' }] }))
+      assert.equal(res.statusCode, 200)
+      assert.deepEqual(json.skipped, [])
+      assert.equal(findArchiveViolation(host.baseDoc, json.doc), null)
+      assert.deepEqual(json.doc.groups.find(({ id }) => id === 'g-existing').sessionIds, [])
+      assert.equal(json.applied.length, 2)
+      assert.ok(json.applied.every(({ groupId }) => groupId !== 'g-existing'))
+      assert.deepEqual(json.groups, [{ ref: 'n1', name: storedName, parentId: archivedByParent ? null : 'g-parent', sessionIds: ['s-1', 's-2'] }])
+      return json
+    }
+    const longOnly = await apply(storedName + ' b')
+    const shortOnly = await apply(storedName)
+    assert.deepEqual(longOnly.doc, shortOnly.doc)
+    assert.deepEqual(longOnly.applied, shortOnly.applied)
+    assert.ok(shortOnly.warnings.some(({ code }) => code === 'archived-skip'))
+    assert.deepEqual(host.world.counters, { ...counters, listSessions: counters.listSessions + 2 })
+    assert.equal(host.commits.count, 0)
+    assert.deepEqual(await fs.readFile(host.temp.filePath), before)
+  })
+}
+
 test('same-revision exact deep Apply sees archive, title and content changes', async (t) => {
   const host = await makeMounted({ sessions: ['s-1', 's-2', 's-3', 's-4'].map((id) => session(id)) })
   t.after(host.cleanup)
