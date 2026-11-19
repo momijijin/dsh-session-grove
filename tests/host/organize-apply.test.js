@@ -10,18 +10,20 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { buildApplyPlan } from '../../src/core/organize-apply.js'
 import { reconcile } from '../../src/core/organize-reconcile.js'
 import {
   ORGANIZE_APPLY_PATH,
   ORGANIZE_CANCEL_PATH,
-  ORGANIZE_PLAN_PATH,
+  COMMIT_PATH,
 } from '../../src/host/constants.js'
 import { SUMMARY_SYSTEM_PROMPT } from '../../src/host/organize-llm.js'
 import { assertCandidateDoc } from '../../src/host/organize-service.js'
 import { findArchiveViolation } from '../../src/shared/archive.js'
 import { validateDoc } from '../../src/shared/model.js'
-import { makeRequest, makeTempStore, mountRoutes } from './helpers.js'
+import { createTestProfileManager, getOrganizeRun, makeRequest, makeTempProfileHome, makeTempStore, mountRoutes, organizePaths, PROFILE_ID, runOrganize } from './helpers.js'
 
 const NOW = 1_800_000_000_000
 const openConnection = () => ({ requestRejection: () => undefined })
@@ -82,6 +84,7 @@ const projectionOf = (entry) => {
 /** Scripted LLM: summaries for the deep phase, one new group for the cluster. */
 const makeFakeLlm = (world) => {
   const fake = {
+    resolveModelInfo: async () => ({}),
     listProviders: () => [{ id: 'prov', name: 'Prov' }],
     listModels: async () => [{ provider: 'prov', id: 'model', name: 'Model' }],
     prepareCall: async (config, signal, configure) => {
@@ -243,7 +246,7 @@ const makeMounted = async (options = {}) => {
 }
 
 const planQuick = (host, overrides = {}) =>
-  post(host.mounted, ORGANIZE_PLAN_PATH, {
+  runOrganize(host.mounted, {
     profileId: 'default',
     mode: 'quick',
     logic: { preset: 'topic', text: '' },
@@ -252,7 +255,7 @@ const planQuick = (host, overrides = {}) =>
   })
 
 const planDeep = (host, overrides = {}) =>
-  post(host.mounted, ORGANIZE_PLAN_PATH, {
+  runOrganize(host.mounted, {
     profileId: 'default',
     mode: 'deep',
     logic: { preset: 'topic', text: '' },
@@ -375,15 +378,200 @@ test('an unknown planId answers organize-plan-expired', async (t) => {
   assert.equal(json.code, 'organize-plan-expired')
 })
 
-test('cancel drops the plan so a later apply answers organize-plan-expired', async (t) => {
+test('legacy cancel cannot drop a ready plan; release revokes application', async (t) => {
   const host = await makeMounted()
   t.after(host.cleanup)
   const plan = await planQuick(host)
   const cancelled = await post(host.mounted, ORGANIZE_CANCEL_PATH, { planId: plan.json.planId })
   assert.deepEqual(cancelled.json, { ok: true })
+  assert.equal((await post(host.mounted, ORGANIZE_APPLY_PATH, applyBody(plan.json.planId))).res.statusCode, 200)
+  const released = await post(host.mounted, ORGANIZE_CANCEL_PATH, { profileId: 'default', runId: plan.json.runId, action: 'release' })
+  assert.equal(released.json.run.state, 'closed')
   const { res, json } = await post(host.mounted, ORGANIZE_APPLY_PATH, applyBody(plan.json.planId))
   assert.equal(res.statusCode, 409)
   assert.equal(json.code, 'organize-plan-expired')
+})
+
+for (const firstRead of ['apply', 'result']) {
+  test(`${firstRead} latches observed expiry even if the wall clock rolls back`, async (t) => {
+    const host = await makeMounted()
+    t.after(host.cleanup)
+    const plan = await planQuick(host)
+    const query = { profileId: 'default', runId: plan.json.runId }
+    const apply = () => post(host.mounted, ORGANIZE_APPLY_PATH, applyBody(plan.json.planId))
+    const result = () => getOrganizeRun(host.mounted, organizePaths.result, query)
+    const status = await getOrganizeRun(host.mounted, organizePaths.status, query)
+    assert.equal(status.json.run.expiresAt, NOW + 15 * 60 * 1000)
+    host.world.clock.value = status.json.run.expiresAt
+    assert.equal((await (firstRead === 'apply' ? apply() : result())).json.code, 'organize-plan-expired')
+    host.world.clock.value = NOW
+    assert.equal((await result()).json.code, 'organize-plan-expired')
+    assert.equal((await apply()).json.code, 'organize-plan-expired')
+    assert.equal(host.commits.count, 0)
+  })
+}
+
+for (const gate of ['document peek after capture', 'final active profile check']) {
+  test(`managed commit during ${gate} prevents a stale candidate replay`, async (t) => {
+    const home = await makeTempProfileHome()
+    const manager = createTestProfileManager(home)
+    // Use an independent managed writer instance, not the reader's object.
+    const writer = createTestProfileManager(home)
+    const world = makeWorld()
+    const mounted = await mountRoutes({ profileManager: manager, connection: openConnection(),
+      services: makeServices(world, makeFakeLlm(world)), organizeEnabled: true })
+    const writerMount = await mountRoutes({ profileManager: writer, connection: openConnection() })
+    t.after(async () => { await mounted.cleanup(); await writerMount.cleanup(); await home.cleanup() })
+    const commit = (baseRevision, doc) => post(writerMount, COMMIT_PATH, { baseRevision, doc, profileId: 'default' })
+    const base = { version: 1, groups: [], ungrouped: [] }
+    assert.equal((await commit(0, base)).res.statusCode, 200)
+    const plan = await planQuick({ mounted })
+    const apply = () => post(mounted, ORGANIZE_APPLY_PATH, applyBody(plan.json.planId))
+    const warm = await apply()
+    assert.equal(warm.res.statusCode, 200)
+    assert.equal((await manager.peekFor('default')).revision, 1)
+
+    const captured = Promise.withResolvers()
+    const released = Promise.withResolvers()
+    if (gate === 'document peek after capture') {
+      const peek = manager.peekFor
+      manager.peekFor = async (id) => {
+        const snapshot = await peek(id)
+        captured.resolve()
+        await released.promise
+        return snapshot
+      }
+    } else {
+      const active = manager.activeId
+      let reads = 0
+      manager.activeId = async () => {
+        const id = await active()
+        if (++reads === 2) { captured.resolve(); await released.promise }
+        return id
+      }
+    }
+    const replay = apply()
+    try {
+      // Don't leave a blocked fixture if the handler failed before the barrier.
+      assert.equal(await Promise.race([captured.promise.then(() => true), replay.then(() => false)]), true)
+      const winning = await commit(1, { ...base, ungrouped: ['managed'] })
+      assert.equal(winning.res.statusCode, 200)
+      assert.equal(winning.json.revision, 2)
+    } finally {
+      released.resolve()
+    }
+    const stale = await replay
+    const rejected = await commit(warm.json.baseRevision, warm.json.doc)
+    assert.equal(rejected.res.statusCode, 409, 'existing CAS rejects the already issued candidate')
+    assert.equal(rejected.json.code, 'conflict')
+    assert.deepEqual((await writer.peekFor('default')).doc.ungrouped, ['managed'])
+    assert.equal(stale.res.statusCode, 409)
+    assert.equal(stale.json.code, 'organize-stale')
+    assert.equal('doc' in stale.json, false)
+  })
+}
+
+test('result rejects an overlapping managed profile switch even after the same profile is active again', async (t) => {
+  const home = await makeTempProfileHome()
+  const manager = createTestProfileManager(home)
+  const writer = createTestProfileManager(home)
+  const world = makeWorld()
+  await manager.storeFor('default').commit(0, { version: 1, groups: [], ungrouped: [] })
+  assert.equal((await writer.registry.createProfile({ baseRevision: 0, id: PROFILE_ID, name: 'Other' })).kind, 'ok')
+  assert.equal((await writer.registry.activateProfile({ id: 'default', expectedRegistryRevision: 1 })).kind, 'ok')
+  const mounted = await mountRoutes({ profileManager: manager, connection: openConnection(),
+    services: makeServices(world, makeFakeLlm(world)), organizeEnabled: true })
+  t.after(async () => { await mounted.cleanup(); await home.cleanup() })
+  const plan = await planQuick({ mounted })
+  assert.equal(plan.res.statusCode, 200)
+  const captured = Promise.withResolvers()
+  const unblock = Promise.withResolvers()
+  const activeId = manager.activeId
+  manager.activeId = async () => {
+    const id = await activeId()
+    captured.resolve()
+    await unblock.promise
+    return id
+  }
+  const result = getOrganizeRun(mounted, organizePaths.result, { profileId: 'default', runId: plan.json.runId })
+  try {
+    assert.equal(await Promise.race([captured.promise.then(() => true), result.then(() => false)]), true)
+    assert.equal((await writer.registry.activateProfile({ id: PROFILE_ID, expectedRegistryRevision: 2 })).kind, 'ok')
+    assert.equal((await writer.registry.activateProfile({ id: 'default', expectedRegistryRevision: 3 })).kind, 'ok')
+  } finally {
+    unblock.resolve()
+  }
+  const response = await result
+  assert.equal(response.res.statusCode, 409)
+  assert.equal(response.json.code, 'organize-stale')
+  assert.equal('planId' in response.json, false)
+})
+
+test('result fails closed while a managed CAS is still in flight and has not changed the visible revision', async (t) => {
+  const host = await makeMounted()
+  t.after(host.cleanup)
+  const plan = await planQuick(host)
+  assert.equal(plan.res.statusCode, 200)
+  const entered = Promise.withResolvers()
+  const unblock = Promise.withResolvers()
+  const rename = fs.rename
+  t.mock.method(fs, 'rename', async (from, to) => {
+    if (to === host.temp.filePath) { entered.resolve(); await unblock.promise }
+    return rename(from, to)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const writing = post(host.mounted, COMMIT_PATH, { profileId: 'default', baseRevision: 1, doc: host.baseDoc })
+  try {
+    assert.equal(await Promise.race([entered.promise.then(() => true), writing.then(() => false)]), true)
+    assert.equal((await host.store.peek()).revision, 1)
+    const response = await getOrganizeRun(host.mounted, organizePaths.result, { profileId: 'default', runId: plan.json.runId })
+    assert.equal(response.res.statusCode, 409)
+    assert.equal(response.json.code, 'organize-stale')
+    assert.equal('planId' in response.json, false)
+  } finally {
+    unblock.resolve()
+    assert.equal((await writing).res.statusCode, 200)
+  }
+})
+
+test('a managed commit during the final baseline prevents ready activation', async (t) => {
+  const home = await makeTempProfileHome()
+  const manager = createTestProfileManager(home)
+  const writer = createTestProfileManager(home)
+  const world = makeWorld()
+  const base = { version: 1, groups: [], ungrouped: [] }
+  await manager.storeFor('default').commit(0, base)
+  const mounted = await mountRoutes({ profileManager: manager, connection: openConnection(),
+    services: makeServices(world, makeFakeLlm(world)), organizeEnabled: true })
+  t.after(async () => { await mounted.cleanup(); await home.cleanup() })
+  const captured = Promise.withResolvers()
+  const unblock = Promise.withResolvers()
+  const query = { profileId: 'default', runId: 'stale-before-ready' }
+  const peek = manager.peekFor
+  let validationReads = 0
+  manager.peekFor = async (id) => {
+    const snapshot = await peek(id)
+    const status = await getOrganizeRun(mounted, organizePaths.status, query)
+    if (status.json.run?.stage === 'validate' && ++validationReads === 2) {
+      captured.resolve()
+      await unblock.promise
+    }
+    return snapshot
+  }
+  const running = planQuick({ mounted }, query)
+  try {
+    assert.equal(await Promise.race([captured.promise.then(() => true), running.then(() => false)]), true)
+    assert.equal((await writer.storeFor('default').commit(1, { ...base, ungrouped: ['winning'] })).kind, 'ok')
+  } finally {
+    unblock.resolve()
+  }
+  await running
+  const settled = await getOrganizeRun(mounted, organizePaths.status, query)
+  assert.equal(settled.json.run.state, 'failed')
+  assert.equal(settled.json.run.error.code, 'organize-stale')
+  assert.equal((await getOrganizeRun(mounted, organizePaths.result, query)).json.code, 'organize-run-not-ready')
+  assert.equal(world.counters.streams, 1)
 })
 
 /* --------------------------------------------------- forged-body guard (R8) */

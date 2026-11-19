@@ -32,6 +32,7 @@ import { repairManagedSkill } from './skill-install.js'
 import { registerSessionRoutes } from './session-routes.js'
 import { registerControlRoutes } from './control-routes.js'
 import { registerOrganizeRoutes } from './organize-routes.js'
+import { projectOrganizeEvent } from './organize-run-diagnostics.js'
 import { registerProfileRoutes } from './profile-routes.js'
 import { COMMIT_PATH, DEBUG_PATH, DIAGNOSTICS_PATH, LOAD_PATH, MAX_BODY_BYTES, MAX_CONTROL_BODY_BYTES, MAX_DIAGNOSTICS_BODY_BYTES, MAX_DIAGNOSTICS_FILE_BYTES, MAX_ORGANIZE_LOG_FILE_BYTES, MAX_PERF_BODY_BYTES, MAX_PERF_FILE_BYTES, ORGANIZE_LOG_FILE_NAME, PERF_PATH, SKILL_REPAIR_PATH, DEFAULT_PROFILE_ID } from './constants.js'
 import { fenceRequest, probeConnection } from './fence.js'
@@ -102,12 +103,14 @@ export const registerRoutes = (ctx, store, options = {}) => {
   // Auto-organize run log: always-on metadata, independent from the opt-in drag
   // diagnostics. One bounded NDJSON file next to the record; no prompt or reply
   // text is ever written, only phase/attempt/timing/parse-shape fields.
-  const organizeLogFilePath =
-    diagnosticsFilePath === null ? null : join(dirname(diagnosticsFilePath), ORGANIZE_LOG_FILE_NAME)
+  const organizeStorageDir = profileManager.storageDir ?? (diagnosticsFilePath === null ? null : dirname(diagnosticsFilePath))
+  const organizeLogFilePath = organizeStorageDir === null ? null : join(organizeStorageDir, ORGANIZE_LOG_FILE_NAME)
   const appendOrganizeLog = (event) => {
-    if (organizeLogFilePath === null || event === null || typeof event !== 'object') return
+    if (organizeLogFilePath === null) return
     try {
-      const line = JSON.stringify({ at: new Date().toISOString(), ...event })
+      const row = projectOrganizeEvent(event)
+      if (row === null) return
+      const line = JSON.stringify({ at: new Date().toISOString(), ...row })
       mkdirSync(dirname(organizeLogFilePath), { recursive: true })
       try {
         const info = statSync(organizeLogFilePath)
@@ -656,6 +659,7 @@ export const registerRoutes = (ctx, store, options = {}) => {
   const organizeRoutes = registerOrganizeRoutes({
     register,
     profileManager,
+    storageDir: organizeStorageDir,
     getService,
     organizeEnabled,
     fenceDenied,
@@ -794,6 +798,9 @@ const sessionRoutes = registerSessionRoutes({
       organizeRoutes.planPath,
       organizeRoutes.applyPath,
       organizeRoutes.cancelPath,
+      organizeRoutes.runStartPath,
+      organizeRoutes.runStatusPath,
+      organizeRoutes.runResultPath,
       ...(controlDoctorPath === null ? [] : [controlDoctorPath]),
       ...(controlStatePath === null ? [] : [controlStatePath, controlCatalogPath, controlResolvePath, controlPlanPath, controlApplyPath]),
       ...(sessionInspectPath === null ? [] : [sessionInspectPath, sessionRenamePath, sessionArchivePath]),

@@ -567,7 +567,8 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     // Preparation can yield: the coordinator must authorize the exact moment
     // this prompt leaves the host, on every attempt. Never map a guard error
     // into a retryable transport failure or open a stream on a stopped signal.
-    await assertCurrent?.()
+    const verify = await assertCurrent?.()
+    if (typeof verify === 'function') verify()
     if (combined.aborted) throw mapThrown(combined.reason, { signal })
     onDispatch?.(fit) // synchronous reservation, without counting as reported usage
     const startedAt = Date.now()

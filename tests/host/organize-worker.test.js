@@ -558,7 +558,10 @@ test('exposes normalization and cache boundaries', async () => {
   await assert.rejects(apply(result), { code: 'organize-plan-expired' })
   assert.throws(() => service.activatePlan(structuredClone(result), { readyAt: world.now, assertReady() {} }),
     { code: 'organize-plan-expired' })
-  const revoke = service.activatePlan(result, { readyAt: world.now, assertReady() {} })
+  const readyAt = world.now
+  const revoke = service.activatePlan(result, { readyAt, assertReady() {
+    if (world.now >= readyAt + ORGANIZE_PLAN_TTL_MS) throw coded('organize-plan-expired')
+  } })
   world.now += ORGANIZE_PLAN_TTL_MS - 1
   assert.equal((await apply(result)).ok, true, '15-minute lease begins at readiness, not capture')
   world.now += 1

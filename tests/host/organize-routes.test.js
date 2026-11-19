@@ -8,7 +8,8 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile, writeFile } from 'node:fs/promises'
+import fs, { readFile, readdir, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import {
   MAX_ORGANIZE_BODY_BYTES,
@@ -21,7 +22,10 @@ import {
 import { createOrganizeEnumerator } from '../../src/host/organize-enumerator.js'
 import { QUICK_SYSTEM_PROMPT } from '../../src/host/organize-llm.js'
 import { createOrganizeService } from '../../src/host/organize-service.js'
-import { makeRequest, makeTempStore, mountRoutes } from './helpers.js'
+import {
+  estimateOrganizeRun, getOrganizeRun, makeRequest, makeResponse, makeTempStore, mountRoutes, organizePaths,
+  postOrganize, runOrganize, waitOrganizeRun,
+} from './helpers.js'
 
 const openConnection = () => ({ requestRejection: () => undefined })
 
@@ -80,6 +84,7 @@ const projectionOf = (entry) => {
 const makeFakeLlm = (options = {}) => {
   const state = { prepares: [], streams: [] }
   const fake = {
+    resolveModelInfo: async () => ({}),
     listProviders: () => (options.providers === undefined ? [{ id: 'prov', name: 'Prov' }] : options.providers),
     listModels: async () =>
       options.models === undefined ? [{ provider: 'prov', id: 'model', name: 'Model' }] : options.models,
@@ -111,8 +116,9 @@ const makeFakeLlm = (options = {}) => {
                 ? summaryReply(input)
                 : assignAllReply(input, options)
           return (async function* stream() {
+            await options.beforeReply?.(streamOptions)
             yield { type: 'text-delta', index: 0, text }
-            yield { type: 'usage', usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } }
+            yield { type: 'usage', usage: options.usage ?? { inputTokens: 100, outputTokens: 20, totalTokens: 120 } }
             yield { type: 'finish', reason: { kind: 'stop' } }
           })()
         },
@@ -174,6 +180,7 @@ const makeServices = (options = {}) => {
       ? makeFakeLlm(options.llmOptions)
       : { fake: options.llm, state: { streams: [] } }
   const llm = llmBundle.fake
+  if (options.selection === null && options.llm === undefined) delete llm.resolveModelInfo
   const llmState = llmBundle.state
   const services = {
     llm,
@@ -299,6 +306,236 @@ const makeMounted = async (options = {}) => {
     },
   }
 }
+
+const admit = async (mounted, runId, overrides = {}) => {
+  const { res, json } = await estimateOrganizeRun(mounted, { runId, ...overrides })
+  assert.equal(res.statusCode, 200, JSON.stringify(json))
+  assert.equal(typeof json.admission?.token, 'string')
+  const input = { profileId: 'default', runId, ticket: json.admission.token, confirmDeep: false, allowOverLimit: false }
+  return { input, admission: json.admission }
+}
+
+const claimNames = async (host) => (await readdir(host.temp.storages)).filter((name) => name.startsWith('organize-run-claim-'))
+
+const remount = (host) => mountRoutes({
+  store: host.store, dir: host.temp.dir, filePath: host.temp.filePath,
+  connection: openConnection(), services: host.services, organizeEnabled: true, now: () => host.clock.value,
+})
+
+/* ------------------------------------------------------- lifecycle HTTP */
+
+test('old plan route cannot bill, regardless of the shape of its body', async (t) => {
+  const host = await makeMounted({ sessions: [session()] })
+  t.after(host.cleanup)
+  for (const req of [makeRequest({ method: 'POST', body: '<invalid>' }), makeRequest({ method: 'POST', headers: jsonHeaders, body: '{' }),
+    makeRequest({ method: 'POST', headers: jsonHeaders, body: JSON.stringify({ profileId: 'default', mode: 'quick', allowOverLimit: true }) })]) {
+    const response = await host.mounted.call(ORGANIZE_PLAN_PATH, req)
+    assert.equal(response.res.statusCode, 409)
+    assert.equal(response.json.code, 'organize-client-refresh-required')
+  }
+  assert.equal(host.llmState.streams.length, 0)
+})
+
+test('ack before model unblocks; same run across retry or windows; status and result do not run model or write group doc', async (t) => {
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const host = await makeMounted({ sessions: [session()], hostOptions: { llmOptions: {
+    beforeReply: () => { entered.resolve(); return release.promise },
+    usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+  } } })
+  t.after(async () => { release.resolve(); await host.cleanup() })
+  const { input } = await admit(host.mounted, 'http-ack')
+  const before = await readFile(host.temp.filePath)
+  const [a, b] = await Promise.all([postOrganize(host.mounted, organizePaths.start, input), postOrganize(host.mounted, organizePaths.start, input)])
+  assert.deepEqual([a.res.statusCode, b.res.statusCode], [202, 202])
+  assert.equal(a.json.run.runId, input.runId)
+  assert.deepEqual(a.json, b.json)
+  await entered.promise
+  const status = await getOrganizeRun(host.mounted, organizePaths.status, { profileId: 'default' })
+  assert.equal(status.json.run.state, 'running')
+  assert.equal((await getOrganizeRun(host.mounted, organizePaths.result, inputQuery(input))).json.code, 'organize-run-not-ready')
+  const competing = await admit(host.mounted, 'http-competing')
+  assert.equal((await postOrganize(host.mounted, organizePaths.start, competing.input)).json.code, 'organize-run-busy')
+  host.clock.value += 20 * 60 * 1000
+  release.resolve()
+  const ready = await waitOrganizeRun(host.mounted, inputQuery(input))
+  assert.equal(ready.json.run.state, 'ready')
+  assert.equal(ready.json.run.expiresAt, host.clock.value + 15 * 60 * 1000)
+  const counts = host.counters.listSessions
+  const first = await getOrganizeRun(host.mounted, organizePaths.result, inputQuery(input))
+  const again = await getOrganizeRun(host.mounted, organizePaths.result, inputQuery(input))
+  assert.equal(first.res.statusCode, 200)
+  assert.equal(typeof first.json.planId, 'string')
+  assert.deepEqual(first.json, again.json)
+  assert.deepEqual(first.json.usage, { calls: 1, inputTokens: 0, outputTokens: 0, totalTokens: 0, completeness: 'reported' })
+  assert.equal(host.llmState.streams.length, 1)
+  assert.equal(host.counters.listSessions, counts)
+  assert.deepEqual(await readFile(host.temp.filePath), before)
+  assert.equal((await claimNames(host)).length, 1)
+})
+
+const inputQuery = ({ runId, profileId }) => ({ runId, profileId })
+
+test('keeps unauthorized and cross-profile runs private and permits status/cancel when disabled', async (t) => {
+  let enabled = true
+  const host = await makeMounted({ sessions: [session()], organizeEnabled: () => enabled })
+  t.after(host.cleanup)
+  const plan = await runOrganize(host.mounted, { runId: 'private-run' })
+  assert.equal(plan.res.statusCode, 200)
+  const query = { profileId: 'p-other', runId: 'private-run' }
+  for (const path of [organizePaths.status, organizePaths.result]) {
+    const other = await getOrganizeRun(host.mounted, path, query)
+    assert.equal(other.json.code, 'organize-run-not-found')
+    assert.equal(other.res.statusCode, 404)
+    assert.equal('planId' in other.json, false)
+  }
+  for (const input of [{ ...plan.startInput, ...query }, { ...plan.startInput, confirmDeep: true }, { ...plan.startInput, allowOverLimit: true }]) {
+    const conflict = await postOrganize(host.mounted, organizePaths.start, input)
+    assert.equal(conflict.json.code, 'organize-run-conflict')
+    assert.equal('run' in conflict.json, false)
+  }
+  const changedScope = await estimateOrganizeRun(host.mounted, { runId: 'private-run', logic: { preset: 'topic', text: 'other' } })
+  assert.equal(changedScope.json.code, 'organize-run-conflict')
+  host.mounted.ctx.get = () => undefined
+  const denied = await getOrganizeRun(host.mounted, organizePaths.status, inputQuery(plan.startInput))
+  assert.equal(denied.res.statusCode, 503)
+  host.mounted.ctx.get = (name) => name === 'connection' ? openConnection() : host.services[name]
+  enabled = false
+  assert.equal((await getOrganizeRun(host.mounted, organizePaths.status, inputQuery(plan.startInput))).json.run.state, 'ready')
+  assert.equal((await getOrganizeRun(host.mounted, organizePaths.result, inputQuery(plan.startInput))).res.statusCode, 403)
+  assert.equal((await postOrganize(host.mounted, organizePaths.start, plan.startInput)).res.statusCode, 403)
+  const release = await postOrganize(host.mounted, organizePaths.cancel, { ...inputQuery(plan.startInput), action: 'release' })
+  assert.equal(release.json.run.state, 'closed')
+})
+
+test('cancelling drains same-slot cumulative usage without advancing work', async (t) => {
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const host = await makeMounted({ sessions: [session()], hostOptions: { llmOptions: {
+    beforeReply: () => { entered.resolve(); return release.promise },
+  } } })
+  t.after(async () => { release.resolve(); await host.cleanup() })
+  const { input } = await admit(host.mounted, 'drain')
+  assert.equal((await postOrganize(host.mounted, organizePaths.start, input)).res.statusCode, 202)
+  await entered.promise
+  const query = inputQuery(input)
+  const cancel = { ...query, action: 'cancel' }
+  const stopping = await postOrganize(host.mounted, organizePaths.cancel, cancel)
+  assert.equal(stopping.json.run.state, 'cancelling')
+  assert.equal(stopping.json.run.usage, null)
+  assert.deepEqual((await postOrganize(host.mounted, organizePaths.cancel, cancel)).json, stopping.json)
+  release.resolve()
+  const stopped = (await waitOrganizeRun(host.mounted, query)).json.run
+  assert.equal(stopped.state, 'cancelled')
+  assert.equal(stopped.stage, stopping.json.run.stage)
+  assert.deepEqual(stopped.progress, stopping.json.run.progress)
+  assert.deepEqual(stopped.usage, { calls: 1, inputTokens: 100, outputTokens: 20, totalTokens: 120, completeness: 'reported' })
+  assert.equal(host.llmState.streams.length, 1)
+})
+
+test('diagnoses response close before finish without logging prompts, credentials, or raw errors', async (t) => {
+  const prompt = 'SYNTHETIC_PROMPT_SENTINEL'
+  const credential = 'SYNTHETIC_CREDENTIAL_SENTINEL'
+  const host = await makeMounted({ sessions: [session({ outline: [prompt] })], hostOptions: { llmOptions: {
+    beforeReply: () => { throw Object.assign(new Error(credential), { code: 'INVALID_REQUEST', status: 413 }) },
+  } } })
+  t.after(host.cleanup)
+  const { input } = await admit(host.mounted, 'delivery', { logic: { preset: 'topic', text: prompt } })
+  const early = makeResponse()
+  const failed = makeResponse()
+  const close = postOrganize(host.mounted, organizePaths.start, input, early)
+  // Early close can occur before body parsing or acceptance, not just after end.
+  early.emit('close')
+  await close
+  early.emit('finish')
+  const status = await waitOrganizeRun(host.mounted, inputQuery(input))
+  assert.equal(status.json.run.error.reason, 'model-budget-exceeded')
+  await getOrganizeRun(host.mounted, organizePaths.result, inputQuery(input), failed)
+  failed.emit('finish')
+  failed.emit('close')
+  const logText = await readFile(join(host.temp.storages, 'dsh-session-grove.organize.ndjson'), 'utf8')
+  assert.equal(logText.includes(prompt), false)
+  assert.equal(logText.includes(credential), false)
+  assert.equal(logText.includes(input.ticket), false)
+  const events = logText.trim().split('\n').map(JSON.parse)
+  const outcomes = events.filter((event) => event.event.startsWith('response-'))
+  assert.deepEqual(outcomes.map(({ event, operation }) => [event, operation]), [['response-close', 'start'], ['response-finish', 'result']])
+  assert.equal(outcomes.every(({ runId, hostEpoch, seq }) => runId === input.runId && hostEpoch === status.json.run.hostEpoch && Number.isInteger(seq)), true)
+})
+
+test('a mounted owner remains busy while teardown drains an abort-ignoring stream', async (t) => {
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const host = await makeMounted({ sessions: [session()], hostOptions: { llmOptions: {
+    beforeReply: () => { entered.resolve(); return release.promise },
+  } } })
+  t.after(async () => { release.resolve(); await host.cleanup() })
+  const { input } = await admit(host.mounted, 'remount-draining')
+  assert.equal((await postOrganize(host.mounted, organizePaths.start, input)).res.statusCode, 202)
+  await entered.promise
+  const [claim] = await claimNames(host)
+  const stopping = host.mounted.disposeAll()
+  const second = await remount(host)
+  t.after(second.cleanup)
+  const busy = await getOrganizeRun(second, organizePaths.status, inputQuery(input))
+  assert.equal(busy.json.code, 'organize-run-owner-busy')
+  assert.deepEqual(await claimNames(host), [claim])
+  release.resolve()
+  await stopping
+  const interrupted = await getOrganizeRun(second, organizePaths.status, inputQuery(input))
+  assert.equal(interrupted.json.run.state, 'interrupted')
+  assert.equal(host.llmState.streams.length, 1)
+})
+
+test('remount retries the exact failed disposer before reacquiring and invalidates old tickets', async (t) => {
+  const host = await makeMounted({ sessions: [session()] })
+  t.after(host.cleanup)
+  const oldTicket = (await admit(host.mounted, 'old-ticket')).input
+  const plan = await runOrganize(host.mounted, { runId: 'restart' })
+  assert.equal(plan.res.statusCode, 200)
+  const oldEpoch = (await getOrganizeRun(host.mounted, organizePaths.status, inputQuery(plan.startInput))).json.run.hostEpoch
+  const [oldClaim] = await claimNames(host)
+  const orig = fs.unlink
+  let block = true
+  let attempts = 0
+  t.mock.method(fs, 'unlink', async (path) => {
+    if (path === join(host.temp.storages, oldClaim)) {
+      attempts += 1
+      if (block) throw Object.assign(new Error('do not log this'), { code: 'EBUSY' })
+    }
+    return orig(path)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const second = await remount(host)
+  t.after(second.cleanup)
+  const busy = await getOrganizeRun(second, organizePaths.status, { profileId: 'default' })
+  assert.equal(busy.json.code, 'organize-run-owner-busy')
+  await host.mounted.disposeAll()
+  assert.deepEqual(await claimNames(host), [oldClaim])
+  const rejected = await getOrganizeRun(second, organizePaths.status, { profileId: 'default' })
+  assert.equal(rejected.json.code, 'organize-run-owner-busy')
+  assert.deepEqual(await claimNames(host), [oldClaim])
+  assert.equal(attempts, 8)
+  block = false
+  // Cordis can re-evaluate a module on reload. Retrying must still target
+  // the disposer retained by the old evaluation, not race its live claim.
+  const { createOrganizeRunHost } = await import('../../src/host/organize-run-host.js?test-remount')
+  const reevaluated = createOrganizeRunHost({ storageDir: host.temp.storages, log() {} })
+  t.after(() => reevaluated.dispose())
+  await reevaluated.get()
+  assert.equal(attempts, 9)
+  await reevaluated.dispose()
+  const found = await getOrganizeRun(second, organizePaths.status, { profileId: 'default' })
+  assert.equal(found.json.run.runId, 'restart')
+  assert.equal(found.json.run.state, 'interrupted')
+  assert.equal(found.json.run.seq, 0)
+  assert.notEqual(found.json.run.hostEpoch, oldEpoch)
+  assert.notEqual((await claimNames(host))[0], oldClaim)
+  assert.equal((await postOrganize(second, organizePaths.start, oldTicket)).json.code, 'organize-admission-expired')
+  assert.equal((await getOrganizeRun(second, organizePaths.result, inputQuery(plan.startInput))).json.code, 'organize-run-not-ready')
+  assert.equal(host.llmState.streams.length, 1)
+})
 
 /* --------------------------------------------------------------- status */
 
@@ -429,7 +666,7 @@ test('the fence runs before everything: no connection -> 503 fence-unavailable',
   assert.equal(estimate.res.statusCode, 503)
 })
 
-test('the organize surface registers exactly the five paths and never /organize/signal', async (t) => {
+test('the organize surface registers exactly the eight paths and never /organize/signal', async (t) => {
   const host = await makeMounted({ sessions: [session()] })
   t.after(host.cleanup)
   const paths = host.mounted.routes.map((route) => route.path)
@@ -439,6 +676,9 @@ test('the organize surface registers exactly the five paths and never /organize/
     ORGANIZE_PLAN_PATH,
     ORGANIZE_APPLY_PATH,
     ORGANIZE_CANCEL_PATH,
+    organizePaths.start,
+    organizePaths.status,
+    organizePaths.result,
   ]) {
     assert.equal(paths.includes(path), true, `${path} must be registered`)
     assert.equal(host.mounted.mounted.routes.includes(path), true, `${path} must be reported`)
@@ -526,12 +766,11 @@ test('schema violations answer 422 organize-invalid with a stable reason', async
     ],
     [ORGANIZE_ESTIMATE_PATH, { profileId: 'default', mode: 'quick', updatedAtById: [] }, 'updatedAtById'],
     [ORGANIZE_ESTIMATE_PATH, { profileId: 'default', mode: 'quick', currentSessionId: 7 }, 'currentSessionId'],
-    [ORGANIZE_PLAN_PATH, { profileId: 'default', mode: 'quick', logic: { preset: '', text: '' } }, 'allowOverLimit'],
-    [
-      ORGANIZE_PLAN_PATH,
-      { profileId: 'default', mode: 'quick', logic: { preset: '', text: '' }, allowOverLimit: false, runId: 'r'.repeat(65) },
-      'runId',
-    ],
+    [organizePaths.start, { profileId: 'default', runId: 'r', ticket: 't', confirmDeep: false }, 'allowOverLimit'],
+    [organizePaths.start, { profileId: 'default', runId: 'r', ticket: 't', confirmDeep: false, allowOverLimit: false, mode: 'quick' }, 'body'],
+    [ORGANIZE_ESTIMATE_PATH, { profileId: 'default', mode: 'quick', protocol: 'background-v1', runId: 'r'.repeat(65) }, 'runId'],
+    [ORGANIZE_ESTIMATE_PATH, { profileId: 'default', mode: 'quick', protocol: 'background-v1', runId: 'r' }, 'modelSelection'],
+    [ORGANIZE_CANCEL_PATH, { planId: 'p', profileId: 'default', runId: 'r', action: 'release' }, 'body'],
     [ORGANIZE_APPLY_PATH, { profileId: 'default', planId: 'p', baseRevision: -1 }, 'baseRevision'],
     [ORGANIZE_APPLY_PATH, { profileId: 'default', planId: '', baseRevision: 1, assignments: [] }, 'planId'],
     [ORGANIZE_APPLY_PATH, { profileId: 'default', planId: 'p', baseRevision: 1 }, 'assignments'],
@@ -687,14 +926,14 @@ test('no-projections makes estimate fail with organize-unavailable', async (t) =
 
 /* ----------------------------------------------------------------- plan */
 
-test('POST organize/plan returns the preview shape and never exposes first-message text', async (t) => {
+test('GET organize/run/result returns the preview shape and never exposes first-message text', async (t) => {
   const sessions = [
     session({ id: 's-1', title: '甲', live: true, firstText: '完整首条消息' }),
     session({ id: 's-2', title: '乙', firstText: '冷会话预览' }),
   ]
   const host = await makeMounted({ sessions })
   t.after(host.cleanup)
-  const { res, json } = await post(host.mounted, ORGANIZE_PLAN_PATH, {
+  const { res, json } = await runOrganize(host.mounted, {
     profileId: 'default',
     mode: 'quick',
     logic: { preset: '', text: '' },
@@ -723,7 +962,7 @@ test('POST organize/plan returns the preview shape and never exposes first-messa
   })
   assert.deepEqual(json.groups, [{ ref: 'n1', name: '新组', parentId: null, sessionIds: ['s-1', 's-2'] }])
   assert.deepEqual(json.warnings, [])
-  assert.equal(json.usage.source, 'actual')
+  assert.equal(json.usage.completeness, 'reported')
   assert.equal(json.usage.totalTokens, 120)
   assert.equal(JSON.stringify(json).includes('完整首条消息'), false, 'client never receives prompt text')
   assert.equal(JSON.stringify(json).includes('冷会话预览'), false)
@@ -743,14 +982,14 @@ test('plan prompts the model with the fixed rule 8 time buckets and reports actu
     },
   })
   t.after(host.cleanup)
-  const { res, json } = await post(host.mounted, ORGANIZE_PLAN_PATH, {
+  const { res, json } = await runOrganize(host.mounted, {
     profileId: 'default',
     mode: 'quick',
     logic: { preset: 'time', text: '', timeBuckets: { 's-1': 'this-week', 's-2': 'older' } },
     allowOverLimit: false,
   })
   assert.equal(res.statusCode, 200)
-  assert.equal(json.usage.source, 'actual')
+  assert.equal(json.usage.completeness, 'reported')
   assert.equal(json.usage.totalTokens, 120)
   assert.equal(seen.length, 1)
   assert.equal(seen[0].system, QUICK_SYSTEM_PROMPT)
@@ -762,7 +1001,7 @@ test('quick plan batches large candidate sets and merges the assignments', async
   const sessions = Array.from({ length: 33 }, (_, index) => session({ id: `s-${String(index + 1)}`, title: `会话${String(index + 1)}` }))
   const host = await makeMounted({ sessions })
   t.after(host.cleanup)
-  const { res, json } = await post(host.mounted, ORGANIZE_PLAN_PATH, {
+  const { res, json } = await runOrganize(host.mounted, {
     profileId: 'default',
     mode: 'quick',
     logic: { preset: '', text: '' },
@@ -794,7 +1033,7 @@ test('plan marks unassigned and unknown-target sessions as pending and keeps war
     hostOptions: { llmOptions: { reply } },
   })
   t.after(host.cleanup)
-  const { res, json } = await post(host.mounted, ORGANIZE_PLAN_PATH, {
+  const { res, json } = await runOrganize(host.mounted, {
     profileId: 'default',
     mode: 'quick',
     logic: { preset: 'topic', text: '' },
@@ -816,21 +1055,20 @@ test('plan marks unassigned and unknown-target sessions as pending and keeps war
   assert.equal(codes.includes('missing-assignment'), true)
 })
 
-test('plan with an empty candidate set returns an empty preview without a model call', async (t) => {
+test('empty background run settles with no model call or result', async (t) => {
   const host = await makeMounted({ sessions: [session({ id: 's-1', blank: true })] })
   t.after(host.cleanup)
-  const { res, json } = await post(host.mounted, ORGANIZE_PLAN_PATH, {
+  const { res, json } = await runOrganize(host.mounted, {
     profileId: 'default',
     mode: 'quick',
     logic: { preset: '', text: '' },
     allowOverLimit: false,
   })
   assert.equal(res.statusCode, 200)
-  assert.equal(json.planId, null)
-  assert.deepEqual(json.items, [])
-  assert.deepEqual(json.groups, [])
-  assert.deepEqual(json.warnings, [])
-  assert.equal(json.usage.source, 'estimated')
+  assert.equal(json.run.state, 'empty')
+  assert.equal(json.run.usage, null)
+  assert.equal(host.llmState.streams.length, 0)
+  assert.equal((await getOrganizeRun(host.mounted, organizePaths.result, inputQuery(json.run))).json.code, 'organize-run-not-ready')
 })
 
 test('plan refuses an estimate above the 100k confirmation gate unless allowOverLimit', async (t) => {
@@ -845,9 +1083,10 @@ test('plan refuses an estimate above the 100k confirmation gate unless allowOver
   )
   const host = await makeMounted({ sessions })
   t.after(host.cleanup)
-  const denied = await post(host.mounted, ORGANIZE_PLAN_PATH, {
+  const denied = await runOrganize(host.mounted, {
     profileId: 'default',
     mode: 'deep',
+    confirmDeep: true,
     logic: { preset: '', text: '' },
     allowOverLimit: false,
   })
@@ -857,21 +1096,22 @@ test('plan refuses an estimate above the 100k confirmation gate unless allowOver
 
 /* --------------------------------------------------------------- cancel */
 
-test('cancel is idempotent and drops a cached plan', async (t) => {
+test('release is idempotent and drops a cached result', async (t) => {
   const host = await makeMounted({ sessions: [session()] })
   t.after(host.cleanup)
-  const plan = await post(host.mounted, ORGANIZE_PLAN_PATH, {
+  const plan = await runOrganize(host.mounted, {
     profileId: 'default',
     mode: 'quick',
     logic: { preset: '', text: '' },
     allowOverLimit: false,
   })
   assert.equal(plan.res.statusCode, 200)
-  const first = await post(host.mounted, ORGANIZE_CANCEL_PATH, { planId: plan.json.planId })
+  const body = { ...inputQuery(plan.startInput), action: 'release' }
+  const first = await post(host.mounted, ORGANIZE_CANCEL_PATH, body)
   assert.equal(first.res.statusCode, 200)
-  assert.deepEqual(first.json, { ok: true })
-  const second = await post(host.mounted, ORGANIZE_CANCEL_PATH, { planId: plan.json.planId })
-  assert.equal(second.res.statusCode, 200)
+  assert.equal(first.json.run.state, 'closed')
+  const second = await post(host.mounted, ORGANIZE_CANCEL_PATH, body)
+  assert.deepEqual(second.json, first.json)
   const apply = await post(host.mounted, ORGANIZE_APPLY_PATH, {
     profileId: 'default',
     planId: plan.json.planId,
@@ -894,8 +1134,7 @@ test('the whole surface performs zero session-log I/O and reads projections in m
   const host = await makeMounted({ sessions })
   t.after(host.cleanup)
   await get(host.mounted, ORGANIZE_STATUS_PATH)
-  await post(host.mounted, ORGANIZE_ESTIMATE_PATH, { profileId: 'default', mode: 'quick', logic: { preset: '', text: '' } })
-  await post(host.mounted, ORGANIZE_PLAN_PATH, {
+  await runOrganize(host.mounted, {
     profileId: 'default',
     mode: 'quick',
     logic: { preset: '', text: '' },
@@ -1065,52 +1304,22 @@ test('the service rejects timeBuckets outside the time preset (defence in depth)
   )
 })
 
-test('deep plans reuse summaries for the same runId, expire them and evict old runs', async (t) => {
-  const host = await makeMounted({ sessions: [session({ id: 's-1' })] })
-  t.after(host.cleanup)
-  const deepPlan = (runId) =>
-    post(host.mounted, ORGANIZE_PLAN_PATH, {
-      profileId: 'default',
-      mode: 'deep',
-      logic: { preset: 'topic', text: '' },
-      allowOverLimit: true,
-      ...(runId === undefined ? {} : { runId }),
-    })
-  const streamCount = () => host.llmState.streams.length
-  assert.equal((await deepPlan('run-a')).res.statusCode, 200)
-  const afterA = streamCount()
-  assert.equal(afterA, 2, 'one summary call plus one cluster call')
-  assert.equal((await deepPlan('run-a')).res.statusCode, 200)
-  assert.equal(streamCount(), afterA + 1, 'the second plan only re-runs the cluster call')
-  for (const runId of ['run-b', 'run-c', 'run-d', 'run-e', 'run-f']) {
-    assert.equal((await deepPlan(runId)).res.statusCode, 200)
-  }
-  const beforeReplay = streamCount()
-  assert.equal((await deepPlan('run-a')).res.statusCode, 200)
-  assert.equal(streamCount(), beforeReplay + 2, 'the oldest run cache was evicted after five entries')
-  // TTL: a cached run older than 15 minutes is recomputed.
-  host.clock.value += 15 * 60 * 1000 + 1
-  const beforeExpiry = streamCount()
-  assert.equal((await deepPlan('run-f')).res.statusCode, 200)
-  assert.equal(streamCount(), beforeExpiry + 2, 'an expired summary run is recomputed')
-})
-
 test('a failed quick plan writes a durable run log without reply text', async (t) => {
   const host = await makeMounted({
     sessions: [session({ id: 's-log' })],
     hostOptions: { llmOptions: { reply: () => 'not json at all' } },
   })
   t.after(host.cleanup)
-  const result = await post(host.mounted, ORGANIZE_PLAN_PATH, {
+  const result = await runOrganize(host.mounted, {
     profileId: 'default',
     mode: 'quick',
     logic: { preset: '', text: '' },
     allowOverLimit: true,
     runId: 'run-log',
   })
-  assert.equal(result.res.statusCode, 502)
-  assert.equal(result.json.reason, 'format')
-  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.equal(result.res.statusCode, 200)
+  assert.equal(result.json.run.state, 'failed')
+  assert.equal(result.json.run.error.reason, 'format')
   const logPath = join(host.temp.storages, 'dsh-session-grove.organize.ndjson')
   const text = await readFile(logPath, 'utf8')
   const events = text.trim().split('\n').map((line) => JSON.parse(line))
@@ -1122,7 +1331,7 @@ test('a failed quick plan writes a durable run log without reply text', async (t
   assert.equal(text.includes('not json at all'), false, 'the durable log never stores reply text')
 })
 
-test('a deep failure above 20% keeps its summary cache for the same runId (N1)', async (t) => {
+test('a deep failure above 20% is terminal and replay cannot bill again', async (t) => {
   const sessions = [
     session({ id: 's-1', title: 'Alpha' }),
     session({ id: 's-2', title: 'Beta' }),
@@ -1143,7 +1352,7 @@ test('a deep failure above 20% keeps its summary cache for the same runId (N1)',
   })
   t.after(host.cleanup)
   const deepPlan = (runId) =>
-    post(host.mounted, ORGANIZE_PLAN_PATH, {
+    runOrganize(host.mounted, {
       profileId: 'default',
       mode: 'deep',
       logic: { preset: 'topic', text: '' },
@@ -1152,14 +1361,15 @@ test('a deep failure above 20% keeps its summary cache for the same runId (N1)',
     })
   const streamCount = () => host.llmState.streams.length
   const first = await deepPlan('run-partial')
-  assert.equal(first.res.statusCode, 502)
-  assert.equal(first.json.code, 'organize-llm-failed')
-  assert.equal(first.json.reason, 'partial')
+  assert.equal(first.res.statusCode, 200)
+  assert.equal(first.json.run.state, 'failed')
+  assert.equal(first.json.run.error.code, 'organize-llm-failed')
+  assert.equal(first.json.run.error.reason, 'partial')
   assert.equal(streamCount(), 3, 'each candidate is summarized exactly once')
-  const second = await deepPlan('run-partial')
-  assert.equal(second.res.statusCode, 502)
-  assert.equal(second.json.reason, 'partial')
-  assert.equal(streamCount(), 3, 'the same runId reuses the cached summaries instead of re-billing')
+  const second = await postOrganize(host.mounted, organizePaths.start, first.startInput)
+  assert.equal(second.res.statusCode, 202)
+  assert.deepEqual(second.json, first.json)
+  assert.equal(streamCount(), 3, 'the same runId only replays its terminal status')
   await deepPlan('run-partial-2')
   assert.equal(streamCount(), 6, 'a different runId starts a fresh summary run')
 })
@@ -1184,7 +1394,7 @@ test('an unreadable request body answers 400 and an IO failure answers 503', asy
   const status = await get(host.mounted, ORGANIZE_STATUS_PATH)
   assert.equal(status.res.statusCode, 503)
   assert.equal(status.json.code, 'io')
-  assert.match(status.json.message, /io exploded/)
+  assert.equal(status.json.message, 'io')
 })
 
 test('the enumerator survives a throwing registry, title service and cache reader', async () => {
@@ -1308,7 +1518,7 @@ test('deep estimates price the summary calls plus the cluster call', async (t) =
   assert.deepEqual(json.counts, { eligibleTotal: 2, candidates: 2, empty: 0, unverified: 0, groups: 1 })
 })
 
-test('every missing capability answers 409 organize-unavailable with its reason on estimate and plan', async (t) => {
+test('every missing capability answers 409 organize-unavailable with its reason on legacy estimate', async (t) => {
   const sessions = [session()]
   const cases = [
     ['no-llm', { omit: ['llm'] }],
@@ -1332,14 +1542,6 @@ test('every missing capability answers 409 organize-unavailable with its reason 
     assert.equal(estimate.json.code, 'organize-unavailable', reason)
     assert.equal(estimate.json.reason, reason, reason)
     assert.equal(host.counters.listSessions, 0, `${reason}: the capability gate runs before enumeration`)
-    const plan = await post(host.mounted, ORGANIZE_PLAN_PATH, {
-      profileId: 'default',
-      mode: 'quick',
-      logic: { preset: '', text: '' },
-      allowOverLimit: false,
-    })
-    assert.equal(plan.res.statusCode, 409, reason)
-    assert.equal(plan.json.reason, reason, reason)
   }
 })
 
@@ -1396,7 +1598,7 @@ test('the explicit model and effort reach both deep calls instead of the global 
   const estimate = await post(host.mounted, ORGANIZE_ESTIMATE_PATH, modelRequest(selected))
   assert.equal(estimate.res.statusCode, 200)
   assert.equal(host.llmState.streams.length, 0)
-  const plan = await post(host.mounted, ORGANIZE_PLAN_PATH, modelRequest(selected, { allowOverLimit: false, runId: 'selected-run' }))
+  const plan = await runOrganize(host.mounted, modelRequest(selected, { allowOverLimit: false, runId: 'selected-run' }))
   assert.equal(plan.res.statusCode, 200)
   assert.deepEqual(host.llmState.streams.map(({ provider, model, reasoningEffort }) => ({ provider, model, reasoningEffort })), [selected, selected])
 })
@@ -1409,27 +1611,28 @@ test('estimate and plan reject stale model or effort before any paid call', asyn
     [{ provider: 'prov', model: 'model', reasoningEffort: 'low' }, 'invalid-effort'],
   ]) {
     const estimate = await post(host.mounted, ORGANIZE_ESTIMATE_PATH, modelRequest(selection))
-    const plan = await post(host.mounted, ORGANIZE_PLAN_PATH, modelRequest(selection, { allowOverLimit: false }))
+    const plan = await estimateOrganizeRun(host.mounted, modelRequest(selection))
     assert.equal(estimate.json.reason, reason)
     assert.equal(plan.json.reason, reason)
   }
   assert.equal(host.llmState.streams.length, 0)
 })
 
-test('changing the selected model does not reuse another model’s summaries for the same run id', async (t) => {
+test('changing the selected model for the same run id cannot replace admission', async (t) => {
   const host = await mountModelCatalog(t)
-  const extra = { allowOverLimit: false, runId: 'different-model' }
-  assert.equal((await post(host.mounted, ORGANIZE_PLAN_PATH, modelRequest({ provider: 'prov', model: 'model' }, extra))).res.statusCode, 200)
-  assert.equal((await post(host.mounted, ORGANIZE_PLAN_PATH, modelRequest({ provider: 'alternate', model: 'planner' }, extra))).res.statusCode, 200)
-  assert.deepEqual(host.llmState.streams.map((call) => [call.provider, call.reasoningEffort]), [
-    ['prov', undefined], ['prov', undefined], ['alternate', undefined], ['alternate', undefined],
-  ])
+  const runId = 'different-model'
+  const first = await admit(host.mounted, runId, modelRequest({ provider: 'prov', model: 'model' }))
+  const second = await estimateOrganizeRun(host.mounted, modelRequest({ provider: 'alternate', model: 'planner' }, { runId }))
+  assert.equal(second.json.code, 'organize-run-conflict')
+  const start = await postOrganize(host.mounted, organizePaths.start, { ...first.input, confirmDeep: true })
+  assert.equal(start.res.statusCode, 202)
+  assert.equal((await waitOrganizeRun(host.mounted, inputQuery(first.input))).json.run.state, 'ready')
+  assert.deepEqual(host.llmState.streams.map((call) => call.provider), ['prov', 'prov'])
 })
-
 test('plan rejects a profileId that is not the active profile', async (t) => {
   const host = await makeMounted({ sessions: [session()] })
   t.after(host.cleanup)
-  const { res, json } = await post(host.mounted, ORGANIZE_PLAN_PATH, {
+  const { res, json } = await runOrganize(host.mounted, {
     profileId: 'p-other',
     mode: 'quick',
     logic: { preset: '', text: '' },

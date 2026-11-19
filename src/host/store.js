@@ -31,6 +31,7 @@
  * ruling C7; the store never re-normalizes icons).
  */
 
+import { withManagedStorageWrite } from './managed-storage-fence.js'
 import { copyFile, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { findArchiveViolation } from '../shared/archive.js'
@@ -200,7 +201,7 @@ export const createStore = (options = {}) => {
    * valid `.bak`. A corrupt current file must not force an empty document when
    * the atomic write path left a good previous revision behind.
    */
-  const quarantineWithBackupRecovery = async (reason, detail) => {
+  const quarantineWithBackupRecovery = (reason, detail) => withManagedStorageWrite(filePath, async () => {
     const backup = await readBackupCandidate()
     if (backup === null) return await quarantine(reason, detail)
     const moved = await quarantine(reason, detail)
@@ -233,7 +234,7 @@ export const createStore = (options = {}) => {
         recoveryFailed: true,
       }
     }
-  }
+  })
 
   /** Read and classify the current file. Never mutates a trusted document. */
   const readState = async () => {
@@ -390,7 +391,7 @@ export const createStore = (options = {}) => {
 
     /** Host-owned write: stamp revision = current + 1. */
     save(doc) {
-      return enqueue(() => withLock(async () => {
+      return withManagedStorageWrite(filePath, () => enqueue(() => withLock(async () => {
         const current = await readState()
         if (current.kind === 'unsupported-version') {
           throw Object.assign(new Error(`unsupported document version ${String(current.version)}`), {
@@ -402,7 +403,7 @@ export const createStore = (options = {}) => {
           throw Object.assign(new Error(verdict.errors.join('; ')), { code: 'invalid', errors: verdict.errors })
         }
         return await writeDoc(verdict.candidate, current.revision + 1)
-      }))
+      })))
     },
 
     /**
@@ -410,7 +411,7 @@ export const createStore = (options = {}) => {
      * on the same serialized critical section.
      */
     commit(baseRevision, doc) {
-      return enqueue(() => withLock(async () => {
+      return withManagedStorageWrite(filePath, () => enqueue(() => withLock(async () => {
         const current = await readState()
         if (current.kind === 'unsupported-version') return current
         if (current.revision !== baseRevision) {
@@ -436,7 +437,7 @@ export const createStore = (options = {}) => {
         }
         const persisted = await writeDoc(verdict.candidate, current.revision + 1)
         return { kind: 'ok', doc: persisted, revision: persisted.revision }
-      }))
+      })))
     },
   }
 }

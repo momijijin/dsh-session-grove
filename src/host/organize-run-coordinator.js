@@ -17,7 +17,7 @@ const ERROR_REASONS = new Set([
   'aborted', 'auth', 'credential', 'empty', 'error', 'format', 'invalid-effort', 'model-unavailable',
   'no-agent', 'no-cache', 'no-llm', 'no-model', 'no-model-catalog', 'no-projections', 'no-provider',
   'no-query', 'no-registry', 'partial', 'profile-unavailable', 'quota', 'sign-in', 'timeBuckets',
-  'timeout', 'too-large', 'truncated',
+  'timeout', 'too-large', 'truncated', 'model-budget-unavailable', 'model-budget-exceeded',
 ])
 
 const fail = (status, code) => Object.assign(new Error(code), { status, code })
@@ -81,7 +81,8 @@ const snapshotFor = (runId, profileId, hostEpoch, state, seq, updatedAt) => ({
  * for the routing layer. issue is synchronous; all other operations are async.
  */
 export const createOrganizeRunCoordinator = ({
-  hostEpoch, recovery, now = Date.now, schedule = defer, log = () => {}, validateBaseline, execute,
+  hostEpoch, recovery, now = Date.now, schedule = defer, log = () => {}, validateBaseline,
+  captureBaseline = () => () => {}, activatePlan, execute,
 }) => {
   const records = new Map()
   let slot = null
@@ -145,12 +146,22 @@ export const createOrganizeRunCoordinator = ({
   }
 
   const checkBaseline = async ({ profileId, docRevision }) => {
+    const verify = captureBaseline(profileId)
     if ((await validateBaseline({ profileId, docRevision })) === false) throw stale()
+    verify()
+    return verify
   }
 
   const unschedule = (run) => {
     run.stopTimer?.()
     run.stopTimer = null
+  }
+
+  const revokePreview = (run) => {
+    run.preview = null
+    const revoke = run.revoke
+    run.revoke = null
+    revoke?.()
   }
 
   // Called under serialize, after execute settles (or before it ever starts).
@@ -159,7 +170,7 @@ export const createOrganizeRunCoordinator = ({
   const finish = async (run, state, error = null) => {
     run.finalizing = state
     unschedule(run)
-    run.preview = null
+    revokePreview(run)
     run.request = null
     const previous = run.snapshot
     const terminal = { ...previous, state, error, seq: previous.seq + 1, updatedAt: Math.max(now(), previous.updatedAt) }
@@ -170,13 +181,34 @@ export const createOrganizeRunCoordinator = ({
     return written
   }
 
-  const isDue = (run) => !closing && run?.snapshot.state === 'ready' && !run.finalizing && now() >= run.snapshot.expiresAt
-  const expireDue = () => isDue(slot) ? finish(slot, 'expired') : undefined
-  const armExpiry = (run) => {
+  const backgroundError = (run) => {
+    writeError = io()
+    emit('io', run?.snapshot, { operation: 'background', code: writeError.code })
+  }
+
+  const isDue = (run) => run?.snapshot.state === 'ready' && !run.finalizing && (run.expiryObserved || now() >= run.snapshot.expiresAt)
+  const expireDue = () => !closing && isDue(slot) ? finish(slot, 'expired') : undefined
+  const latchExpiry = (run) => {
+    if (run.expiryObserved || !isDue(run)) return
+    run.expiryObserved = true
+    unschedule(run)
+    revokePreview(run)
+    void serialize(expireDue).catch(() => backgroundError(run))
+  }
+  const assertReady = (run) => {
+    if (closing) throw disposed()
+    latchExpiry(run)
+    if (run.expiryObserved || run.snapshot.state === 'expired' || run.finalizing === 'expired') {
+      throw fail(409, 'organize-plan-expired')
+    }
+    if (slot !== run || run.controller.signal.aborted || run.finalizing || run.snapshot.state !== 'ready') throw notReady()
+  }
+  const armExpiry = (run, expiresAt = run.snapshot.expiresAt) => {
     run.stopTimer = schedule(() => serialize(() => {
-      if (closing || slot !== run || run.snapshot.state !== 'ready') return
-      return isDue(run) ? expireDue() : armExpiry(run)
-    }), Math.max(0, run.snapshot.expiresAt - now()))
+      if (closing || slot !== run || run.snapshot.state !== 'ready' || run.finalizing) return
+      // Once due is observed, go straight to revocation; don't sample again.
+      return isDue(run) ? finish(run, 'expired') : armExpiry(run)
+    }).catch(() => backgroundError(run)), Math.max(0, expiresAt - now()))
   }
 
   const worker = async (run) => {
@@ -184,23 +216,37 @@ export const createOrganizeRunCoordinator = ({
     const { signal } = run.controller
     const assertCurrent = async () => {
       signal.throwIfAborted()
-      await checkBaseline(run)
-      signal.throwIfAborted()
+      const verify = await checkBaseline(run)
+      const assertLive = () => {
+        signal.throwIfAborted()
+        if (closing || slot !== run || run.snapshot.state !== 'running') throw notReady()
+        verify()
+      }
+      assertLive()
+      return assertLive
     }
     const onProgress = ({ stage, progress, usage }) => {
-      if (closing || signal.aborted || run.finalizing || run.snapshot.state !== 'running') return
+      if (closing || slot !== run || run.finalizing) return
       const previous = run.snapshot
+      if (previous.state === 'cancelling') {
+        update(run, { usage: usageFor(usage, previous.usage) }, 'progress')
+        return
+      }
+      if (signal.aborted || previous.state !== 'running') return
       if (STAGES.indexOf(stage) < STAGES.indexOf(previous.stage)) return
       const countsBase = stage === previous.stage ? previous.progress : initialProgress(previous.progress.counts)
       update(run, { stage, progress: progressFor(progress, countsBase), usage: usageFor(usage, previous.usage) }, 'progress')
     }
     update(run, { state: 'running', stage: 'preflight' })
     let preview
+    let rawResult
+    let verify
     let problem
     try {
       await assertCurrent()
       const result = await execute(run.request, { signal, assertCurrent, onProgress })
-      await assertCurrent()
+      verify = await assertCurrent()
+      rawResult = result
       if (!result || result.ok !== true || (result.planId !== null && typeof result.planId !== 'string')) {
         throw new Error('Invalid organize plan result')
       }
@@ -215,23 +261,37 @@ export const createOrganizeRunCoordinator = ({
       if (closing || slot !== run) return
       if (signal.aborted) return finish(run, 'cancelled')
       if (problem) return finish(run, 'failed', problem)
-      if (preview.planId === null) return finish(run, 'empty')
-      run.request = null
-      run.preview = preview
-      const { stage, progress, usage } = run.snapshot
-      update(run, {
-        state: 'ready', stage: 'preview', expiresAt: now() + ORGANIZE_PLAN_TTL_MS,
-        progress: stage === 'preview' ? progress : initialProgress(progress.counts),
-        usage: usageFor(preview.usage, usage),
-      })
-      armExpiry(run)
+      try {
+        verify()
+        if (preview.planId === null) return finish(run, 'empty')
+        const readyAt = now()
+        const expiresAt = readyAt + ORGANIZE_PLAN_TTL_MS
+        run.revoke = activatePlan?.(rawResult, { readyAt, assertReady: () => assertReady(run) })
+        armExpiry(run, expiresAt)
+        run.request = null
+        run.preview = preview
+        const { stage, progress, usage } = run.snapshot
+        update(run, {
+          state: 'ready', stage: 'preview', expiresAt,
+          progress: stage === 'preview' ? progress : initialProgress(progress.counts),
+          usage: usageFor(preview.usage, usage),
+        })
+      } catch (error) {
+        return finish(run, 'failed', errorFor(error, run.snapshot.stage))
+      }
     })
   }
 
   const enqueueWorker = (run) => {
     run.stopTimer = schedule(() => {
       run.stopTimer = null
-      run.task = worker(run)
+      run.task = worker(run).catch(async () => {
+        backgroundError(run)
+        await serialize(() => {
+          if (closing || slot !== run || run.finalizing) return
+          return finish(run, 'failed', { code: writeError.code, stage: run.snapshot.stage })
+        }).catch(() => backgroundError(run))
+      })
       return run.task
     }, 0)
   }
@@ -289,9 +349,10 @@ export const createOrganizeRunCoordinator = ({
 
       record.accepting = true
       try {
-        await checkBaseline(record)
+        const verify = await checkBaseline(record)
         if (closing) throw disposed()
         if (record.admission.expiresAt <= now()) throw expiredAdmission()
+        verify()
         const snapshot = snapshotFor(runId, profileId, hostEpoch, 'queued', 1, now())
         if (!(await persist(snapshot))) throw writeError
 
@@ -319,32 +380,40 @@ export const createOrganizeRunCoordinator = ({
 
   const status = async (profileId, runId) => {
     await awaitRecovery()
-    if (runId !== undefined) return structuredClone(lookup(profileId, runId).snapshot)
+    if (runId !== undefined) {
+      const run = lookup(profileId, runId)
+      if (!closing) latchExpiry(run)
+      return structuredClone(run.snapshot)
+    }
     if (slot?.profileId === profileId && ['queued', 'running', 'cancelling', 'ready'].includes(slot.snapshot.state)) {
+      if (!closing) latchExpiry(slot)
       return structuredClone(slot.snapshot)
     }
     return interrupted?.profileId === profileId ? structuredClone(interrupted) : null
   }
 
-  const result = async (profileId, runId) => {
+  const result = async (profileId, runId, publish = (preview) => preview, observe = () => {}) => {
     if (closing) throw disposed()
     await awaitRecovery()
     const run = lookup(profileId, runId)
-    const assertReady = () => {
-      if (closing) throw disposed()
-      if (run.snapshot.state === 'expired' || run.finalizing === 'expired' || isDue(run)) {
-        throw fail(409, 'organize-plan-expired')
-      }
-      if (run.finalizing || run.snapshot.state !== 'ready') throw notReady()
-    }
-    assertReady()
+    observe(run.snapshot)
+    assertReady(run)
+    let verify
     try {
-      await checkBaseline(run)
+      verify = await checkBaseline(run)
     } finally {
       // A release/deadline during validation takes precedence over its outcome.
-      assertReady()
+      assertReady(run)
     }
-    return structuredClone(run.preview)
+    verify()
+    return publish(structuredClone(run.preview), run.snapshot)
+  }
+
+  const logWorker = (event) => {
+    if (slot && slot.snapshot.runId === event.runId) {
+      const { event: name, runId: _run, ...details } = event
+      emit(name, slot.snapshot, details)
+    }
   }
 
   const cancel = async ({ profileId, runId, action }) => {
@@ -378,6 +447,7 @@ export const createOrganizeRunCoordinator = ({
     closing = true
     if (slot) {
       unschedule(slot)
+      revokePreview(slot)
       slot.controller.abort()
     }
     // Never enqueue a wait for the worker on its own finalization queue. Leave
@@ -395,5 +465,5 @@ export const createOrganizeRunCoordinator = ({
     return disposal
   }
 
-  return { issue, start, status, result, cancel, dispose }
+  return { initialize: awaitRecovery, issue, start, status, result, cancel, dispose, logWorker }
 }

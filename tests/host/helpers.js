@@ -3,6 +3,9 @@
  * request/response pairs, and a temporary-directory store factory.
  */
 
+import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -145,7 +148,7 @@ export const makeRequest = ({ method = 'GET', url = '/', headers = {}, body } = 
 
 /** Fake node:http response capturing status, headers, and body. */
 export const makeResponse = () => {
-  const res = {
+  const res = Object.assign(new EventEmitter(), {
     statusCode: 0,
     headers: {},
     body: undefined,
@@ -160,7 +163,7 @@ export const makeResponse = () => {
     resume() {
       // node:http drain hook; nothing to do in the fake.
     },
-  }
+  })
   return res
 }
 
@@ -209,7 +212,7 @@ export const makeContext = (options = {}) => {
     routes,
     logs,
     disposeAll() {
-      for (const disposer of disposers.splice(0)) disposer?.()
+      return Promise.all(disposers.splice(0).map((disposer) => disposer?.()))
     },
   }
 }
@@ -261,10 +264,13 @@ export const mountRoutes = async (options = {}) => {
     ...temp,
     ...context,
     mounted,
-    async call(path, request) {
+    async cleanup() {
+      await context.disposeAll()
+      await temp.cleanup()
+    },
+    async call(path, request, res = makeResponse()) {
       const route = context.routes.find((candidate) => candidate.path === path)
       if (route === undefined) throw new Error(`route not registered: ${path}`)
-      const res = makeResponse()
       await route.handler(request, res)
       let json
       try {
@@ -275,4 +281,46 @@ export const mountRoutes = async (options = {}) => {
       return { res, json }
     },
   }
+}
+
+export const organizePaths = Object.fromEntries(['estimate', 'run/start', 'run/status', 'run/result', 'cancel'].map(
+  (name) => [name.split('/').at(-1), `/dsh-session-grove/organize/${name}`],
+))
+
+export const postOrganize = (mounted, path, body, res) => mounted.call(path, makeRequest({
+  method: 'POST', url: path, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+}), res)
+
+export const getOrganizeRun = (mounted, path, query, res) => mounted.call(path, makeRequest({
+  url: `${path}?${new URLSearchParams(query)}`,
+}), res)
+
+export const estimateOrganizeRun = (mounted, overrides = {}) => postOrganize(mounted, organizePaths.estimate, {
+  protocol: 'background-v1', profileId: 'default', runId: randomUUID(), mode: 'quick',
+  modelSelection: { provider: 'prov', model: 'model' }, ...overrides,
+})
+
+export const waitOrganizeRun = async (mounted, query) => {
+  const timeout = performance.now() + 5000
+  do {
+    const status = await getOrganizeRun(mounted, organizePaths.status, query)
+    if (status.res.statusCode !== 200 || !['queued', 'running', 'cancelling'].includes(status.json.run?.state)) return status
+    await delay(5)
+  } while (performance.now() < timeout)
+  throw new Error(`organize run did not settle: ${query.runId}`)
+}
+
+/** Actual estimate → admission → observation → result. No direct service or model shortcut. */
+export const runOrganize = async (mounted, input = {}) => {
+  const { allowOverLimit = false, confirmDeep = input.mode === 'deep', runId = randomUUID(), profileId = 'default', ...body } = input
+  const estimate = await estimateOrganizeRun(mounted, { ...body, profileId, runId })
+  if (estimate.res.statusCode !== 200) return estimate
+  if (!estimate.json.admission?.token) throw new Error('background estimate did not return admission')
+  const query = { profileId, runId }
+  const startInput = { ...query, ticket: estimate.json.admission.token, confirmDeep, allowOverLimit }
+  const ack = await postOrganize(mounted, organizePaths.start, startInput)
+  if (ack.res.statusCode !== 202) return ack
+  const status = await waitOrganizeRun(mounted, query)
+  if (status.json?.run?.state !== 'ready') return { ...status, startInput }
+  return { ...await getOrganizeRun(mounted, organizePaths.result, query), startInput }
 }

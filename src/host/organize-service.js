@@ -85,13 +85,18 @@ const mapQuickBatches = async (items, { signal, assertCurrent }, mapper) => {
   const stop = (error) => siblings.abort(error) // first failure owns the reason
   const check = async () => {
     shared.throwIfAborted()
-    try {
-      await assertCurrent()
-    } catch (error) {
-      stop(error)
-      throw error
+    const verify = (check) => {
+      try {
+        shared.throwIfAborted()
+        if (typeof check === 'function') check()
+      } catch (error) {
+        stop(error)
+        throw error
+      }
     }
-    shared.throwIfAborted()
+    const check = await assertCurrent().catch((error) => { stop(error); throw error })
+    verify(check)
+    return () => verify(check)
   }
   const results = new Array(items.length)
   let cursor = 0
@@ -259,6 +264,7 @@ export const createOrganizeService = ({
   enabled = () => false,
   now = () => Date.now(),
   log = () => {},
+  captureBaseline = () => () => {},
 } = {}) => {
   const enumerator = createOrganizeEnumerator({ profileManager, getService })
   const llm = createOrganizeLlm({ getService, log })
@@ -458,7 +464,7 @@ export const createOrganizeService = ({
 
   /* ----------------------------------------------------------- estimate */
 
-  const estimate = async (body) => {
+  const priceEstimate = async (body, bound = false) => {
     const profileId = await activeProfileId()
     const current = await loadDoc(profileId)
     if (current === null) throw unavailable('profile-unavailable')
@@ -466,13 +472,17 @@ export const createOrganizeService = ({
     const probe = await probeForSelection(body.modelSelection)
     const snapshot = await enumerator.enumerate({ mode: body.mode, hint: body.hint, probe })
     if (!snapshot.available) throw unavailable(snapshot.reason)
+    if (bound && (snapshot.profileId !== profileId || snapshot.docRevision !== current.revision)) throw stale(snapshot.docRevision)
     assertTimeBuckets(body.logic, snapshot.candidates)
     const counts = countsFor(snapshot, false)
-    if (snapshot.candidates.length === 0) return { ok: true, estimate: { ...ZERO_ESTIMATE }, counts }
+    const envelope = (estimate) => ({ response: { ok: true, estimate, counts }, docRevision: current.revision })
+    if (snapshot.candidates.length === 0) return envelope({ ...ZERO_ESTIMATE })
     const modelInfo = await llm.preflight(snapshot.model)
     const { estimate: price } = estimateFor(snapshot, body.logic, body.mode, modelInfo)
-    return { ok: true, estimate: price, counts }
+    return envelope(price)
   }
+  const estimate = async (body) => (await priceEstimate(body)).response
+  const estimateAdmission = (body) => priceEstimate(body, true)
 
   /* --------------------------------------------------------------- plan */
 
@@ -482,8 +492,9 @@ export const createOrganizeService = ({
     const check = async () => {
       signal?.throwIfAborted()
       if (enabled() !== true) throw disabled()
+      let verify
       if (assertCurrent) {
-        await assertCurrent()
+        verify = await assertCurrent()
       } else {
         // Only the legacy route lacks a coordinator-supplied baseline check.
         const active = await activeProfileId()
@@ -494,8 +505,13 @@ export const createOrganizeService = ({
         }
         docRevision = current.revision
       }
-      signal?.throwIfAborted()
-      if (enabled() !== true) throw disabled()
+      const assertLive = () => {
+        signal?.throwIfAborted()
+        if (enabled() !== true) throw disabled()
+        if (typeof verify === 'function') verify()
+      }
+      assertLive()
+      return assertLive
     }
     const { enter, getUsage } = trackExecution(onProgress)
     enter('preflight')
@@ -678,11 +694,11 @@ export const createOrganizeService = ({
     if (record === undefined) {
       throw fail(409, 'organize-plan-expired', { message: 'the plan is no longer cached; generate it again' })
     }
-    if (now() >= record.expiresAt) {
+    if (record.assertReady) record.assertReady()
+    else if (now() >= record.expiresAt) {
       plans.delete(planId)
       throw fail(409, 'organize-plan-expired', { message: 'the plan expired; generate it again' })
     }
-    record.assertReady?.()
     if (record.signal?.aborted) throw fail(409, 'organize-run-not-ready')
     if (enabled() !== true) throw disabled()
     return record
@@ -704,21 +720,26 @@ export const createOrganizeService = ({
     return current
   }
 
-  const apply = async (body) => {
+  const apply = async (body, publish = (response) => response) => {
     const record = planFor(body.planId)
+    const verify = captureBaseline(record.profileId)
+    const assertFresh = () => {
+      planFor(body.planId)
+      verify()
+    }
     await readApplyBaseline(body, record)
-    planFor(body.planId)
+    assertFresh()
     // Replay: the same planId + baseRevision returns the very first generated
     // document, so its random group ids never change under a retrying client.
-    if (record.response !== null) return record.response
+    if (record.response !== null) return publish(record.response)
     // Applying a finished explicit plan reconciles documents, not models.
     const probe = record.explicitModel ? await enumerator.probe({ model: null }) : undefined
     const snapshot = await enumerator.enumerate({ mode: record.snapshot.mode, probe })
     const current = await readApplyBaseline(body, record)
-    planFor(body.planId)
+    assertFresh()
     if (!snapshot.available) throw unavailable(snapshot.reason)
     if (snapshot.profileId !== record.profileId || snapshot.docRevision !== current.revision) throw stale(current.revision)
-    if (record.response !== null) return record.response
+    if (record.response !== null) return publish(record.response)
     // R8: the request is intersected with the plan snapshot. A session the plan
     // never saw cannot be written even if the body invents it.
     const known = record.sessionIds
@@ -756,9 +777,9 @@ export const createOrganizeService = ({
       groups: built.groups,
       warnings: built.warnings,
     }
-    planFor(body.planId)
+    assertFresh()
     record.response = response
-    return response
+    return publish(response)
   }
 
   /* ------------------------------------------------------------- cancel */
@@ -776,5 +797,5 @@ export const createOrganizeService = ({
     statusCache = null
   }
 
-  return { status, models, estimate, plan, executePlan, activatePlan, apply, cancel, dispose }
+  return { status, models, estimate, estimateAdmission, plan, executePlan, activatePlan, apply, cancel, dispose }
 }

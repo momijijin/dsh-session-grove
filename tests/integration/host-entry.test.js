@@ -85,6 +85,9 @@ test('entry: apply() registers load+commit inside ctx.effect and returns void', 
   await Promise.resolve();
   assert.equal(routes.has(LOAD_PATH), true, `GET ${LOAD_PATH} not registered`);
   assert.equal(routes.has(COMMIT_PATH), true, `POST ${COMMIT_PATH} not registered`);
+  for (const action of ['start', 'status', 'result']) {
+    assert.equal(routes.has(`/dsh-session-grove/organize/run/${action}`), true);
+  }
   assert.ok(effects.length >= 1, 'route registrations must be owned by ctx.effect');
   t.diagnostic(`registered routes: ${[...routes.keys()].join(', ')}`);
 });

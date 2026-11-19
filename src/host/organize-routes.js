@@ -1,10 +1,8 @@
 /**
  * Auto-organize HTTP surface (spec §3.15).
  *
- * Five exact paths under `/dsh-session-grove/organize` — status, estimate,
- * plan, apply, cancel — and deliberately **no** `/organize/signal` route
- * (spec §3.12: the change hub has no arbitrary event channel, so cross-window
- * consistency rides on `storage` + `visibilitychange`).
+ * Exact capability and lifecycle paths; the old paid /plan is retired.
+ * No /organize/signal route: observation is read-only short polling.
  *
  * Ordering follows the existing host routes: fence first, then method, then the
  * config gate (403 `organize-disabled`, never 404, so the client can tell
@@ -21,9 +19,15 @@ import {
   ORGANIZE_CANCEL_PATH,
   ORGANIZE_ESTIMATE_PATH,
   ORGANIZE_PLAN_PATH,
+  ORGANIZE_RUN_START_PATH,
+  ORGANIZE_RUN_STATUS_PATH,
+  ORGANIZE_RUN_RESULT_PATH,
   ORGANIZE_STATUS_PATH,
 } from './constants.js'
 import { contentTypeOf, readBoundedBody, sendJson, sendMethodNotAllowed } from './http/wire.js'
+import { createOrganizeRunHost } from './organize-run-host.js'
+import { organizeErrorCode, organizeErrorReason } from './organize-run-diagnostics.js'
+import { captureManagedStorageRead } from './managed-storage-fence.js'
 import { createOrganizeService } from './organize-service.js'
 
 const MODES = new Set(['quick', 'deep'])
@@ -110,6 +114,11 @@ const parseHint = (body) => {
   return accepted({ updatedAtById: updatedAtById.value, currentSessionId: currentSessionId.value })
 }
 
+const hasOnly = (body, keys) => Object.keys(body).every((key) => keys.includes(key))
+const validRunId = (id) => typeof id === 'string' && id.length <= RUN_ID_MAX && /^[A-Za-z0-9_-]+$/.test(id)
+const parseRunId = (id) => validRunId(id) ? accepted(id) : rejection('runId', 'runId must be a valid run identifier')
+const background = 'background-v1'
+
 const parseEstimateBody = (body) => {
   if (!isObject(body)) return rejection('body', 'body must be a JSON object')
   const profileId = parseProfileId(body)
@@ -120,6 +129,19 @@ const parseEstimateBody = (body) => {
   if (!logic.ok) return logic
   const hint = parseHint(body)
   if (!hint.ok) return hint
+  if (body.protocol !== undefined && body.protocol !== background) return rejection('protocol', 'unsupported organize protocol')
+  if (body.protocol === undefined && body.runId !== undefined) return rejection('protocol', 'runId requires background-v1')
+  if (body.protocol === background) {
+    const runId = parseRunId(body.runId)
+    if (!runId.ok) return runId
+    if (!hasOnly(body, ['protocol', 'runId', 'profileId', 'mode', 'logic', 'updatedAtById', 'currentSessionId', 'modelSelection'])) {
+      return rejection('body', 'unexpected background estimate field')
+    }
+    if (body.logic != null && !hasOnly(body.logic, ['preset', 'text', 'timeBuckets'])) return rejection('logic', 'unexpected logic field')
+    if (!isObject(body.modelSelection) || !hasOnly(body.modelSelection, ['provider', 'model', 'reasoningEffort'])) {
+      return rejection('modelSelection', 'background organize requires an explicit model selection')
+    }
+  }
   const selection = body.modelSelection
   if (selection !== undefined && (!isObject(selection) || !isShortString(selection.provider, ID_MAX) || !isShortString(selection.model, 256) ||
     (selection.reasoningEffort !== undefined && !isShortString(selection.reasoningEffort, ID_MAX)))) {
@@ -130,23 +152,41 @@ const parseEstimateBody = (body) => {
     model: selection.model,
     ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
   }
-  return accepted({ profileId: profileId.value, mode: mode.value, logic: logic.value, hint: hint.value, modelSelection })
+  return accepted({ profileId: profileId.value, mode: mode.value, logic: logic.value, hint: hint.value, modelSelection, runId: body.runId })
 }
 
-const parsePlanBody = (body) => {
-  const base = parseEstimateBody(body)
-  if (!base.ok) return base
-  if (typeof body.allowOverLimit !== 'boolean') {
-    return rejection('allowOverLimit', 'allowOverLimit must be a boolean')
+const parseRunIdentity = (body) => {
+  const profileId = parseProfileId(body)
+  if (!profileId.ok) return profileId
+  const runId = parseRunId(body.runId)
+  if (!runId.ok) return runId
+  return accepted({ profileId: profileId.value, runId: runId.value })
+}
+
+const parseStartBody = (body) => {
+  if (!isObject(body) || !hasOnly(body, ['profileId', 'runId', 'ticket', 'confirmDeep', 'allowOverLimit'])) {
+    return rejection('body', 'start only accepts identity, ticket and confirmation flags')
   }
-  if (body.runId !== undefined && body.runId !== null && !isShortString(body.runId, RUN_ID_MAX)) {
-    return rejection('runId', `runId must be a string of at most ${String(RUN_ID_MAX)} characters`)
+  const identity = parseRunIdentity(body)
+  if (!identity.ok) return identity
+  if (!isShortString(body.ticket, ID_MAX)) return rejection('ticket', 'ticket must be a non-empty string')
+  for (const key of ['confirmDeep', 'allowOverLimit']) {
+    if (typeof body[key] !== 'boolean') return rejection(key, `${key} must be a boolean`)
   }
-  return accepted({
-    ...base.value,
-    allowOverLimit: body.allowOverLimit,
-    runId: typeof body.runId === 'string' ? body.runId : null,
-  })
+  return accepted({ ...identity.value, ticket: body.ticket, confirmDeep: body.confirmDeep, allowOverLimit: body.allowOverLimit })
+}
+
+const parseObserve = (url, discovery) => {
+  const query = new URL(url ?? '/', 'http://localhost').searchParams
+  const seen = new Set()
+  for (const key of query.keys()) {
+    if (seen.has(key) || (key !== 'profileId' && key !== 'runId')) return rejection('query', 'unexpected or duplicate query field')
+    seen.add(key)
+  }
+  const value = Object.fromEntries(query)
+  if (!discovery || seen.has('runId')) return parseRunIdentity(value)
+  const profileId = parseProfileId(value)
+  return profileId.ok ? accepted({ profileId: profileId.value }) : profileId
 }
 
 const parseTarget = (value) => {
@@ -236,28 +276,24 @@ const parseApplyBody = (body) => {
 
 const parseCancelBody = (body) => {
   if (!isObject(body)) return rejection('body', 'body must be a JSON object')
-  if (!isShortString(body.planId, ID_MAX)) {
-    return rejection('planId', 'planId must be a non-empty string')
+  if (!['profileId', 'runId', 'action'].some((key) => Object.hasOwn(body, key))) {
+    if (!hasOnly(body, ['planId'])) return rejection('body', 'unexpected cancel field')
+    if (!isShortString(body.planId, ID_MAX)) return rejection('planId', 'planId must be a non-empty string')
+    return accepted({ planId: body.planId })
   }
-  return accepted({ planId: body.planId })
+  if (!hasOnly(body, ['profileId', 'runId', 'action'])) return rejection('body', 'cancel identities are mutually exclusive')
+  const identity = parseRunIdentity(body)
+  if (!identity.ok) return identity
+  if (body.action !== 'cancel' && body.action !== 'release') return rejection('action', 'action must be cancel or release')
+  return accepted({ ...identity.value, action: body.action })
 }
 
-/**
- * Register the five organize routes.
- *
- * @param {{
- *   register: (path: string, handler: Function, label: string) => string,
- *   profileManager: object,
- *   getService: (name: string) => any,
- *   organizeEnabled?: (() => boolean) | boolean,
- *   fenceDenied: (req: object, res: object) => boolean,
- *   effect?: (body: () => (() => void), label: string) => void,
- *   now?: () => number,
- * }} options
- */
+const failure = (status, code, extra) => Object.assign(new Error(code), { status, code, ...extra })
+
 export const registerOrganizeRoutes = ({
   register,
   profileManager,
+  storageDir,
   getService,
   organizeEnabled,
   fenceDenied,
@@ -267,16 +303,37 @@ export const registerOrganizeRoutes = ({
 } = {}) => {
   const enabled = () =>
     typeof organizeEnabled === 'function' ? organizeEnabled() === true : organizeEnabled === true
-  const service = createOrganizeService({
-    profileManager,
-    getService,
-    enabled,
-    now: typeof now === 'function' ? now : () => Date.now(),
-    log,
-  })
-  if (typeof effect === 'function') {
-    effect(() => () => service.dispose(), 'dsh-session-grove: dispose organize plans')
+  const assertEnabled = () => {
+    if (!enabled()) throw failure(403, 'organize-disabled')
   }
+  const captureBaseline = (profileId) => {
+    let documentPath = profileManager.defaultFilePath
+    try { documentPath = profileManager.pathFor?.(profileId) ?? documentPath } catch { /* inactive or invalid id */ }
+    const isFresh = captureManagedStorageRead([profileManager.registryFilePath, documentPath])
+    return () => {
+      assertEnabled()
+      if (!isFresh()) throw failure(409, 'organize-stale')
+    }
+  }
+  const validateBaseline = async ({ profileId, docRevision }) => {
+    assertEnabled()
+    const activeId = await profileManager.activeId()
+    const current = await profileManager.peekFor(activeId)
+    if (current.kind !== 'ok' && current.kind !== 'missing') throw failure(409, 'organize-unavailable', { reason: 'profile-unavailable' })
+    const revision = current.kind === 'missing' ? 0 : current.revision
+    if (activeId !== profileId || revision !== docRevision) throw failure(409, 'organize-stale', { docRevision: revision })
+  }
+  const service = createOrganizeService({ profileManager, getService, enabled, now, captureBaseline,
+    log: (event) => lifecycle.logWorker(event),
+  })
+  const lifecycle = createOrganizeRunHost({ storageDir, now, log, validateBaseline, captureBaseline,
+    execute: service.executePlan, activatePlan: service.activatePlan,
+  })
+  effect?.(() => () => {
+    const stopped = lifecycle.dispose()
+    service.dispose()
+    return stopped
+  }, 'dsh-session-grove: dispose organize lifecycle')
 
   const sendDisabled = (res) => {
     sendJson(res, 403, { ok: false, code: 'organize-disabled', message: 'organize is disabled' })
@@ -291,18 +348,48 @@ export const registerOrganizeRoutes = ({
     })
   }
 
-  /** Serialize one service failure; unknown errors stay 503 `io`. */
-  const sendError = (res, error) => {
-    const status = Number.isInteger(error?.status) ? error.status : 503
-    const body = {
-      ok: false,
-      code: typeof error?.code === 'string' ? error.code : 'io',
-      message: error instanceof Error ? error.message : String(error),
+  /** Only stable classifications make it out of this boundary. */
+  const sendError = (res, error, delivered) => {
+    const code = organizeErrorCode(error?.code) ?? 'io'
+    const status = code !== 'io' && Number.isInteger(error?.status) ? error.status : 503
+    const reason = organizeErrorReason(error?.reason)
+    delivered?.details({ status, code })
+    if (res.destroyed) return
+    sendJson(res, status, {
+      ok: false, code, message: code,
+      ...(reason === undefined ? {} : { reason }),
+      ...(error?.truncated === true ? { truncated: true } : {}),
+      ...(Number.isSafeInteger(error?.docRevision) ? { docRevision: error.docRevision } : {}),
+    })
+  }
+
+  // Subscribe before request I/O. Correlate an early close after the handler
+  // knows which authorized run it belongs to. Neither event cancels the run.
+  const watchDelivery = (res, operation) => {
+    let outcome
+    let run
+    let details
+    let logged = false
+    const emit = () => {
+      if (logged || !outcome || !details) return
+      logged = true
+      log({ event: outcome, operation, runId: run?.runId, hostEpoch: run?.hostEpoch, seq: run?.seq, ...details })
     }
-    if (error?.reason !== undefined) body.reason = error.reason
-    if (error?.truncated === true) body.truncated = true
-    if (error?.docRevision !== undefined) body.docRevision = error.docRevision
-    sendJson(res, status, body)
+    const settle = (event) => {
+      if (outcome) return
+      outcome = event
+      res.removeListener?.('close', close)
+      res.removeListener?.('finish', finish)
+      emit()
+    }
+    const close = () => settle('response-close')
+    const finish = () => settle('response-finish')
+    res.once?.('close', close)
+    res.once?.('finish', finish)
+    return {
+      observe: (snapshot) => { run = snapshot },
+      details: (value) => { details = value; emit() },
+    }
   }
 
   /**
@@ -330,11 +417,11 @@ export const registerOrganizeRoutes = ({
         return { ok: false }
       }
       text = read.text
-    } catch (error) {
+    } catch {
       sendJson(res, 400, {
         ok: false,
         code: 'bad-request',
-        message: `request body unreadable: ${error instanceof Error ? error.message : String(error)}`,
+        message: 'request body unreadable',
       })
       return { ok: false }
     }
@@ -378,62 +465,98 @@ export const registerOrganizeRoutes = ({
     `dsh-session-grove: GET ${ORGANIZE_STATUS_PATH}`,
   )
 
-  const postRoute = (path, label, parse, run, gated = true) =>
-    register(
-      path,
-      async (req, res) => {
-        if (!guard(req, res, 'POST')) return
-        if (gated && !enabled()) {
-          sendDisabled(res)
-          return
-        }
-        const read = await readJsonBody(req, res)
-        if (!read.ok) return
-        const parsed = parse(read.value)
-        if (!parsed.ok) {
-          sendInvalid(res, parsed)
-          return
-        }
-        try {
-          sendJson(res, 200, await run(parsed.value))
-        } catch (error) {
-          sendError(res, error)
-        }
-      },
-      label,
-    )
-
-  const estimatePath = postRoute(
-    ORGANIZE_ESTIMATE_PATH,
-    `dsh-session-grove: POST ${ORGANIZE_ESTIMATE_PATH}`,
-    parseEstimateBody,
-    (value) => service.estimate(value),
+  const postRoute = (path, parse, run, { gated = true, operation } = {}) => register(
+    path,
+    async (req, res) => {
+      if (!guard(req, res, 'POST')) return
+      if (gated && !enabled()) return sendDisabled(res)
+      const delivery = operation ? watchDelivery(res, operation) : null
+      const read = await readJsonBody(req, res)
+      if (!read.ok) {
+        delivery?.details({ status: res.statusCode })
+        return
+      }
+      const parsed = parse(read.value)
+      if (!parsed.ok) {
+        delivery?.details({ status: 422, code: 'organize-invalid' })
+        return sendInvalid(res, parsed)
+      }
+      const send = (status, body, snapshot = body.run) => {
+        delivery?.observe(snapshot)
+        delivery?.details({ status })
+        if (!res.destroyed) sendJson(res, status, body)
+      }
+      try {
+        await run(parsed.value, send)
+      } catch (error) {
+        sendError(res, error, delivery)
+      }
+    },
+    `dsh-session-grove: POST ${path}`,
   )
 
-  const planPath = postRoute(
-    ORGANIZE_PLAN_PATH,
-    `dsh-session-grove: POST ${ORGANIZE_PLAN_PATH}`,
-    parsePlanBody,
-    (value) => service.plan(value),
-  )
+  const estimatePath = postRoute(ORGANIZE_ESTIMATE_PATH, parseEstimateBody, async ({ runId, ...request }, send) => {
+    if (runId === undefined) return send(200, await service.estimate(request))
+    const verify = captureBaseline(request.profileId)
+    const coordinator = await lifecycle.get()
+    const { response, docRevision } = await service.estimateAdmission(request)
+    verify()
+    const admission = coordinator.issue({ runId, profileId: request.profileId, docRevision, request, estimate: response.estimate })
+    send(200, { ...response, admission })
+  })
 
-  const applyPath = postRoute(
-    ORGANIZE_APPLY_PATH,
-    `dsh-session-grove: POST ${ORGANIZE_APPLY_PATH}`,
-    parseApplyBody,
-    (value) => service.apply(value),
-  )
+  const planPath = register(ORGANIZE_PLAN_PATH, (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    if (!enabled()) return sendDisabled(res)
+    req.resume?.() // Retire every body shape, without parsing or dispatching it.
+    sendError(res, failure(409, 'organize-client-refresh-required'))
+  }, `dsh-session-grove: POST ${ORGANIZE_PLAN_PATH}`)
 
-  // `cancel` is profile-agnostic and idempotent; spec §3.15 lists only 422/503
-  // for it, so it is intentionally not behind the config gate: a client must
-  // still be able to drop a cached plan after the feature is switched off.
-  const cancelPath = postRoute(
-    ORGANIZE_CANCEL_PATH,
-    `dsh-session-grove: POST ${ORGANIZE_CANCEL_PATH}`,
-    parseCancelBody,
-    (value) => service.cancel(value),
-    false,
-  )
+  const applyPath = postRoute(ORGANIZE_APPLY_PATH, parseApplyBody, (value, send) =>
+    service.apply(value, (response) => send(200, response)))
 
-  return { statusPath, estimatePath, planPath, applyPath, cancelPath, dispose: service.dispose }
+  const cancelPath = postRoute(ORGANIZE_CANCEL_PATH, parseCancelBody, async (value, send) => {
+    if (value.planId !== undefined) return send(200, service.cancel(value))
+    const coordinator = await lifecycle.get()
+    send(200, { ok: true, run: await coordinator.cancel(value) })
+  }, { gated: false, operation: 'cancel' })
+
+  const runStartPath = postRoute(ORGANIZE_RUN_START_PATH, parseStartBody, async (value, send) => {
+    const coordinator = await lifecycle.get()
+    assertEnabled()
+    send(202, { ok: true, run: await coordinator.start(value) })
+  }, { operation: 'start' })
+
+  const observeRoute = (path, operation, discovery) => register(path, async (req, res) => {
+    if (!guard(req, res, 'GET')) return
+    if (!discovery && !enabled()) return sendDisabled(res)
+    const delivery = watchDelivery(res, operation)
+    try {
+      const parsed = parseObserve(req.url, discovery)
+      if (!parsed.ok) {
+        delivery.details({ status: 422, code: 'organize-invalid' })
+        return sendInvalid(res, parsed)
+      }
+      const { profileId, runId } = parsed.value
+      const coordinator = await lifecycle.get()
+      const send = (payload, snapshot) => {
+        delivery.observe(snapshot)
+        delivery.details({ status: 200 })
+        if (!res.destroyed) sendJson(res, 200, payload)
+      }
+      if (discovery) {
+        const run = await coordinator.status(profileId, runId)
+        return send({ ok: true, run }, run)
+      }
+      assertEnabled()
+      await coordinator.result(profileId, runId, send, delivery.observe)
+    } catch (error) {
+      sendError(res, error, delivery)
+    }
+  }, `dsh-session-grove: GET ${path}`)
+
+  const runStatusPath = observeRoute(ORGANIZE_RUN_STATUS_PATH, 'status', true)
+  const runResultPath = observeRoute(ORGANIZE_RUN_RESULT_PATH, 'result', false)
+
+  return { statusPath, estimatePath, planPath, applyPath, cancelPath, runStartPath, runStatusPath, runResultPath }
 }

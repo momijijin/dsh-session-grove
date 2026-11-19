@@ -16,6 +16,9 @@ import {
   ORGANIZE_CANCEL_PATH,
   ORGANIZE_ESTIMATE_PATH,
   ORGANIZE_PLAN_PATH,
+  ORGANIZE_RUN_RESULT_PATH,
+  ORGANIZE_RUN_START_PATH,
+  ORGANIZE_RUN_STATUS_PATH,
   ORGANIZE_STATUS_PATH,
   PERF_FILE_NAME,
   PERF_PATH,
@@ -75,7 +78,7 @@ const commitBody = (baseRevision, doc) => JSON.stringify({ baseRevision, doc })
 test('route registration mounts the frozen paths and diagnostics by default', async (t) => {
   const mounted = await mountRoutes()
   t.after(() => mounted.cleanup())
-  assert.equal(mounted.routes.length, 19)
+  assert.equal(mounted.routes.length, 22)
   for (const path of [LOAD_PATH, COMMIT_PATH, DIAGNOSTICS_PATH, DEBUG_PATH]) {
     assert.equal(mounted.routes.some((route) => route.path === path), true)
   }
@@ -85,6 +88,9 @@ test('route registration mounts the frozen paths and diagnostics by default', as
     ORGANIZE_PLAN_PATH,
     ORGANIZE_APPLY_PATH,
     ORGANIZE_CANCEL_PATH,
+    ORGANIZE_RUN_START_PATH,
+    ORGANIZE_RUN_STATUS_PATH,
+    ORGANIZE_RUN_RESULT_PATH,
   ]) {
     assert.equal(mounted.routes.some((route) => route.path === path), true, `${path} must be mounted`)
     assert.equal(mounted.mounted.routes.includes(path), true, `${path} must be reported by registerRoutes`)
@@ -106,7 +112,7 @@ test('route registration mounts the frozen paths and diagnostics by default', as
   )
 })
 
-test('a legacy single-store composition with events and skill repair keeps 21 routes', async (t) => {
+test('a legacy single-store composition with events and skill repair has 24 routes', async (t) => {
   const temp = await makeTempStore()
   t.after(temp.cleanup)
   const hub = createChangeHub()
@@ -119,7 +125,7 @@ test('a legacy single-store composition with events and skill repair keeps 21 ro
     changeHub: hub,
     skillDshHome: temp.dir,
   })
-  assert.equal(mounted.routes.length, 21)
+  assert.equal(mounted.routes.length, 24)
   assert.equal(
     mounted.routes.some((route) => route.path.startsWith('/dsh-session-grove/profiles')),
     false,
@@ -672,9 +678,9 @@ const makeProfileRoutes = async (t, { activeId, revision = 3, profiles } = {}) =
   return { home, manager, mounted }
 }
 
-test('a profile-manager composition mounts the six profile routes (25 total)', async (t) => {
+test('a profile-manager composition mounts the six profile routes (28 total)', async (t) => {
   const { mounted } = await makeProfileRoutes(t, { activeId: 'default' })
-  assert.equal(mounted.routes.length, 25)
+  assert.equal(mounted.routes.length, 28)
   for (const path of [
     PROFILES_PATH,
     PROFILES_PREVIEW_PATH,

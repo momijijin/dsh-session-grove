@@ -144,7 +144,7 @@ test('apply() returns void synchronously and mounts the host routes inside ctx.e
 
   // Cordis 4.0.5 treats the return value as the plugin effect list.
   assert.equal(returned, undefined)
-  assert.equal(routes.length, 27)
+  assert.equal(routes.length, 30)
   assert.equal(routes.some((route) => route.path === '/dsh-session-grove/control/catalog'), true)
   assert.equal(routes.some((route) => route.path === PERF_PATH), true, 'the .66 perf ingest is mounted in production')
   for (const path of [
@@ -153,6 +153,9 @@ test('apply() returns void synchronously and mounts the host routes inside ctx.e
     '/dsh-session-grove/organize/plan',
     '/dsh-session-grove/organize/apply',
     '/dsh-session-grove/organize/cancel',
+    '/dsh-session-grove/organize/run/start',
+    '/dsh-session-grove/organize/run/status',
+    '/dsh-session-grove/organize/run/result',
   ]) {
     assert.equal(routes.some((route) => route.path === path), true, `${path} must be mounted in production`)
   }

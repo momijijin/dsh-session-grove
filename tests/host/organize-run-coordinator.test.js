@@ -33,12 +33,14 @@ const setup = (overrides = {}) => {
   const coordinator = createOrganizeRunCoordinator({
     hostEpoch: 'epoch-2', recovery, now: () => at,
     schedule: (fn, delayMs) => {
+      overrides.beforeSchedule?.(delayMs)
       const job = { fn, at: at + delayMs }
       jobs.add(job)
       return () => jobs.delete(job)
     },
     log: (event) => logs.push(event),
     validateBaseline: overrides.validateBaseline ?? (() => {}),
+    activatePlan: overrides.activatePlan,
     execute: (request, context) => {
       calls.push({ request, context })
       executing.resolve()
@@ -99,6 +101,58 @@ test('holds fake model behind fast start', async () => {
   assert.equal(ready.stage, 'preview')
   assert.equal(ready.progress.total, null)
   assert.equal((await h.coordinator.result('p1', 'r1')).planId, 'plan-1')
+})
+
+test('passes the exact result and revokes activated authority before terminal marker settlement', async () => {
+  const entered = makeDeferred()
+  const release = makeDeferred()
+  const raw = plan()
+  let authority
+  let revoked = false
+  const h = setup({
+    activatePlan: (result, controls) => {
+      assert.equal(result, raw)
+      authority = controls
+      return () => { revoked = true }
+    },
+    recovery: { write: async ({ state }) => {
+      if (state === 'closed') { entered.resolve(); await release.promise }
+    } },
+  })
+  await h.coordinator.start(h.input())
+  const { task } = await h.startExecution()
+  h.model.resolve(raw)
+  await task
+  const ready = await h.coordinator.status('p1', 'r1')
+  assert.equal(ready.expiresAt, authority.readyAt + TTL)
+  assert.doesNotThrow(authority.assertReady)
+  const closed = h.coordinator.cancel(releaseInput())
+  try {
+    await entered.promise
+    assert.equal(revoked, true)
+    assert.throws(authority.assertReady, isError(409, 'organize-run-not-ready'))
+    await assert.rejects(h.coordinator.result('p1', 'r1'), isError(409, 'organize-run-not-ready'))
+  } finally {
+    release.resolve()
+  }
+  assert.equal((await closed).state, 'closed')
+})
+
+const releaseInput = () => ({ profileId: 'p1', runId: 'r1', action: 'release' })
+
+test('a failed expiry installation revokes activation without ever publishing ready', async () => {
+  let revoked = false
+  const h = setup({
+    activatePlan: () => () => { revoked = true },
+    beforeSchedule: (delayMs) => { if (delayMs > 0) throw new Error('scheduler failed') },
+  })
+  await h.coordinator.start(h.input())
+  const { task } = await h.startExecution()
+  h.model.resolve(plan())
+  await task
+  assert.equal(revoked, true)
+  assert.equal((await h.coordinator.status('p1', 'r1')).state, 'failed')
+  assert.equal(h.logs.some(({ state }) => state === 'ready'), false)
 })
 
 test('deduplicates in-flight and ready starts', async () => {

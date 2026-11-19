@@ -90,6 +90,9 @@ export { MAX_PROFILE_NAME, MAX_PROFILES } from '../shared/profile-limits.js'
  */
 export const ORGANIZE_BASE_PATH = `${BASE_PATH}/organize`
 export const ORGANIZE_STATUS_PATH = `${ORGANIZE_BASE_PATH}/status`
+export const ORGANIZE_RUN_START_PATH = `${ORGANIZE_BASE_PATH}/run/start`
+export const ORGANIZE_RUN_STATUS_PATH = `${ORGANIZE_BASE_PATH}/run/status`
+export const ORGANIZE_RUN_RESULT_PATH = `${ORGANIZE_BASE_PATH}/run/result`
 export const ORGANIZE_ESTIMATE_PATH = `${ORGANIZE_BASE_PATH}/estimate`
 export const ORGANIZE_PLAN_PATH = `${ORGANIZE_BASE_PATH}/plan`
 export const ORGANIZE_APPLY_PATH = `${ORGANIZE_BASE_PATH}/apply`
