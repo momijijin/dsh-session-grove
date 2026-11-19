@@ -119,7 +119,7 @@ const makeFakeLlm = (options = {}) => {
             await options.beforeReply?.(streamOptions)
             yield { type: 'text-delta', index: 0, text }
             yield { type: 'usage', usage: options.usage ?? { inputTokens: 100, outputTokens: 20, totalTokens: 120 } }
-            yield { type: 'finish', reason: { kind: 'stop' } }
+            yield { type: 'finish', reason: { kind: options.finishKind ?? 'stop' } }
           })()
         },
       }
@@ -372,6 +372,61 @@ test('ack before model unblocks; same run across retry or windows; status and re
   assert.equal(host.counters.listSessions, counts)
   assert.deepEqual(await readFile(host.temp.filePath), before)
   assert.equal((await claimNames(host)).length, 1)
+})
+
+test('provider max-tokens is an allowlisted end-to-end truncated failure, with no extra spend', async (t) => {
+  const usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+  const host = await makeMounted({ sessions: [session()], hostOptions: { llmOptions: { finishKind: 'max-tokens', usage } } })
+  t.after(host.cleanup)
+  const before = await readFile(host.temp.filePath)
+  const failed = await runOrganize(host.mounted, { runId: 'output-truncated' })
+  assert.deepEqual(failed.json.run.error, { code: 'organize-llm-failed', reason: 'truncated', stage: 'quick' })
+  assert.equal(failed.json.run.state, 'failed')
+  assert.deepEqual(failed.json.run.usage, { ...usage, calls: 1, completeness: 'reported' })
+  assert.equal((await getOrganizeRun(host.mounted, organizePaths.result, inputQuery(failed.startInput))).json.code, 'organize-run-not-ready')
+  const replay = await postOrganize(host.mounted, organizePaths.start, failed.startInput)
+  assert.deepEqual(replay.json.run.error, failed.json.run.error)
+  assert.equal(host.llmState.streams.length, 1)
+  const logPath = join(host.temp.storages, 'dsh-session-grove.organize.ndjson')
+  const log = (await readFile(logPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line))
+  assert.ok(log.some((row) => row.event === 'attempt-error' && row.reason === 'truncated' && row.truncated === true))
+  assert.deepEqual(await readFile(host.temp.filePath), before)
+})
+
+test('overdue valid provider stops retain the run slot through drain and only use the timeout retries', async (t) => {
+  // Advance monotonically without pumping the native AbortSignal timer, as
+  // happens when a provider monopolizes the JS turn before reporting a stop.
+  let monotonic = 100
+  const realNow = performance.now.bind(performance)
+  t.mock.method(performance, 'now', () => monotonic)
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let attempts = 0
+  const usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+  const host = await makeMounted({ sessions: [session()], hostOptions: { llmOptions: {
+    beforeReply: async () => {
+      monotonic += 90_001
+      if (++attempts === 1) { entered.resolve(); await release.promise }
+    },
+    usage,
+  } } })
+  t.after(async () => { release.resolve(); await host.cleanup() })
+  const { input } = await admit(host.mounted, 'overdue-provider')
+  assert.equal((await postOrganize(host.mounted, organizePaths.start, input)).res.statusCode, 202)
+  await entered.promise
+  try {
+    const competing = await admit(host.mounted, 'before-drain')
+    assert.equal((await postOrganize(host.mounted, organizePaths.start, competing.input)).json.code, 'organize-run-busy')
+    assert.equal((await getOrganizeRun(host.mounted, organizePaths.result, inputQuery(input))).json.code, 'organize-run-not-ready')
+    assert.equal(host.llmState.streams.length, 1)
+  } finally { release.resolve() }
+  const failed = (await waitOrganizeRun(host.mounted, inputQuery(input), realNow)).json.run
+  assert.equal(failed.state, 'failed')
+  assert.deepEqual(failed.error, { code: 'organize-llm-failed', reason: 'timeout', stage: 'quick' })
+  assert.deepEqual(failed.usage, { ...usage, calls: 2, completeness: 'reported' })
+  assert.equal(host.llmState.streams.length, 2)
+  assert.equal((await getOrganizeRun(host.mounted, organizePaths.result, inputQuery(input))).json.code, 'organize-run-not-ready')
+  assert.equal((await host.store.peek()).revision, 1)
 })
 
 const inputQuery = ({ runId, profileId }) => ({ runId, profileId })

@@ -336,7 +336,7 @@ test('finish.reason.kind covers the five states: stop, max-tokens, tool-calls, e
   const truncated = makeSeam({ script: () => finishChunks({ kind: 'max-tokens' }, '{"a"') })
   await assert.rejects(
     () => truncated.llm.call({ system: 's', user: 'u', maxTokens: 2048, deadlineMs: deadline }),
-    { code: 'organize-llm-failed', reason: 'format', truncated: true, finish: 'max-tokens', calls: 1 },
+    { code: 'organize-llm-failed', reason: 'truncated', truncated: true, finish: 'max-tokens', calls: 1 },
   )
   assert.deepEqual(truncated.state.streams.map(({ config }) => config.maxTokens), [2048])
 
@@ -373,6 +373,40 @@ test('a thrown stream error is classified instead of escaping raw', async () => 
     () => llm.call({ system: 's', user: 'u', maxTokens: 8, deadlineMs: deadline }),
     (error) => error.code === 'organize-llm-failed' && error.reason === 'error',
   )
+})
+
+test('the deadline covers preparation plus streaming, and counts usage before rejecting an overdue stop', async (t) => {
+  let monotonic = 100
+  t.mock.method(performance, 'now', () => monotonic)
+  const usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+  const measured = []
+  const { llm, fake, state } = makeSeam({ script: () => {
+    monotonic += 15
+    return textChunks('{}', usage)
+  } })
+  fake.onPrepare = () => { monotonic += 40 }
+  await assert.rejects(llm.call({ system: 's', user: 'u', deadlineMs: 50, onAttempt: (report) => measured.push(report) }), {
+    reason: 'timeout', usage, calls: 1,
+  })
+  assert.deepEqual(measured, [usage])
+  assert.equal(state.streams.length, 1)
+})
+
+test('caller cancellation wins over a simultaneous deadline and adapter timeout after usage settles', async (t) => {
+  let monotonic = 100
+  t.mock.method(performance, 'now', () => monotonic)
+  const caller = new AbortController()
+  const usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+  const measured = []
+  const { llm, state } = makeSeam({ script: () => {
+    monotonic += 51
+    caller.abort()
+    return [{ type: 'usage', usage }, new DOMException('fake timeout', 'TimeoutError')]
+  } })
+  await assert.rejects(llm.generateJson({ system: 's', user: 'u', deadlineMs: 50, signal: caller.signal,
+    onAttempt: (report) => measured.push(report) }), { reason: 'aborted', usage, calls: 1 })
+  assert.deepEqual(measured, [usage])
+  assert.equal(state.streams.length, 1)
 })
 
 test('an AbortError that did not come from the caller becomes a timeout', async () => {

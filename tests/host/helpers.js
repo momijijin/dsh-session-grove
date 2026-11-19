@@ -300,13 +300,13 @@ export const estimateOrganizeRun = (mounted, overrides = {}) => postOrganize(mou
   modelSelection: { provider: 'prov', model: 'model' }, ...overrides,
 })
 
-export const waitOrganizeRun = async (mounted, query) => {
-  const timeout = performance.now() + 5000
+export const waitOrganizeRun = async (mounted, query, now = () => performance.now()) => {
+  const timeout = now() + 5000
   do {
     const status = await getOrganizeRun(mounted, organizePaths.status, query)
     if (status.res.statusCode !== 200 || !['queued', 'running', 'cancelling'].includes(status.json.run?.state)) return status
     await delay(5)
-  } while (performance.now() < timeout)
+  } while (now() < timeout)
   throw new Error(`organize run did not settle: ${query.runId}`)
 }
 

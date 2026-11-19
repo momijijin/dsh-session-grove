@@ -24,7 +24,7 @@ import { SUMMARY_SYSTEM_PROMPT } from '../../src/host/organize-llm.js'
 import { assertCandidateDoc } from '../../src/host/organize-service.js'
 import { findArchiveViolation } from '../../src/shared/archive.js'
 import { validateDoc } from '../../src/shared/model.js'
-import { createTestProfileManager, getOrganizeRun, makeRequest, makeTempProfileHome, makeTempStore, mountRoutes, organizePaths, PROFILE_ID, runOrganize } from './helpers.js'
+import { createTestProfileManager, getOrganizeRun, makeRequest, makeResponse, makeTempProfileHome, makeTempStore, mountRoutes, organizePaths, PROFILE_ID, postOrganize, runOrganize } from './helpers.js'
 
 const NOW = 1_800_000_000_000
 const openConnection = () => ({ requestRejection: () => undefined })
@@ -313,19 +313,198 @@ test('apply returns the next document and never commits it', async (t) => {
   assert.equal(host.world.counters.readTitleSnapshots, 0)
 })
 
-test('replaying the same planId + baseRevision returns the identical document', async (t) => {
+test('an exact replay rereads metadata and keeps the same opaque group ID', async (t) => {
   const host = await makeMounted()
   t.after(host.cleanup)
   const plan = await planQuick(host)
   const first = await post(host.mounted, ORGANIZE_APPLY_PATH, applyBody(plan.json.planId))
   assert.equal(first.res.statusCode, 200)
-  const streamsAfterFirst = host.world.counters.streams
+  const { streams, prepares, listSessions } = host.world.counters
   const second = await post(host.mounted, ORGANIZE_APPLY_PATH, applyBody(plan.json.planId))
   assert.equal(second.res.statusCode, 200)
-  assert.deepEqual(second.json, first.json, 'random group ids stay identical on replay')
-  assert.equal(host.world.counters.streams, streamsAfterFirst, 'replay never calls the model again')
+  assert.deepEqual(second.json, first.json, 'opaque group IDs stay identical for the same target')
+  assert.match(newGroupOf(second.json.doc).id, /^g-[0-9a-f]{12}$/)
+  assert.equal(host.world.counters.listSessions, listSessions + 1)
+  assert.equal(host.world.counters.streams, streams)
+  assert.equal(host.world.counters.prepares, prepares)
   assert.equal(host.commits.count, 0)
 })
+
+test('lost Apply response does not bind later edits or an equivalent normalized target', async (t) => {
+  const host = await makeMounted()
+  t.after(host.cleanup)
+  const plan = await planQuick(host)
+  const draft = applyBody(plan.json.planId)
+  const { streams, prepares, listSessions } = host.world.counters
+  const before = await fs.readFile(host.temp.filePath)
+  let undelivered
+  const lost = makeResponse()
+  lost.end = (chunk) => { undelivered = JSON.parse(chunk); lost.emit('close') }
+  const first = await postOrganize(host.mounted, ORGANIZE_APPLY_PATH, draft, lost)
+  assert.equal(first.res.statusCode, 200)
+  assert.equal(first.json, undefined, 'no response body was delivered to the caller')
+  const originalId = newGroupOf(undelivered.doc).id
+
+  host.world.sessions[1].title = 'title after response loss'
+  const changed = await post(host.mounted, ORGANIZE_APPLY_PATH, {
+    ...draft,
+    groups: [{ ref: 'n1', name: 'New choice' }],
+    assignments: [draft.assignments[1], { sessionId: 's-1', target: { kind: 'existing', id: 'g-1' } }],
+    allowChanged: ['s-2'],
+  })
+  assert.equal(changed.res.statusCode, 200)
+  assert.equal(newGroupOf(changed.json.doc).name, 'New choice')
+  const changedId = newGroupOf(changed.json.doc).id
+  assert.notEqual(changedId, originalId)
+  assert.deepEqual(changed.json.applied, [{ sessionId: 's-2', groupId: changedId }, { sessionId: 's-1', groupId: 'g-1' }])
+  assert.deepEqual(changed.json.skipped, [])
+
+  const equivalent = await post(host.mounted, ORGANIZE_APPLY_PATH, {
+    ...draft,
+    groups: [{ ref: 'replacement-ref', name: '  整理组  ', parentId: 'missing-parent' }],
+    assignments: draft.assignments.map(({ sessionId }) => ({ sessionId, target: { kind: 'new', ref: 'replacement-ref' } })),
+  })
+  assert.equal(equivalent.res.statusCode, 200)
+  assert.equal(newGroupOf(equivalent.json.doc).id, originalId)
+  assert.deepEqual(equivalent.json.applied, [{ sessionId: 's-1', groupId: originalId }])
+  assert.deepEqual(equivalent.json.skipped, [{ sessionId: 's-2', reason: 'titleChanged' }])
+  assert.deepEqual(equivalent.json.groups, [{ ref: 'replacement-ref', name: '整理组', parentId: null, sessionIds: ['s-1'] }])
+  assert.equal(host.world.counters.listSessions, listSessions + 3)
+  assert.equal(host.world.counters.streams, streams)
+  assert.equal(host.world.counters.prepares, prepares)
+  assert.equal(host.commits.count, 0)
+  assert.deepEqual(await fs.readFile(host.temp.filePath), before)
+})
+
+test('same-revision exact deep Apply sees archive, title and content changes', async (t) => {
+  const host = await makeMounted({ sessions: ['s-1', 's-2', 's-3', 's-4'].map((id) => session(id)) })
+  t.after(host.cleanup)
+  const plan = await planDeep(host)
+  const draft = applyBody(plan.json.planId, {
+    assignments: host.world.sessions.map(({ id: sessionId }) => ({ sessionId, target: { kind: 'new', ref: 'n1' } })),
+  })
+  const first = await post(host.mounted, ORGANIZE_APPLY_PATH, draft)
+  assert.equal(first.json.applied.length, 4)
+  const before = await fs.readFile(host.temp.filePath)
+  const { streams, prepares, listSessions } = host.world.counters
+  host.world.archived.add('s-2')
+  host.world.sessions[2].title = 'new title'
+  host.world.sessions[3].revision += 1
+  const retry = await post(host.mounted, ORGANIZE_APPLY_PATH, draft)
+  assert.equal(retry.res.statusCode, 200)
+  assert.equal(retry.json.baseRevision, 1)
+  assert.deepEqual(retry.json.skipped, [
+    { sessionId: 's-2', reason: 'archived' }, { sessionId: 's-3', reason: 'titleChanged' }, { sessionId: 's-4', reason: 'contentChanged' },
+  ])
+  assert.deepEqual(retry.json.applied, [{ sessionId: 's-1', groupId: newGroupOf(first.json.doc).id }])
+  assert.equal(host.world.counters.listSessions, listSessions + 1)
+  assert.equal(host.world.counters.streams, streams)
+  assert.equal(host.world.counters.prepares, prepares)
+  assert.equal(host.commits.count, 0)
+  assert.deepEqual(await fs.readFile(host.temp.filePath), before)
+})
+
+test('Apply never aliases a new target onto an occupied opaque ID at the same revision', async (t) => {
+  const host = await makeMounted()
+  t.after(host.cleanup)
+  const plan = await planQuick(host)
+  const draft = applyBody(plan.json.planId)
+  const first = await post(host.mounted, ORGANIZE_APPLY_PATH, draft)
+  const existingId = newGroupOf(first.json.doc).id
+  // Simulate an out-of-band writer outside the managed stamp, at the same revision.
+  const native = JSON.parse(await fs.readFile(host.temp.filePath, 'utf8'))
+  native.groups.push({ id: existingId, name: 'Unrelated existing target', icon: 'folder', parentId: null, sessionIds: [] })
+  await fs.writeFile(host.temp.filePath, JSON.stringify(native))
+  const retry = await post(host.mounted, ORGANIZE_APPLY_PATH, draft)
+  assert.equal(retry.res.statusCode, 200)
+  assert.equal(retry.json.baseRevision, first.json.baseRevision)
+  assert.deepEqual(retry.json.doc.groups.find(({ id }) => id === existingId).sessionIds, [])
+  assert.notEqual(retry.json.applied[0].groupId, existingId)
+  assert.deepEqual((await post(host.mounted, ORGANIZE_APPLY_PATH, draft)).json, retry.json)
+  assert.equal(host.commits.count, 0)
+  assert.equal(host.world.counters.streams, 1)
+})
+
+for (const duringRetry of ['native archive during baseline', 'release', 'disable', 'managed commit', 'profile ABA']) {
+  test(`Apply retries do not publish stale candidates after ${duringRetry}`, async (t) => {
+    const home = await makeTempProfileHome()
+    const manager = createTestProfileManager(home)
+    const writer = createTestProfileManager(home)
+    const world = makeWorld()
+    const services = makeServices(world, makeFakeLlm(world))
+    const base = { version: 1, groups: [], ungrouped: [] }
+    assert.equal((await writer.storeFor('default').commit(0, base)).kind, 'ok')
+    assert.equal((await writer.registry.createProfile({ baseRevision: 0, id: PROFILE_ID, name: 'Other' })).kind, 'ok')
+    assert.equal((await writer.registry.activateProfile({ id: 'default', expectedRegistryRevision: 1 })).kind, 'ok')
+    let enabled = true
+    const mounted = await mountRoutes({ profileManager: manager, connection: openConnection(), services, organizeEnabled: () => enabled })
+    t.after(async () => { await mounted.cleanup(); await home.cleanup() })
+    const plan = await planQuick({ mounted })
+    const draft = applyBody(plan.json.planId)
+    const apply = (input = draft) => post(mounted, ORGANIZE_APPLY_PATH, input)
+    const first = await apply()
+    assert.equal(first.res.statusCode, 200)
+    const entered = Promise.withResolvers()
+    const unblock = Promise.withResolvers()
+    const listSessions = services.sessionQuery.listSessions
+    services.sessionQuery.listSessions = async () => {
+      services.sessionQuery.listSessions = listSessions
+      const rows = await listSessions()
+      if (duringRetry === 'native archive during baseline') {
+        const peekFor = manager.peekFor
+        manager.peekFor = async (id) => {
+          manager.peekFor = peekFor
+          const current = await peekFor(id)
+          entered.resolve()
+          await unblock.promise
+          return current
+        }
+      } else {
+        entered.resolve()
+        await unblock.promise
+      }
+      return rows
+    }
+    const changed = { ...draft, groups: [{ ref: 'n1', name: 'Changed' }] }
+    const pending = apply(duringRetry === 'native archive during baseline' || duringRetry === 'release' ? draft : changed)
+    try {
+      assert.equal(await Promise.race([entered.promise.then(() => true), pending.then(() => false)]), true,
+        'retry really reaches the metadata/baseline await')
+      if (duringRetry === 'release') {
+        const released = await post(mounted, ORGANIZE_CANCEL_PATH, { profileId: 'default', runId: plan.json.runId, action: 'release' })
+        assert.equal(released.json.run.state, 'closed')
+      } else if (duringRetry === 'disable') {
+        enabled = false
+      } else if (duringRetry === 'managed commit') {
+        assert.equal((await writer.storeFor('default').commit(1, { ...base, ungrouped: ['winning'] })).kind, 'ok')
+      } else if (duringRetry === 'profile ABA') {
+        assert.equal((await writer.registry.activateProfile({ id: PROFILE_ID, expectedRegistryRevision: 2 })).kind, 'ok')
+        assert.equal((await writer.registry.activateProfile({ id: 'default', expectedRegistryRevision: 3 })).kind, 'ok')
+      } else {
+        world.archived.add('s-2')
+        const overlap = await apply(changed)
+        assert.equal(newGroupOf(overlap.json.doc).name, 'Changed')
+        assert.deepEqual(overlap.json.skipped, [{ sessionId: 's-2', reason: 'archived' }])
+      }
+    } finally { unblock.resolve() }
+    const retry = await pending
+    if (duringRetry === 'native archive during baseline') {
+      const id = newGroupOf(first.json.doc).id
+      assert.equal(retry.res.statusCode, 200)
+      assert.deepEqual(retry.json.applied, [{ sessionId: 's-1', groupId: id }])
+      assert.deepEqual(retry.json.skipped, [{ sessionId: 's-2', reason: 'archived' }])
+    } else {
+      const expected = duringRetry === 'release' ? 'organize-plan-expired'
+        : duringRetry === 'disable' ? 'organize-disabled' : 'organize-stale'
+      assert.equal(retry.json.code, expected)
+      assert.equal('doc' in retry.json, false)
+    }
+    assert.equal(world.counters.streams, 1)
+    const stored = await manager.peekFor('default')
+    assert.deepEqual(stored.doc.groups, [])
+    assert.equal(stored.revision, duringRetry === 'managed commit' ? 2 : 1)
+  })
+}
 
 /* ------------------------------------------------------------------ stale */
 

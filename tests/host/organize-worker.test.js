@@ -334,7 +334,7 @@ test('caller cancellation takes precedence over a late HTTP 413 finish', async (
 
 test('a truncated reply cannot spend above the planned output ceiling', async () => {
   const { execute, world } = fixture(1, { modelInfo: () => NARROW, script: () => ({ finish: { kind: 'max-tokens' } }) })
-  await assert.rejects(execute(), { code: 'organize-llm-failed', reason: 'format' })
+  await assert.rejects(execute(), { code: 'organize-llm-failed', reason: 'truncated' })
   assert.deepEqual(world.calls.map(({ config }) => config.maxTokens), [128])
 })
 
