@@ -61,7 +61,7 @@ test('estimateDeep prices one call per analyzed session at live-600 and cold-50 
   assert.equal(estimate.inputTokens, 34)
   assert.equal(estimate.outputTokens, 304)
   assert.equal(estimate.totalTokens, 338)
-  assert.equal(estimate.timeMs, 9600)
+  assert.equal(estimate.timeMs, 19200)
 
   const liveText = firstTextOf({ live: true, rawFirstText: '中'.repeat(700) }).text
   const coldText = firstTextOf({ live: false, outlinePrompt: '中'.repeat(50) }).text

@@ -277,6 +277,7 @@ const createHarness = (options = {}) => {
     storage,
     isPending: options.isPending ?? (() => false),
     uuid: (prefix) => `${prefix}-${(ids += 1)}`,
+    ...(options.initialMode === undefined ? {} : { initialMode: options.initialMode }),
     autoProbe: false,
   })
   return { run, store, api, storage, lock, undo, calls }
@@ -403,6 +404,14 @@ test('first use is per profile, blocks start and is acknowledged once', async ()
 // ---------------------------------------------------------------------------
 // Mode / logic input
 // ---------------------------------------------------------------------------
+test('initialMode deep selects deep first and still permits switching to quick', async () => {
+  const harness = createHarness({ initialMode: 'deep' })
+  await openAndRefresh(harness)
+  assert.equal(harness.run.getSnapshot().mode, 'deep')
+  assert.equal(harness.run.setMode('quick'), true)
+  assert.equal(harness.run.getSnapshot().mode, 'quick')
+})
+
 test('mode and logic are editable only before a run and logic is remembered per profile', async () => {
   const harness = createHarness()
   skipFirstUse(harness)

@@ -6,7 +6,7 @@ and calls only the host `ctx.llm`; the host enumerates ungrouped, non-archived
 and non-subagent sessions without reading a session log, and the client
 previews, applies through **one** `commitStrict`, and can undo the last apply.
 The final Step 5 gate sequence (the style/test/release rerun after the docs
-writeback) runs **1418/1418** unit/contract tests (0 fail, 0 skip; 4.3 s
+writeback) runs **1419/1419** unit/contract tests (0 fail, 0 skip; 4.3 s
 across the batch's gate logs) with coverage **95.74% lines / 87.03% branches /
 92.54% functions** (the batch's coverage-gate logs read 95.73–95.74 /
 87.03–87.05 / 92.54; 92/80/85 thresholds).

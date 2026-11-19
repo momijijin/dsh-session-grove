@@ -53,8 +53,8 @@ const MAX_UNANALYZED_RATIO = 0.2
 /** Time estimate assumption: output token throughput. */
 const OUTPUT_TOKENS_PER_SECOND = 40
 
-/** Deep per-session summary concurrency (also the estimate default). */
-const ORGANIZE_CONCURRENCY = 3
+/** Deep per-session summaries run one at a time (also the estimate default). */
+const ORGANIZE_CONCURRENCY = 1
 
 /** Cross-window organize lock: stale after 60s without a heartbeat. */
 const LOCK_TTL_MS = 60000

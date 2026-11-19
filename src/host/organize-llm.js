@@ -680,7 +680,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
   }
 
   /**
-   * Deep-mode per-session summaries (spec §3.4.1): concurrency 3, one transient
+   * Deep-mode per-session summaries (spec §3.4.1): one at a time, one transient
    * retry per session, and the 20% gate measured against every candidate.
    */
   const summarize = async ({

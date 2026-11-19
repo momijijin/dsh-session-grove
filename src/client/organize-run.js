@@ -133,6 +133,7 @@ const initialStatus = () => ({ loaded: false, enabled: null, available: null, re
  *   isPending?: () => boolean,
  *   uuid?: (prefix: string) => string,
  *   autoProbe?: boolean,
+ *   initialMode?: 'quick'|'deep',
  * }} deps
  */
 const createOrganizeRun = ({
@@ -151,12 +152,13 @@ const createOrganizeRun = ({
   isPending = () => false,
   uuid = defaultUuid,
   autoProbe = true,
+  initialMode = 'quick',
   trace = () => {},
 } = {}) => {
   let state = 'idle'
   let opened = false
   let disposed = false
-  let mode = 'quick'
+  let mode = initialMode === 'deep' ? 'deep' : 'quick'
   let logic = { preset: '', text: '' }
   let firstUse = false
   let runId = null
