@@ -5,6 +5,34 @@ Status: `0.4.0-beta.67`
 and calls only the host `ctx.llm`; the host enumerates ungrouped, non-archived
 and non-subagent sessions without reading a session log, and the client
 previews, applies through **one** `commitStrict`, and can undo the last apply.
+
+## Background organize lifecycle (T6 / 2026-11-19)
+
+Current `.67` gates: **1595** unit/contract, **58** UI runtime, coverage
+**95.73–95.74% lines / 87.52% branches / 93.08% functions** (thresholds 92/80/85),
+**542 keys × 19**. Build, bundle freshness/syntax, style, release structure and
+pack dry run pass; `DOC_VERSION` is still 1. Browser lifecycle tests are an
+opt-in lane (`npm run test:organize-lifecycle`), not included in the coverage
+percentages.
+
+| Lane | Evidence and boundary |
+|---|---|
+| Lifecycle: wide model window | Chromium on a disposable loopback Node host with real routes/coordinator, controller, React views and CAS. 47 serial synthetic summaries + 1 cluster, 576 synthetic reported tokens. The run took **317.472 s** wall time and remained the same run/plan through 8.229 s offline, reload and a separate observer. The browser received `202` in **53 ms** with model work held. |
+| Lost ACK, retry, crash and cancellation | The transport fixture truncates a real `202`; the browser's request fails, then actual status discovery recovers without another start. Explicit byte-identical replay simulates an intermediary (not an assertion of automatic Chromium POST retry). A separate unconsumed case requires user action to resend. New process and port with empty browser storage report `interrupted` and reject the old ticket; no worker resumes. Explicit summary/cluster cancellation retains late synthetic usage but publishes no plan. |
+| Small context, RTL and expiry | 47 summaries + two cluster batches (24 + 23) against a synthetic 4,200-token native window and an 800-token output default; all 47 identities survive exactly once. At 360×620, Arabic RTL preview measures 340×588 and content scrolls vertically without horizontal overflow. Ready TTL is 15 minutes; expiry is tested by advancing the fixture host clock, not waiting another 15 minutes. |
+| Apply / Undo safety | Preview and observations do not change revision. One manual Apply commits revision 0 → 1 then releases; Undo commits 1 → 2 via the same CAS. Denied and stale Apply do not write; a racing real CAS conflict returns 409 and neither releases nor overwrites the winning document. Archive, title/content and profile reconciliation also remain covered by the unit/contract suites. |
+| Same-pack isolated installed host | `test:isolated` initially exited 1 on a stale English profile-count assertion; same pack on a fresh home passed once the test was corrected (no product change). Narrow matrix 30/0/0; profile preview 560×560, sidebar 256 px, scroll 3659 > 466, row gaps [0,0,0]. `test:ui-browser` passed on a separate fresh home. |
+| Same-pack locale host | A third fresh home with the Japanese fixture: `test:locale-pack` and `test:all-locales` passed (23/23 locale/alias cases). This exercises the host locale smoke/switch surfaces; it is not an organizer-flow sweep in all languages. |
+
+The installed host lanes used the single code-evidence tarball SHA-256
+`CF65FF58683D2143917DA4CE174B6054FFEBFC5773C45324804681A58D2E53E3`
+(1,208,684 bytes, 277 entries; pre-T6-docs pack), not the older `.67` packs below.
+The lifecycle lane uses the same production source and a synthetic host-service
+fixture, not the installed desktop web shell. No real provider calls, billing,
+user desktop acceptance, or user-profile installation are claimed in T6.
+
+### Historical `.67` Step 5 baseline (2026-11-17)
+
 The final Step 5 gate sequence (the style/test/release rerun after the docs
 writeback) runs **1419/1419** unit/contract tests (0 fail, 0 skip; 4.3 s
 across the batch's gate logs) with coverage **95.74% lines / 87.03% branches /

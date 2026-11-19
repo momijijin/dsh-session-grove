@@ -5,7 +5,7 @@
 已验证壳：社区版 DSH Desktop **Stable** 2.0.18（rc.2）；官方 DeepSeek Harness 桌面版 0.2.2.0（rc.1，隔离 A+）；0.2.1.0（rc.5）为 `.60` 历史验证（隔离 A+ + 桌面窗口验收）  
 明确不支持：社区版 DSH Desktop Beta、社区版 DSH NEXT（`-next`）  
 分发状态：`.60` 已上架 dshmarket；GitHub Release 附件与本地 beta tarball 仅维护者/调试路径。`.62` 是更早的发布版本（分组归档 + 双三态 + 结构锁）；`.63` 已发布（2026-11-12，首次引导漏斗 + 就地提示 + 文档站点入口），README 已瘦身为入口页；`.64` 已发布（2026-11-12，浮层统一策略）；`.65` 已发布（2026-11-13，对话框键盘时序修复 + 菜单滚动稳定性（S7）+ 架构债清理）。  
-测试基线（`.67` tree）：1419/1419 unit/contract、53/53 UI runtime（1 module-load + 52 cases，32 client modules）+ 1 browser spec；493 locale keys × 19 dictionaries；coverage 95.74/87.03/92.54（阈值 92/80/85；`.67` 批次记录值）。`.67` 的真实宿主 A+ 证据已回填并 **PASS**（2026-11-17，agent debug run at the user's explicit authorization；code-evidence 包 **1,089,345 bytes** / sha256 `AF73ABCD…`；`test:isolated` + `test:ui-browser`，见 `docs/TEST-MATRIX.md` 的 `.67` 证据块）；`test:locale-pack` / `test:all-locales` 本批**未跑**，release 前必须补。**历史真实宿主证据（`.65`/`.66`，不是 `.67`）**：`.65` **PASS**（agent debug run at the user's explicit request，2026-11-13）：S1–S6 用 **835,756 bytes** / sha256 `AE0DE4AC…` 证据包（两个 fresh home：isolated `024652`；ui-browser `025209`，首跑与 02:57 重试是**同一个 home**；`test:isolated` 的 71 张截图 = 69 个 narrow-matrix cell + `narrow-264.png` + `dark-264.png`（2 张 baseline）；`test:ui-browser` 首跑只有 12s 可见性超时、**无失败截图**，宿主 "Get started" 对话框遮挡视图是从该超时与脚本 3.5s overlay 探测顺序**推断**的，属测试脚本时序竞态，重试 PASS；PASS 依据 = exit 0 + `UI_RUNTIME` 行 + 无 FAIL + coverage JSON `pageErrors []`）；S7 代码用 **842,325 bytes** / sha256 `F868…` 证据包（build `a24a414`，`lib/client.js` 662,743 B），在 fresh home `160323`（port 4493）全量 `test:isolated` **PASS**（narrow matrix 30/0/0、71 截图、新菜单用例通过，宿主仍 community 2.0.18 / DSH 0.2.1-rc.2）；菜单 5 条手工验收 **2026-11-13 用户桌面 PASS**（profile `desktop`，plugin `.65`，`lib/client.js` 662,743 B / `01F2B5B6…`；e2e probe 不针对真实右侧容器）；上述 e2e 仍是 agent debug run at the user's explicit request、**不是**用户桌面验收；official A+ O 最新仍为 `.61`。
+测试基线（`.67` T6）：1595/1595 unit/contract、58/58 UI runtime、542 keys × 19 dictionaries，coverage 95.73–95.74/87.52/93.08（阈值 92/80/85）。2026-11-19 生命周期浏览器 9/9，合成模型 317.472 秒长跑；同包临时宿主 A+ 与语言验收另列，见 [TEST-MATRIX.md](TEST-MATRIX.md#background-organize-lifecycle-t6--2026-11-19)。2026-11-17 `.67` 宿主通过结果是历史包证据，并非 T6，也都不是用户桌面验收。**历史真实宿主证据（`.65`/`.66`，不是 `.67`）**：`.65` **PASS**（agent debug run at the user's explicit request，2026-11-13）：S1–S6 用 **835,756 bytes** / sha256 `AE0DE4AC…` 证据包（两个 fresh home：isolated `024652`；ui-browser `025209`，首跑与 02:57 重试是**同一个 home**；`test:isolated` 的 71 张截图 = 69 个 narrow-matrix cell + `narrow-264.png` + `dark-264.png`（2 张 baseline）；`test:ui-browser` 首跑只有 12s 可见性超时、**无失败截图**，宿主 "Get started" 对话框遮挡视图是从该超时与脚本 3.5s overlay 探测顺序**推断**的，属测试脚本时序竞态，重试 PASS；PASS 依据 = exit 0 + `UI_RUNTIME` 行 + 无 FAIL + coverage JSON `pageErrors []`）；S7 代码用 **842,325 bytes** / sha256 `F868…` 证据包（build `a24a414`，`lib/client.js` 662,743 B），在 fresh home `160323`（port 4493）全量 `test:isolated` **PASS**（narrow matrix 30/0/0、71 截图、新菜单用例通过，宿主仍 community 2.0.18 / DSH 0.2.1-rc.2）；菜单 5 条手工验收 **2026-11-13 用户桌面 PASS**（profile `desktop`，plugin `.65`，`lib/client.js` 662,743 B / `01F2B5B6…`；e2e probe 不针对真实右侧容器）；上述 e2e 仍是 agent debug run at the user's explicit request、**不是**用户桌面验收；official A+ O 最新仍为 `.61`。
 
 插件按洋葱圈分层，宿主升级时只改外圈。
 
@@ -87,22 +87,24 @@ src/index.js     Cordis host 入口
 
 ## 智能整理（0.4.0-beta.67）
 
-智能整理是 **additive** 的 A 阶段能力：默认关闭（`src/index.js` 的 `organize` 配置为 `z.boolean().default(false).volatile()`），路由常驻、配置在请求时判定；关闭时入口禁用，`status`/`estimate`/`plan`/`apply` 返回 403 `organize-disabled`（不是 404），`cancel` 不受门禁、仍可释放缓存计划。`GroupDoc` schema 不变（`DOC_VERSION` 仍 1），`/load`/`/commit` 的请求/响应形状不变，不新增持久化文件，`docs/CONTRACTS.md` 保持 frozen、不动。
+智能整理是 **additive** 的 A 阶段能力，默认关闭，路由常驻、配置在请求时判定。关闭时不能估算、开始、取结果或应用；任务状态和显式停止仍可用。`GroupDoc` schema 不变（`DOC_VERSION` 仍 1），`/load`/`/commit` 的请求/响应形状不变，`docs/CONTRACTS.md` 保持 frozen、不动。生命周期验收与历史宿主验收分开记录，见 [TEST-MATRIX.md](TEST-MATRIX.md#background-organize-lifecycle-t6--2026-11-19)。
 
 Host（`src/host/organize-*`）：
 
 - `organize-enumerator.js`：能力探测 + 候选枚举。只做一次 `sessionQuery.listSessions()` 加内存/projection 读取（live：`sessionProjections.snapshot`/`stateOf`、`sessionTitle.get`、`session.seq`；冷：`sessionProjectionCache.cachedSnapshot`/`cachedPredecessorTitle`、`sessionPersistence.stat`），**零日志 I/O**——不调用 `readTitleSnapshots`/`readSession`/`open().read()`。`llm` 四层探测（`get('llm')` → `listProviders()` → `agentDefaultModel.currentSelection()` → `listModels(provider)`）与 `sessionQuery`/`sessionProjectionCache`/`sessionProjections`/`agents`/`workspaceRegistry` 缺失时 fail-closed（`no-llm`/`no-query`/`no-cache`/`no-projections`/`no-agent`/`no-registry`），不把归档会话当候选，也不把“能力缺失”显示成“0 个候选”。
 - `organize-models.js`：借用宿主原生模型目录，只返回可路由模型和各自的思考档位；整理选项不写回会话或全局设置。
-- `organize-llm.js`：唯一的模型调用边界。只走宿主 `ctx.llm` 的 `prepareCall` → `stream`；不读插件 key、不新建 HTTP 外联。显式选择在估算和开始前都复验，不静默换模型或档位；只有不传选择的旧请求走历史默认档位兼容路径。集中 JSON 修复/瞬时重试、深度摘要 20% 失败闸门与两级分块。首条消息/摘要只进 host 提示词，client 只收到 `sessionId/title/updatedAt/current/running/target/confidence/reason`。
-- `organize-service.js`：status 30 秒枚举缓存；每 profile 只保留 1 个 plan（15 分钟 TTL，新 run 替换）；深度摘要按 `runId` 复用；`apply` 重新枚举、逐条对账并返回**下一份 doc**，自身从不 `store.commit`；生成 doc 先过 `validateDoc` 与归档不变量。
-- `organize-routes.js`：5 条精确路由——`GET /dsh-session-grove/organize/status`、`POST .../estimate`、`.../plan`、`.../apply`、`.../cancel`；顺序为 fence → method → config 403 → 415/413/400/422。**没有 `/organize/signal`**：跨窗口只靠 `storage` + `visibilitychange`。
+- `organize-llm.js` / `organize-budget.js`：唯一的模型调用边界，只走宿主 `ctx.llm.prepareCall` → `stream`。估算、发送和格式修复复用宿主 `tokenMeter.estimateMessage` 与所选模型的原生窗口和回复保留量；`defaultMaxTokens` 是默认基线，不是硬上限。缺少可校验元数据或最小请求仍超限时不发送，不静默换模型或档位。快速批和聚类按完整请求装箱，深度摘要只缩短本次发送的摘录；不压缩真实会话、不丢候选。计量是估算，不是供应商实际计费。首条消息与摘要只进宿主提示词，不发给浏览器。
+- `organize-run-host.js` / `organize-run-coordinator.js`：宿主每个存储身份只有一个执行/就绪槽；`estimate` 签发固定请求票据，`start` 先持久化最小恢复元数据再回 `202`，同一身份重放只读同一任务。进度和预览在内存；新宿主 epoch 读取旧标记，只报告 `interrupted`，不恢复请求正文、票据或预览。就绪起算 15 分钟；显式取消让当前调用结算迟到用量而不发布结果。
+- `organize-service.js`：能力 status 有 30 秒枚举缓存；实际执行重新获取基线并产生预览。`apply` 重新枚举、逐条对账并返回**下一份 doc**，自身从不 `store.commit`；生成 doc 先过 `validateDoc` 与归档不变量。
+- `organize-routes.js`：`GET .../status`，`POST .../estimate`、`.../run/start`，`GET .../run/status`、`.../run/result`，`POST .../apply`、`.../cancel`；旧 `POST .../plan` 已退休，不再调用模型。`status`（能力）与 `run/status`（命名查询或发现）不同；没有 `/organize/signal`。请求 fence 仍先于方法/配置/请求体检查。
 
 Client（`src/client/organize-*`）：
 
 - `organize-run.js`：React-free 状态机与 apply/undo 编排；apply 先 flush 乐观队列、以 `baseRevision` 作为 plan/commit 基数，只调用一次 `commitStrict`，并在提交后同时校验 `revision === baseRevision + 1` 与内容；服务端 409 返回的冲突 doc 由该校验识别，不写撤销快照、不清计划/锁。
-- `organize-dialog.js`：全屏模态/背板锁（持锁期间分组视图不可操作），覆盖 estimate/confirm/running/preview/done/failed/cancelled 全部状态。
-- `organize-preview.js`：纯展示预览，勾选/待决定、改目标/改名/换父/合并/跳过，行上 `data-*` 契约固定。
-- `organize-lock.js`：`localStorage` 跨窗口单任务锁，5 秒心跳、60 秒过期、token 匹配释放；只监听 `storage` 与 `visibilitychange`，无轮询、无 signal 路由。
+- `organize-dialog.js`：全屏模态；显示已确认的宿主阶段、计数、用量完整性、重连和终态。关闭/刷新只是停止观察；主动取消运行或丢弃预览需明确确认。
+- `organize-run-observer.js`：只读短轮询发现或跟踪现有任务，丢失 ACK 时先按身份查找；只有宿主确认原票据未消费才提供原样手动重试，不因轮询/断线自动开始。无本地指针时仍可从宿主发现。
+- `organize-preview.js`：预览支持勾选/待决定、改目标/改名/换父/合并/跳过；另一个窗口可只读观察。
+- `organize-lock.js`：`localStorage` 编辑锁，5 秒心跳、60 秒过期、token 匹配释放；它不是宿主执行锁，不决定任务是否继续。
 - `organize-undo.js`：只保留一个内存快照（`beforeDoc/beforeRevision/afterRevision`），严格可用条件（同 profile、无乐观写、revision 与 ready 匹配）；撤销是整份 doc 回滚，经 `commitStrict` 且同样做 revision + 内容后置校验。
 - 入口：`profile-switcher.js` 在 profile 列表之后、footer 之前插入分割线与「智能整理…/撤销上次整理」两行；图标用现有 `bulb`/`restore` 16px 字形；设置卡在 `skill-repair.js` 的 `CONFIG_FIELDS` 新增 `organize` 一行。
 
