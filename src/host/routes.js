@@ -25,15 +25,15 @@
  */
 
 import { appendFile, mkdir, stat, writeFile } from 'node:fs/promises'
-import { appendFileSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { timingSafeEqual } from 'node:crypto'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { repairManagedSkill } from './skill-install.js'
 import { registerSessionRoutes } from './session-routes.js'
 import { registerControlRoutes } from './control-routes.js'
 import { registerOrganizeRoutes } from './organize-routes.js'
 import { projectOrganizeEvent } from './organize-run-diagnostics.js'
 import { registerProfileRoutes } from './profile-routes.js'
+import { storageIdentity } from './storage-identity.js'
 import { COMMIT_PATH, DEBUG_PATH, DIAGNOSTICS_PATH, LOAD_PATH, MAX_BODY_BYTES, MAX_CONTROL_BODY_BYTES, MAX_DIAGNOSTICS_BODY_BYTES, MAX_DIAGNOSTICS_FILE_BYTES, MAX_ORGANIZE_LOG_FILE_BYTES, MAX_PERF_BODY_BYTES, MAX_PERF_FILE_BYTES, ORGANIZE_LOG_FILE_NAME, PERF_PATH, SKILL_REPAIR_PATH, DEFAULT_PROFILE_ID } from './constants.js'
 import { fenceRequest, probeConnection } from './fence.js'
 import { logInfo, logWarn } from './log.js'
@@ -74,6 +74,40 @@ const parsePerfBody = (body) => {
   return { ok: true, runId, schemaVersion, record }
 }
 
+// Keep per-file write tails across route mounts and module re-evaluations.
+const organizeLogWriteRegistry = Symbol.for('dsh-session-grove.organize-log-writes.v1')
+const organizeLogWrites = (globalThis[organizeLogWriteRegistry] ??= new Map())
+
+const organizeLogKeyFor = (filePath) => {
+  if (filePath === null) return null
+  try {
+    return storageIdentity(filePath)
+  } catch {
+    // Identity lookup is best effort for this diagnostic file.
+    return process.platform === 'win32' ? filePath.toLowerCase() : filePath
+  }
+}
+
+const enqueueOrganizeLog = (key, filePath, line) => {
+  const write = (organizeLogWrites.get(key) ?? Promise.resolve()).then(async () => {
+    await mkdir(dirname(filePath), { recursive: true })
+    try {
+      const info = await stat(filePath)
+      if (info.size + Buffer.byteLength(line, 'utf8') > MAX_ORGANIZE_LOG_FILE_BYTES) {
+        await writeFile(filePath, '', 'utf8')
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+    await appendFile(filePath, line, 'utf8')
+  }).catch(() => {
+    /* local logging must never break a model run */
+  }).finally(() => {
+    if (organizeLogWrites.get(key) === write) organizeLogWrites.delete(key)
+  })
+  organizeLogWrites.set(key, write)
+}
+
 export const registerRoutes = (ctx, store, options = {}) => {
   if (typeof ctx?.webServer?.register !== 'function') {
     logWarn(ctx, 'dsh-session-grove: webServer.register is unavailable; host routes are not mounted')
@@ -100,27 +134,18 @@ export const registerRoutes = (ctx, store, options = {}) => {
     typeof options.debugFilePath === 'string' && options.debugFilePath.length > 0 ? options.debugFilePath : null
   const perfFilePath =
     typeof options.perfFilePath === 'string' && options.perfFilePath.length > 0 ? options.perfFilePath : null
-  // Auto-organize run log: always-on metadata, independent from the opt-in drag
-  // diagnostics. One bounded NDJSON file next to the record; no prompt or reply
-  // text is ever written, only phase/attempt/timing/parse-shape fields.
+  // Auto-organize records projected request, run, model and error metadata in one
+  // bounded NDJSON file next to the record. The log is always on and independent
+  // of opt-in drag diagnostics.
   const organizeStorageDir = profileManager.storageDir ?? (diagnosticsFilePath === null ? null : dirname(diagnosticsFilePath))
-  const organizeLogFilePath = organizeStorageDir === null ? null : join(organizeStorageDir, ORGANIZE_LOG_FILE_NAME)
+  const organizeLogFilePath = organizeStorageDir === null ? null : resolve(organizeStorageDir, ORGANIZE_LOG_FILE_NAME)
+  const organizeLogKey = organizeLogKeyFor(organizeLogFilePath)
   const appendOrganizeLog = (event) => {
     if (organizeLogFilePath === null) return
     try {
       const row = projectOrganizeEvent(event)
       if (row === null) return
-      const line = JSON.stringify({ at: new Date().toISOString(), ...row })
-      mkdirSync(dirname(organizeLogFilePath), { recursive: true })
-      try {
-        const info = statSync(organizeLogFilePath)
-        if (info.size + Buffer.byteLength(`${line}\n`, 'utf8') > MAX_ORGANIZE_LOG_FILE_BYTES) {
-          writeFileSync(organizeLogFilePath, '', 'utf8')
-        }
-      } catch (error) {
-        if (error?.code !== 'ENOENT') throw error
-      }
-      appendFileSync(organizeLogFilePath, `${line}\n`, 'utf8')
+      enqueueOrganizeLog(organizeLogKey, organizeLogFilePath, `${JSON.stringify({ at: new Date().toISOString(), ...row })}\n`)
     } catch {
       /* local logging must never break a model run */
     }
@@ -666,6 +691,7 @@ export const registerRoutes = (ctx, store, options = {}) => {
     effect: (body, label) => ctx.effect(body, label),
     now,
     log: appendOrganizeLog,
+    publishChange,
   })
 
   let controlStatePath = null
@@ -786,6 +812,8 @@ const sessionRoutes = registerSessionRoutes({
 
   return {
     registered: true,
+    // Fixtures can observe the tail when they read or remove their temporary log.
+    pendingOrganizeLogWrite: () => organizeLogWrites.get(organizeLogKey),
     routes: [
       loadPath,
       commitPath,
@@ -801,6 +829,7 @@ const sessionRoutes = registerSessionRoutes({
       organizeRoutes.runStartPath,
       organizeRoutes.runStatusPath,
       organizeRoutes.runResultPath,
+      organizeRoutes.runDraftPath,
       ...(controlDoctorPath === null ? [] : [controlDoctorPath]),
       ...(controlStatePath === null ? [] : [controlStatePath, controlCatalogPath, controlResolvePath, controlPlanPath, controlApplyPath]),
       ...(sessionInspectPath === null ? [] : [sessionInspectPath, sessionRenamePath, sessionArchivePath]),

@@ -31,6 +31,7 @@ import {
 import { normalizeGroupName, promptGroups } from '../core/organize-plan.js'
 import { ORGANIZE_QUICK_DEADLINE_MS, ORGANIZE_SUMMARY_DEADLINE_MS } from './constants.js'
 import { budgetExceeded, budgetUnavailable, createOrganizeBudget, isBudgetError } from './organize-budget.js'
+import { diagnosticField, emitOrganizeEvent, logOrganizePreflight } from './organize-run-diagnostics.js'
 
 /** Deep summary body cap from spec §3.4.1 (not part of the core limit table). */
 export const SUMMARY_CHAR_LIMIT = 160
@@ -128,6 +129,8 @@ const collectUsage = () => {
 }
 
 const TERMINAL_REASONS = new Set(['credential', 'sign-in', 'auth', 'quota', 'model-unavailable', 'invalid-effort'])
+const STREAM_FINISHES = new Set(['stop', 'max-tokens', 'error', 'aborted', 'tool-calls'])
+const stopSource = (error) => error.reason === 'aborted' ? 'abort-signal' : 'deadline'
 
 /** Reasons that are terminal for a whole run (no retry, no per-session skip). */
 const isTerminal = (error) => TERMINAL_REASONS.has(error?.reason)
@@ -251,11 +254,11 @@ export const buildSummaryInput = (candidate, limit = FIRST_TEXT_LIMIT) =>
     tail: turnExcerpt(candidate?.outlineTail, limit),
   })
 
+// Estimate entries carry `id`; the actual summary rows carry `sessionId`.
+const clusterEntryId = (entry) => asString(entry?.id ?? entry?.sessionId)
+
 const clusterEntry = (entry) => ({
-  // Deep summaries carry `sessionId`; quick candidates carry `id`. The cluster
-  // prompt is always fed the summary rows, so fall back to `sessionId` or the
-  // model would receive empty ids and every assignment would be dropped.
-  id: asString(entry?.id ?? entry?.sessionId),
+  id: clusterEntryId(entry),
   title: entry?.title ?? null,
   cwd: entry?.cwd ?? null,
   updatedAt: Number.isFinite(entry?.updatedAt) ? entry.updatedAt : 0,
@@ -331,63 +334,96 @@ const workspaceBuckets = (entries) => {
   return byWorkspace.values()
 }
 
+// Leave output budget per candidate for both reasoning and the JSON reply.
+const clusterBatchSize = (maxTokens) => Math.min(QUICK_BATCH_SIZE, Math.max(1, Math.floor(maxTokens / 512)))
+
+const logicForBatch = (logic, batch, idOf, scopeTimeBuckets) => {
+  if (!scopeTimeBuckets || logic?.timeBuckets === undefined) return logic
+  const buckets = logic.timeBuckets
+  const ids = batch.map(idOf).filter((id) => Object.hasOwn(buckets, id))
+  return { ...logic, timeBuckets: Object.fromEntries(ids.map((id) => [id, buckets[id]])) }
+}
+
 /* --------------------------------------------------------- output merging */
 
 /**
- * Merge chunked cluster replies: refs are namespaced per chunk, then new groups
- * with the same normalized name **and** parent collapse into the first one
- * (spec §3.4.3 deterministic merge). Existing-group targets/parents pass
- * through untouched and are re-validated by the normalizer.
+ * Combine cluster replies. Scoped deep replies can only refer to sessions
+ * they were sent. Their names are merged by the normalizer after parent repair.
+ * Unscoped callers retain the legacy name/parent merge.
  */
-export const mergeClusterOutputs = (outputs) => {
+export const mergeClusterOutputs = (outputs, { sessionIdsByBatch, existingGroups = [] } = {}) => {
+  const scoped = sessionIdsByBatch !== undefined
+  const existingIds = new Set(Array.isArray(existingGroups) ? existingGroups.map((group) => group?.id) : [])
+  const reserved = new Set(existingIds)
+  if (scoped) {
+    // A raw reference which did not resolve within its batch must also stay
+    // clear of every generated ref, including after target trimming.
+    for (const raw of outputs) {
+      for (const group of Array.isArray(raw?.groups) ? raw.groups : []) {
+        reserved.add(asString(group?.parentId).trim())
+      }
+      for (const entry of Array.isArray(raw?.assignments) ? raw.assignments : []) {
+        reserved.add(asString(entry?.target).trim())
+      }
+    }
+  }
+  let nextRef = 0
+  const allocateRef = () => {
+    while (reserved.has(`c${nextRef}`)) nextRef += 1
+    return `c${nextRef++}`
+  }
   const warnings = []
   if (outputs.length > 1) warnings.push({ code: 'merged-chunk' })
   const groups = []
   const byKey = new Map()
-  const refMaps = []
-  for (const [index, raw] of outputs.entries()) {
-    const map = new Map()
-    for (const group of Array.isArray(raw?.groups) ? raw.groups : []) {
-      if (!isObject(group)) continue
-      const ref = asString(group.ref)
-      if (ref === '') continue
-      const name = normalizeGroupName(group.name)
-      const parentId = typeof group.parentId === 'string' && group.parentId !== '' ? group.parentId : null
-      const key = `${name}\u0000${parentId ?? ''}`
-      const hit = name === '' ? undefined : byKey.get(key)
-      if (hit !== undefined) {
-        map.set(ref, hit.ref)
-        warnings.push({ code: 'merged-duplicate', ref })
-        continue
-      }
-      const merged = { ref: `c${String(index)}:${ref}`, name: group.name, parentId }
-      if (typeof group.reason === 'string' && group.reason !== '') merged.reason = group.reason
-      groups.push(merged)
-      if (name !== '') byKey.set(key, merged)
-      map.set(ref, merged.ref)
-    }
-    refMaps.push(map)
-  }
-  for (const group of groups) {
-    const separator = group.ref.indexOf(':')
-    const index = Number(group.ref.slice(1, separator))
-    const map = Number.isInteger(index) ? refMaps[index] : undefined
-    if (map !== undefined && typeof group.parentId === 'string' && map.has(group.parentId)) {
-      group.parentId = map.get(group.parentId)
-    }
-  }
   const assignments = []
   const unassigned = []
   for (const [index, raw] of outputs.entries()) {
-    const map = refMaps[index] ?? new Map()
+    const firstGroup = groups.length
+    const map = new Map()
+    for (const group of Array.isArray(raw?.groups) ? raw.groups : []) {
+      if (!isObject(group)) continue
+      const ref = scoped ? asString(group.ref).trim() : asString(group.ref)
+      if (ref === '') continue
+      if (scoped && map.has(ref)) {
+        warnings.push({ code: 'merged-duplicate', ref })
+        continue
+      }
+      const parentId = typeof group.parentId === 'string' && group.parentId !== '' ? group.parentId : null
+      const merged = { ref: scoped ? allocateRef() : `c${index}:${ref}`, name: group.name, parentId }
+      if (!scoped) {
+        const name = normalizeGroupName(group.name)
+        const key = `${name}\u0000${parentId ?? ''}`
+        const hit = name === '' ? undefined : byKey.get(key)
+        if (hit !== undefined) {
+          map.set(ref, hit.ref)
+          warnings.push({ code: 'merged-duplicate', ref })
+          continue
+        }
+        if (name !== '') byKey.set(key, merged)
+      }
+      if (typeof group.reason === 'string' && group.reason !== '') merged.reason = group.reason
+      groups.push(merged)
+      map.set(ref, merged.ref)
+    }
+    const localRef = (value) => map.get(scoped ? asString(value).trim() : value)
+    for (const group of groups.slice(firstGroup)) {
+      if (!scoped || !existingIds.has(group.parentId)) {
+        group.parentId = localRef(group.parentId) ?? group.parentId
+      }
+    }
+    const sessionIds = scoped ? new Set(sessionIdsByBatch[index]) : null
+    const belongsToBatch = (entry) => {
+      if (!isObject(entry)) return false
+      if (sessionIds === null || sessionIds.has(entry.sessionId)) return true
+      warnings.push({ code: 'unknown-session', sessionId: entry.sessionId })
+      return false
+    }
     for (const entry of Array.isArray(raw?.assignments) ? raw.assignments : []) {
-      if (!isObject(entry)) continue
-      const target =
-        typeof entry.target === 'string' && map.has(entry.target) ? map.get(entry.target) : entry.target
-      assignments.push({ ...entry, target })
+      if (belongsToBatch(entry)) assignments.push({ ...entry, target: localRef(entry.target) ?? entry.target })
     }
     for (const entry of Array.isArray(raw?.unassigned) ? raw.unassigned : []) {
-      if (isObject(entry)) unassigned.push(entry)
+      if (belongsToBatch(entry)) unassigned.push(entry)
     }
   }
   return { groups, assignments, unassigned, warnings }
@@ -407,11 +443,12 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     system, user, candidateCount, ...budget.assertFits({ limits, system, user }),
   })
 
-  const planQuick = ({ doc, candidates, logic, modelInfo }) => {
+  const planQuick = ({ doc, candidates, logic, modelInfo, batchSize = QUICK_BATCH_SIZE, scopeTimeBuckets }) => {
     const groups = promptGroups(doc)
     const limits = limitsOf(modelInfo, QUICK_MAX_TOKENS)
     return planInOrder(candidates, (batch) => requestOf(limits, QUICK_SYSTEM_PROMPT,
-      buildQuickInput({ groups, candidates: batch, logic }), batch.length), QUICK_BATCH_SIZE)
+      buildQuickInput({ groups, candidates: batch, logic: logicForBatch(logic, batch, (entry) => entry.id, scopeTimeBuckets) }),
+      batch.length), Math.min(QUICK_BATCH_SIZE, batchSize))
   }
 
   const planSummaries = ({ candidates, modelInfo }) => {
@@ -438,10 +475,18 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     })
   }
 
-  const planCluster = ({ doc, groups = promptGroups(doc), logic, entries, modelInfo }) => {
+  const planCluster = ({ doc, groups = promptGroups(doc), logic, entries, modelInfo, batchSize = QUICK_BATCH_SIZE, scopeTimeBuckets }) => {
     const limits = limitsOf(modelInfo, QUICK_MAX_TOKENS)
-    const render = (batch) => requestOf(limits, QUICK_SYSTEM_PROMPT,
-      buildClusterInput({ groups, logic, entries: batch }), batch.length)
+    const maxItems = Math.min(clusterBatchSize(limits.maxTokens), batchSize)
+    const render = (batch) => ({
+      ...requestOf(limits, QUICK_SYSTEM_PROMPT,
+        buildClusterInput({ groups, logic: logicForBatch(logic, batch, clusterEntryId, scopeTimeBuckets), entries: batch }),
+        batch.length),
+      sessionIds: batch.map(clusterEntryId),
+    })
+    if (entries.length > maxItems) {
+      return planInOrder([...workspaceBuckets(entries)].flat(), render, maxItems)
+    }
     const all = ifFits(() => render(entries))
     if (all !== null) return [all]
     const planned = []
@@ -453,13 +498,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     return planned
   }
 
-  const emitLog = (event) => {
-    try {
-      log(event)
-    } catch {
-      /* local logging must never break a model run */
-    }
-  }
+  const emitLog = (event) => emitOrganizeEvent(log, event)
 
   /** Structural only: never persist prompt or reply text in the run log. */
   const textShape = (text) => {
@@ -477,13 +516,12 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
 
   /** Keep a JSON.parse position/code but never its quoted reply excerpt. */
   const parseErrorShape = (error) => {
-    const message = asString(error?.message)
+    const message = asString(diagnosticField(error, 'message'))
     const number = (pattern) => {
       const match = message.match(pattern)
       return match === null ? null : Number(match[1])
     }
     return {
-      name: asString(error?.name) || 'SyntaxError',
       position: number(/position\s+(\d+)/i),
       line: number(/line\s+(\d+)/i),
       column: number(/column\s+(\d+)/i),
@@ -495,9 +533,15 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
    * become `organize-llm-failed` with a reason, never a raw adapter error.
    */
   const callOnce = async ({
-    system, user, maxTokens = QUICK_MAX_TOKENS, deadlineMs, signal, model, assertCurrent, onDispatch, onAttempt, phase, runId,
+    system, user, maxTokens = QUICK_MAX_TOKENS, deadlineMs, signal, model, assertCurrent, onDispatch, onAttempt,
+    phase, runId, candidateCount, diagnostic,
   }) => {
-    if (signal?.aborted) throw fail('aborted', 'the run was cancelled')
+    const source = (source, exception, details) => diagnostic?.emit('attempt-source', { ...details, source, exception })
+    const rejectAt = (boundary, error, details) => {
+      if (diagnostic) source(boundary, error, { ...details, code: diagnosticField(error, 'code'), reason: diagnosticField(error, 'reason') })
+      throw error
+    }
+    if (signal?.aborted) rejectAt('abort-signal', fail('aborted', 'the run was cancelled'))
     const service = (() => {
       try {
         return getService('llm')
@@ -505,17 +549,28 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
         return null
       }
     })()
-    if (service === null || service === undefined || typeof service.prepareCall !== 'function') {
-      throw coded(409, 'organize-unavailable', { reason: 'no-llm', message: 'the host llm service is unavailable' })
+    let canPrepare
+    try {
+      canPrepare = typeof service?.prepareCall === 'function'
+    } catch (error) {
+      rejectAt('llm-service', error)
+    }
+    if (!canPrepare) {
+      rejectAt('llm-service', coded(409, 'organize-unavailable', { reason: 'no-llm', message: 'the host llm service is unavailable' }))
     }
     let target = model ?? null
     if (target === null || target === undefined) {
-      const probe = await probeLlm(getService)
+      let probe
+      try {
+        probe = await probeLlm(getService)
+      } catch (error) {
+        rejectAt('model-selection', error)
+      }
       if (!probe.available) {
-        throw coded(409, 'organize-unavailable', {
+        rejectAt('model-selection', coded(409, 'organize-unavailable', {
           reason: probe.reason,
           message: 'the host has no usable provider/model selection',
-        })
+        }))
       }
       target = probe.model
     }
@@ -536,13 +591,35 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     }
     const envelope = { system: asString(system), user: asString(user) }
     let fit
+    let boundInfo
+    let boundLimits
+    let bindFailure
     const prepare = (legacyLow) => {
       fit = null
+      boundInfo = boundLimits = bindFailure = undefined
       return service.prepareCall(config, combined, (controls, modelInfo) => {
-        const limits = limitsOf(nativeBudgetInfo(modelInfo), maxTokens)
-        fit = budget.assertFits({ limits, ...envelope })
-        return { ...controls, maxTokens: fit.maxTokens, ...(legacyLow ? { reasoningEffort: 'low' } : {}) }
+        try {
+          boundInfo = nativeBudgetInfo(modelInfo)
+          boundLimits = limitsOf(boundInfo, maxTokens)
+          if (phase === 'cluster' && candidateCount != null && candidateCount > clusterBatchSize(boundLimits.maxTokens)) {
+            throw budgetExceeded()
+          }
+          fit = budget.assertFits({ limits: boundLimits, ...envelope })
+          return { ...controls, maxTokens: fit.maxTokens, ...(legacyLow ? { reasoningEffort: 'low' } : {}) }
+        } catch (error) {
+          bindFailure = { error, source: boundInfo === undefined ? 'bound-metadata' : 'bound-budget' }
+          throw error
+        }
       })
+    }
+    const budgetDetails = () => ({
+      modelConfig: config, contextWindow: boundInfo?.context.contextWindow, defaultMaxTokens: boundInfo?.defaultMaxTokens,
+      inputBudget: boundLimits?.inputBudget, inputTokens: fit?.inputTokens,
+    })
+    const observePrepare = (error, stop) => {
+      if (bindFailure) source(bindFailure.source, bindFailure.error, budgetDetails())
+      if (!bindFailure || error !== bindFailure.error) source('prepare', error, budgetDetails())
+      if (stop) source(stopSource(stop), stop)
     }
     const prepareFailure = (error, stop) => {
       if (stop?.reason === 'aborted') return stop
@@ -554,76 +631,161 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
       prepared = await prepare(target.explicit !== true)
     } catch (error) {
       const stop = stopped()
-      if (!stop && target.explicit !== true && error?.code === 'UNSUPPORTED_REASONING_EFFORT') {
-        // Legacy route only: omit the unsupported low effort, but recheck
-        // the complete request using the replacement handle's metadata.
+      try {
+        if (stop || target.explicit === true || error?.code !== 'UNSUPPORTED_REASONING_EFFORT') throw prepareFailure(error, stop)
+      } finally {
+        observePrepare(error, stop)
+      }
+      // Legacy route only: omit the unsupported low effort, but recheck
+      // the complete request using the replacement handle's metadata.
+      source('legacy-effort-fallback', undefined, budgetDetails())
+      try {
+        prepared = await prepare(false)
+      } catch (fallbackError) {
+        const fallbackStop = stopped()
         try {
-          prepared = await prepare(false)
-        } catch (fallbackError) {
-          throw prepareFailure(fallbackError, stopped())
+          throw prepareFailure(fallbackError, fallbackStop)
+        } finally {
+          observePrepare(fallbackError, fallbackStop)
         }
-      } else {
-        throw prepareFailure(error, stop)
       }
     }
-    if (!fit || prepared?.config?.maxTokens !== fit.maxTokens || prepared.config.provider !== target.provider
-      || prepared.config.model !== target.model || (target.explicit === true && target.reasoningEffort !== undefined
-        && prepared.config.reasoningEffort !== target.reasoningEffort)) throw budgetUnavailable()
-    const messages = [{
-      id: randomUUID(), role: 'user', content: [{ type: 'text', text: envelope.user }], source: { kind: 'user' },
-    }]
-    const options = { ...prepared.config, messages, system: envelope.system, signal: combined }
+    let options
+    try {
+      if (!fit || prepared?.config?.maxTokens !== fit.maxTokens || prepared.config.provider !== target.provider
+        || prepared.config.model !== target.model || (target.explicit === true && target.reasoningEffort !== undefined
+          && prepared.config.reasoningEffort !== target.reasoningEffort)) throw budgetUnavailable()
+      const messages = [{
+        id: randomUUID(), role: 'user', content: [{ type: 'text', text: envelope.user }], source: { kind: 'user' },
+      }]
+      options = { ...prepared.config, messages, system: envelope.system, signal: combined }
+    } catch (error) {
+      if (bindFailure) source(bindFailure.source, bindFailure.error, budgetDetails())
+      source('bound-config', error, budgetDetails())
+      throw error
+    }
     const usage = collectUsage()
     let text = ''
     let finish = null
-    let rejection
+    let startedAt
+    const bound = diagnostic && {
+      ...budgetDetails(),
+      boundMaxTokens: diagnosticField(options, 'maxTokens'),
+      modelConfig: {
+        provider: diagnosticField(options, 'provider'),
+        model: diagnosticField(options, 'model'),
+        reasoningEffort: diagnosticField(options, 'reasoningEffort'),
+      },
+    }
+    let streamInvoked = false
+    const reportDispatch = () => {
+      if (!streamInvoked || !diagnostic || diagnostic.dispatched) return
+      diagnostic.dispatched = true
+      diagnostic.emit('dispatch', { ...bound, source: 'stream-dispatch' })
+    }
+    const drain = async () => {
+      let rejection
+      let boundary = 'stream-open'
+      try {
+        const stream = prepared.stream
+        streamInvoked = typeof stream === 'function'
+        const chunks = Reflect.apply(stream, prepared, [options])
+        boundary = 'stream-iterate'
+        for await (const chunk of chunks) {
+          if (chunk === null || typeof chunk !== 'object') continue
+          if (chunk.type === 'text-delta') text += asString(chunk.text)
+          else if (chunk.type === 'usage') {
+            const report = chunk.usage
+            // The adapters can emit a total-only rollup after component deltas.
+            const totalOnly = isTokenCount(report?.totalTokens) && report.inputTokens == null && report.outputTokens == null
+            usage.record(report, totalOnly || chunk.cumulative === true || chunk.final === true)
+          } else if (chunk.type === 'finish') {
+            finish = chunk.reason ?? null
+            usage.record(chunk.usage ?? finish?.usage, true)
+          }
+        }
+      } catch (error) {
+        rejection = { error }
+      }
+      const expiredAtSettlement = overdue()
+      const report = usage.report()
+      onAttempt?.(report)
+      const elapsedMs = Math.max(0, Date.now() - startedAt)
+      const stop = stopped(expiredAtSettlement)
+      const callerAborted = stop?.reason === 'aborted'
+      const observeSettlement = (kind, finishFailure) => {
+        reportDispatch() // also covers synchronous open/iterator failures
+        if (diagnostic) {
+          if (rejection) source(boundary, rejection.error)
+          // Cancellation can bypass the business finish read. SDK aborts
+          // also leave failure unread, so only use plain data for these fields.
+          if (callerAborted) kind = diagnosticField(finish, 'kind')
+          if (kind === 'aborted' || (callerAborted && kind === 'error')) finishFailure = diagnosticField(finish, 'failure')
+          diagnostic.emit('stream-settled', {
+            ...bound, source: 'stream-finish',
+            finish: finish === null ? 'missing' : STREAM_FINISHES.has(kind) ? kind : 'unknown',
+            exception: finishFailure, elapsedMs, usage: report,
+          })
+          if (stop) source(stopSource(stop), stop)
+        } else {
+          emitLog({ phase, runId, event: 'stream-settled', elapsedMs, usage: report })
+        }
+      }
+      if (callerAborted) {
+        observeSettlement()
+        throw withCounters(stop, report, 1)
+      }
+      let kind, problem, finishError, finishFailure
+      try {
+        kind = finish?.kind
+        problem = rejection && mapThrown(rejection.error)
+        if (kind === 'error') {
+          finishFailure = finish.failure
+          finishError = mapThrown(finishFailure)
+        }
+      } finally {
+        observeSettlement(kind, finishFailure)
+      }
+      // A deadline rejects even a valid stop, but cannot make a definitive
+      // outcome retryable (including one observed before a later drain error).
+      const definitive = stop && [problem, finishError].find(isAuthoritativeFailure)
+      const failure = stop ? definitive ?? (kind === 'max-tokens' ? null : stop) : problem ?? finishError
+      if (failure) throw withCounters(failure, report, 1)
+      if (finish === null) throw withCounters(fail('empty', 'the model reply ended without a finish reason'), report, 1)
+      if (kind === 'max-tokens') return withCounters({ text, finish: 'max-tokens' }, report, 1)
+      if (kind === 'tool-calls') throw withCounters(fail('format', 'the model answered with tool calls'), report, 1)
+      if (kind === 'aborted') throw withCounters(fail('aborted', 'the model call finished with aborted'), report, 1)
+      if (kind !== 'stop') throw withCounters(fail('empty', 'the model reply had an unknown finish state'), report, 1)
+      if (text.trim() === '') {
+        source('reply-empty')
+        throw withCounters(fail('empty', 'the model returned an empty reply'), report, 1)
+      }
+      return withCounters({ text, finish: 'stop' }, report, 1)
+    }
     // Preparation can yield: the coordinator must authorize the exact moment
     // this prompt leaves the host, on every attempt. Never map a guard error
     // into a retryable transport failure or open a stream on a stopped signal.
-    const verify = await assertCurrent?.()
-    if (typeof verify === 'function') verify()
-    const beforeDispatch = stopped()
-    if (beforeDispatch) throw beforeDispatch
-    onDispatch?.(fit) // synchronous reservation, without counting as reported usage
-    const startedAt = Date.now()
+    let guardSource = 'host-check'
+    const observeAbort = diagnostic && (() => { guardSource = 'abort-signal' })
     try {
-      for await (const chunk of prepared.stream(options)) {
-        if (chunk === null || typeof chunk !== 'object') continue
-        if (chunk.type === 'text-delta') text += asString(chunk.text)
-        else if (chunk.type === 'usage') {
-          const report = chunk.usage
-          // The adapters can emit a total-only rollup after component deltas.
-          const totalOnly = isTokenCount(report?.totalTokens) && report.inputTokens == null && report.outputTokens == null
-          usage.record(report, totalOnly || chunk.cumulative === true || chunk.final === true)
-        } else if (chunk.type === 'finish') {
-          finish = chunk.reason ?? null
-          usage.record(chunk.usage ?? finish?.usage, true)
-        }
-      }
+      const verify = await assertCurrent?.(observeAbort)
+      if (typeof verify === 'function') verify()
     } catch (error) {
-      rejection = { error }
+      source(guardSource, error, bound)
+      throw error
     }
-    const expiredAtSettlement = overdue()
-    const report = usage.report()
-    onAttempt?.(report)
-    emitLog({ phase, runId, event: 'stream-settled', elapsedMs: Math.max(0, Date.now() - startedAt), usage: report })
-    const stop = stopped(expiredAtSettlement)
-    if (stop?.reason === 'aborted') throw withCounters(stop, report, 1)
-    const kind = finish?.kind
-    const problem = rejection && mapThrown(rejection.error)
-    const finishError = kind === 'error' ? mapThrown(finish.failure) : null
-    // A deadline rejects even a valid stop, but cannot make a definitive
-    // outcome retryable (including one observed before a later drain error).
-    const definitive = stop && [problem, finishError].find(isAuthoritativeFailure)
-    const failure = stop ? definitive ?? (kind === 'max-tokens' ? null : stop) : problem ?? finishError
-    if (failure) throw withCounters(failure, report, 1)
-    if (finish === null) throw withCounters(fail('empty', 'the model reply ended without a finish reason'), report, 1)
-    if (kind === 'max-tokens') return withCounters({ text, finish: 'max-tokens' }, report, 1)
-    if (kind === 'tool-calls') throw withCounters(fail('format', 'the model answered with tool calls'), report, 1)
-    if (kind === 'aborted') throw withCounters(fail('aborted', 'the model call finished with aborted'), report, 1)
-    if (kind !== 'stop') throw withCounters(fail('empty', 'the model reply had an unknown finish state'), report, 1)
-    if (text.trim() === '') throw withCounters(fail('empty', 'the model returned an empty reply'), report, 1)
-    return withCounters({ text, finish: 'stop' }, report, 1)
+    const beforeDispatch = stopped()
+    if (beforeDispatch) rejectAt(stopSource(beforeDispatch), beforeDispatch, bound)
+    try {
+      onDispatch?.(fit) // synchronous reservation, without counting as reported usage
+    } catch (error) {
+      source('dispatch-budget', error, bound)
+      throw error
+    }
+    startedAt = Date.now()
+    const draining = drain()
+    reportDispatch()
+    return draining
   }
 
   const withCounters = (value, usage, calls = value.calls ?? 0) =>
@@ -656,65 +818,78 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     repairs = 1,
     phase = 'unknown',
     runId = null,
-    itemId = null,
     candidateCount = null,
+    workIndex,
+    workTotal,
     assertCurrent,
     onDispatch,
     onAttempt,
     onRetry,
   } = {}) => {
     const startedAt = Date.now()
-    const base = { phase, runId, itemId, candidateCount }
+    const base = { phase, runId, candidateCount }
     const elapsed = () => Math.max(0, Date.now() - startedAt)
     const totals = { calls: 0, usage: zeroUsage() }
     let prompt = asString(user)
     let repairsLeft = Math.max(0, repairs)
-    let lastError = null
+    let lastFailure = null
+    const emitBase = (event, details) => emitLog({ ...base, ...details, event })
+    let emitFinal = emitBase
     const limit = Math.max(1, Math.floor(attempts))
     for (let attempt = 0; attempt < limit; attempt += 1) {
-      if (signal?.aborted === true) throw withCounters(fail('aborted', 'the run was cancelled'), totals.usage, totals.calls)
+      if (signal?.aborted === true) {
+        const cancelled = fail('aborted', 'the run was cancelled')
+        if (runId) emitLog({ ...base, event: 'failed', workIndex, workTotal, source: 'abort-signal',
+          reason: 'aborted', calls: totals.calls, usage: totals.usage })
+        throw withCounters(cancelled, totals.usage, totals.calls)
+      }
       if (attempt > 0) onRetry?.()
-      emitLog({ ...base, event: 'attempt-start', attempt: attempt + 1, maxTokens, promptLength: prompt.length })
+      const scope = { ...base, attempt: attempt + 1 }
+      if (runId) Object.assign(scope, {
+        callId: randomUUID(), workIndex, workTotal, maxTokens,
+        phaseMaxTokens: phase === 'summary' ? SUMMARY_MAX_TOKENS : QUICK_MAX_TOKENS,
+      })
+      const emit = (event, details) => emitLog({ ...scope, ...details, event, dispatched: diagnostic?.dispatched })
+      const diagnostic = runId ? { dispatched: false, emit } : undefined
+      if (diagnostic) emitFinal = emit
+      emit('attempt-start', { maxTokens, promptLength: prompt.length })
       let result
       try {
-        result = await call({ system, user: prompt, maxTokens, deadlineMs, signal, model, assertCurrent, onDispatch, onAttempt, phase, runId })
-      } catch (error) {
-        if (error?.code !== 'organize-llm-failed') throw error
-        totals.usage = addUsage(totals.usage, error.usage)
-        totals.calls += error.calls ?? 0
-        emitLog({
-          ...base,
-          event: 'attempt-error',
-          attempt: attempt + 1,
-          reason: error?.reason ?? 'error',
-          code: error?.code ?? null,
-          truncated: error?.truncated === true,
-          finish: error?.finish ?? null,
-          elapsedMs: elapsed(),
-          calls: error?.calls ?? null,
+        result = await call({
+          system, user: prompt, maxTokens, deadlineMs, signal, model, assertCurrent, onDispatch, onAttempt, phase, runId, candidateCount, diagnostic,
         })
+      } catch (error) {
+        const code = error?.code
+        const llmFailure = code === 'organize-llm-failed'
+        if (llmFailure) {
+          totals.usage = addUsage(totals.usage, error.usage)
+          totals.calls += error.calls ?? 0
+        }
+        if (llmFailure || diagnostic) emit('attempt-error', {
+          code: diagnosticField(error, 'code'),
+          reason: diagnosticField(error, 'reason') ?? 'error',
+          truncated: diagnosticField(error, 'truncated') === true,
+          finish: diagnosticField(error, 'finish'),
+          elapsedMs: elapsed(),
+          calls: diagnosticField(error, 'calls'),
+        })
+        if (!llmFailure) throw error
         if (!isRetryable(error, signal, phase)) {
-          emitLog({
-            ...base,
-            event: 'failed',
-            attempt: attempt + 1,
-            reason: error?.reason ?? 'error',
-            truncated: error?.truncated === true,
+          emit('failed', {
+            reason: diagnosticField(error, 'reason') ?? 'error',
+            truncated: diagnosticField(error, 'truncated') === true,
             elapsedMs: elapsed(),
             calls: totals.calls,
             usage: totals.usage,
           })
           throw withCounters(error, totals.usage, totals.calls)
         }
-        lastError = error
+        lastFailure = { error, emit: diagnostic ? emit : emitBase }
         continue
       }
       totals.usage = addUsage(totals.usage, result.usage)
       totals.calls += result.calls
-      emitLog({
-        ...base,
-        event: 'reply',
-        attempt: attempt + 1,
+      emit('reply', {
         finish: result.finish ?? null,
         elapsedMs: elapsed(),
         calls: result.calls,
@@ -725,20 +900,15 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
       try {
         value = parseReply(result.text)
       } catch (error) {
-        emitLog({
-          ...base,
-          event: 'parse-failed',
-          attempt: attempt + 1,
+        emit('parse-failed', {
+          ...(diagnostic ? { source: 'json-parse', exception: error } : {}),
           elapsedMs: elapsed(),
           parse: parseErrorShape(error),
           shape: textShape(result.text),
           repairsLeft,
         })
         if (repairsLeft <= 0) {
-          emitLog({
-            ...base,
-            event: 'failed',
-            attempt: attempt + 1,
+          emit('failed', {
             reason: 'format',
             elapsedMs: elapsed(),
             calls: totals.calls,
@@ -748,31 +918,27 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
         }
         repairsLeft -= 1
         prompt = repairPrompt(asString(user), result.text)
-        emitLog({ ...base, event: 'repair-scheduled', attempt: attempt + 1, promptLength: prompt.length })
+        emit('repair-scheduled', { ...(diagnostic ? { source: 'json-repair' } : {}), promptLength: prompt.length })
         continue
       }
-      emitLog({
-        ...base,
-        event: 'completed',
-        attempt: attempt + 1,
+      emit('completed', {
         elapsedMs: elapsed(),
         calls: totals.calls,
         usage: totals.usage,
       })
       return { value, usage: totals.usage, calls: totals.calls }
     }
-    if (lastError !== null) {
-      emitLog({
-        ...base,
-        event: 'failed',
-        reason: lastError?.reason ?? 'error',
+    if (lastFailure !== null) {
+      const { error, emit } = lastFailure
+      emit('failed', {
+        reason: diagnosticField(error, 'reason') ?? 'error',
         elapsedMs: elapsed(),
         calls: totals.calls,
         usage: totals.usage,
       })
-      throw withCounters(lastError, totals.usage, totals.calls)
+      throw withCounters(error, totals.usage, totals.calls)
     }
-    emitLog({ ...base, event: 'failed', reason: 'empty', elapsedMs: elapsed(), calls: totals.calls, usage: totals.usage })
+    emitFinal('failed', { reason: 'empty', elapsedMs: elapsed(), calls: totals.calls, usage: totals.usage })
     throw withCounters(fail('empty', 'the model produced no usable reply'), totals.usage, totals.calls)
   }
 
@@ -812,7 +978,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
   } = {}) => {
     const list = Array.isArray(candidates) ? candidates : []
     const planned = requests ?? (list.length === 0 ? [] : planSummaries({
-      candidates: list, modelInfo: await preflight(model, signal),
+      candidates: list, modelInfo: await preflight(model, signal, runId),
     }))
     const results = new Map()
     const failed = []
@@ -836,7 +1002,8 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
             attempts: 2,
             phase: 'summary',
             runId,
-            itemId: asString(candidate?.id),
+            workIndex: index + 1,
+            workTotal: list.length,
             candidateCount: 1,
             assertCurrent,
             onAttempt,
@@ -850,9 +1017,9 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
           emitLog({
             phase: 'summary',
             runId,
-            itemId: asString(candidate?.id),
+            ...(runId ? { workIndex: index + 1, workTotal: list.length } : {}),
             event: 'session-failed',
-            reason: error?.reason ?? 'error',
+            reason: diagnosticField(error, 'reason') ?? 'error',
             elapsedMs: null,
           })
           onItem?.(false)
@@ -867,6 +1034,10 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
         if (summary === null) {
           // A JSON object without a usable summary body is a failed session, not
           // a run-level format error: the preview simply skips it.
+          if (runId) emitLog({
+            phase: 'summary', runId, workIndex: index + 1, workTotal: list.length,
+            event: 'session-failed', source: 'summary-validation', reason: 'format',
+          })
           failed.push(asString(candidate?.id))
           continue
         }
@@ -894,9 +1065,8 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
   }
 
   /**
-   * Cluster phase (spec §3.4.2/§3.4.3): one call normally, workspace chunks when
-   * the assembled input exceeds the budget, second-level batches inside a
-   * workspace when needed. Replies are merged deterministically.
+   * Cluster phase: serial calls planned against both the input and output
+   * budgets. Merge only when every planned batch has completed.
    */
   const cluster = async ({
     doc,
@@ -916,12 +1086,12 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     onTotal,
   } = {}) => {
     const planned = requests ?? planCluster({
-      doc, groups, logic, entries: Array.isArray(entries) ? entries : [], modelInfo: await preflight(model, signal),
+      doc, groups, logic, entries: Array.isArray(entries) ? entries : [], modelInfo: await preflight(model, signal, runId),
     })
     onTotal?.(planned.length > 1 ? planned.length : null)
     const outputs = []
     const totals = { calls: 0, usage: zeroUsage() }
-    for (const request of planned) {
+    for (const [index, request] of planned.entries()) {
       const generated = await generateJson({
         ...request,
         onDispatch: reserve?.(request),
@@ -931,6 +1101,8 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
         attempts: 2,
         phase: 'cluster',
         runId,
+        workIndex: index + 1,
+        workTotal: planned.length,
         assertCurrent,
         onAttempt,
         onRetry,
@@ -948,7 +1120,10 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
       calls: totals.calls,
       usage: totals.usage,
     })
-    const merged = mergeClusterOutputs(outputs)
+    const merged = mergeClusterOutputs(outputs, planned.length > 1 ? {
+      sessionIdsByBatch: planned.map((request) => request.sessionIds),
+      existingGroups: doc?.groups ?? groups,
+    } : undefined)
     return {
       raw: { groups: merged.groups, assignments: merged.assignments, unassigned: merged.unassigned },
       warnings: merged.warnings,
@@ -958,30 +1133,85 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     }
   }
 
-  const preflight = async (model, signal) => {
+  const preflight = async (model, signal, runId) => {
+    const observe = (source, details, error) => logOrganizePreflight(log, runId, source, details, error)
     const timeout = AbortSignal.timeout(ORGANIZE_SUMMARY_DEADLINE_MS)
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
-    const target = model ?? (await probeLlm(getService)).model
-    if (!target) throw coded(409, 'organize-unavailable', { reason: 'no-model' })
+    let target = model
+    if (target == null) {
+      try {
+        target = (await probeLlm(getService)).model
+      } catch (error) {
+        observe('preflight-selection', { exception: error }, error)
+        throw error
+      }
+    }
+    if (!target) {
+      const error = coded(409, 'organize-unavailable', { reason: 'no-model' })
+      observe('preflight-selection', {}, error)
+      throw error
+    }
     const { provider, model: id, reasoningEffort } = target
     const selection = { provider, model: id, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
+    let source = 'preflight-host-check'
     let modelInfo
+    let prepared
+    let metadataFailure
     try {
       // Capture planning metadata from the exact route without dispatch or
       // passing any session data. Paid calls independently bind and recheck.
       combined.throwIfAborted()
-      await getService('llm').prepareCall(selection, combined, (controls, boundInfo) => {
-        modelInfo = nativeBudgetInfo(boundInfo)
+      source = 'preflight-llm-service'
+      const service = getService('llm')
+      if (service != null) source = 'preflight-prepare'
+      prepared = await service.prepareCall(selection, combined, (controls, boundInfo) => {
+        try {
+          modelInfo = nativeBudgetInfo(boundInfo)
+        } catch (error) {
+          metadataFailure = { error }
+          throw error
+        }
         return controls
       })
+      source = 'preflight-host-check'
       combined.throwIfAborted()
     } catch (error) {
-      signal?.throwIfAborted()
-      const mapped = mapThrown(error)
-      if (isBudgetError(mapped)) throw mapped
-      throw fail(mapped.reason ?? 'error', 'the selected model could not be prepared')
+      let outcome
+      let callerAbort
+      try {
+        try {
+          signal?.throwIfAborted()
+        } catch (reason) {
+          callerAbort = { reason }
+          throw reason
+        }
+        const mapped = mapThrown(error)
+        outcome = isBudgetError(mapped) ? mapped : fail(mapped.reason ?? 'error', 'the selected model could not be prepared')
+      } finally {
+        if (metadataFailure && metadataFailure.error !== error) {
+          observe('preflight-metadata', { modelConfig: selection, exception: metadataFailure.error })
+        }
+        const boundary = metadataFailure && metadataFailure.error === error ? 'preflight-metadata' : source
+        observe(boundary, { modelConfig: selection, exception: error }, outcome)
+        // This boundary is the combined signal check. The existing caller
+        // check above distinguishes caller cancellation from the local deadline.
+        if (runId && (callerAbort || source === 'preflight-host-check')) {
+          observe(callerAbort ? 'abort-signal' : 'deadline', {
+            modelConfig: selection, exception: callerAbort ? callerAbort.reason : error,
+          }, outcome)
+        }
+      }
+      throw outcome
     }
-    if (!modelInfo) throw budgetUnavailable()
+    if (!modelInfo) {
+      const error = budgetUnavailable()
+      observe('preflight-metadata', { modelConfig: selection, exception: metadataFailure?.error }, error)
+      throw error
+    }
+    if (runId) observe('preflight-metadata', {
+      modelConfig: diagnosticField(prepared, 'config') ?? selection,
+      contextWindow: modelInfo.context.contextWindow, defaultMaxTokens: modelInfo.defaultMaxTokens,
+    })
     return modelInfo
   }
 

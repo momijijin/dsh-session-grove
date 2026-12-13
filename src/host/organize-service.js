@@ -4,13 +4,12 @@
  * Owns the host half of the feature and nothing else:
  * - status with a 30 second enumeration cache keyed by profileId + revision;
  * - estimate over the same enumeration (no model calls);
- * - phased execution that returns a preview draft, with apply eligibility
- *   granted separately by the ready-run authority (15 minutes from readiness);
- *   the legacy plan wrapper retains its same-run deep summary cache;
- * - apply that reconciles, intersects the request with the plan snapshot and
- *   returns the next candidate document — it **never** commits (`store.commit`
- *   call count stays 0, spec §3.10);
- * - cancel / dispose release the cached plan.
+ * - phased execution that returns a scrubbed preview and private comparison
+ *   record for the durable coordinator;
+ * - prepareApply reconciles the saved draft against current native metadata
+ *   and returns a validated candidate document for the coordinator's CAS;
+ * - the legacy internal plan wrapper retains its same-run shallow authority
+ *   and deep summary cache for direct callers.
  *
  * All failures are `Error` objects carrying `status`/`code`/`reason` so the
  * route layer only has to serialize them.
@@ -18,7 +17,7 @@
 
 import { createHmac, randomUUID } from 'node:crypto'
 import { buildApplyPlan } from '../core/organize-apply.js'
-import { TIME_BUCKETS } from '../core/organize-candidates.js'
+import { selectionError, TIME_BUCKETS } from '../core/organize-candidates.js'
 import { sumEstimate } from '../core/organize-estimate.js'
 import { CONFIRM_TOKEN_LIMIT, OUTPUT_TOKENS_PER_SECOND, QUICK_BATCH_CONCURRENCY, QUICK_MAX_CANDIDATES } from '../core/organize-limits.js'
 import { confidenceFlags, normalizeOrganizeOutput } from '../core/organize-plan.js'
@@ -35,6 +34,9 @@ import {
 import { createOrganizeEnumerator } from './organize-enumerator.js'
 import { SUMMARY_CHAR_LIMIT, createOrganizeLlm, mergeClusterOutputs } from './organize-llm.js'
 import { modelInCatalog, preferredOrganizeModel, readOrganizeModelCatalog } from './organize-models.js'
+import { organizeDocDigest } from './organize-profile.js'
+import { assertDraft, assertPreviewCapacity, backgroundProtocol, buildDurablePreview, comparisonHashes, draftItems } from './organize-preview-record.js'
+import { diagnosticField, logOrganizePreflight } from './organize-run-diagnostics.js'
 
 /** Zeroed estimate/time shape (empty candidate set, no model call). */
 const ZERO_ESTIMATE = Object.freeze({ calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, timeMs: 0 })
@@ -80,6 +82,15 @@ const invalid = (reason, message, docRevision) =>
 const tooLarge = (message) => fail(409, 'organize-too-large', { message })
 const disabled = () => fail(403, 'organize-disabled')
 
+const assertSelection = (body) => {
+  const error = selectionError(body)
+  if (error !== null) throw invalid(error.reason, error.message)
+}
+
+const promptOptions = ({ logic, batchSize, selectedIds }) => ({
+  logic, batchSize, scopeTimeBuckets: selectedIds !== undefined || batchSize !== undefined,
+})
+
 const modelField = (value, limit) =>
   typeof value === 'string' && value.length > 0 && value.length <= limit && !hasControlChars(value)
 
@@ -91,24 +102,33 @@ const assertModelSelection = (selection) => {
   }
 }
 
+const checkCallerSignal = (signal, onAbort) => {
+  try {
+    signal?.throwIfAborted()
+  } catch (error) {
+    onAbort?.()
+    throw error
+  }
+}
+
 const mapQuickBatches = async (items, { signal, assertCurrent }, mapper) => {
   const siblings = new AbortController()
   const shared = signal ? AbortSignal.any([signal, siblings.signal]) : siblings.signal
   const stop = (error) => siblings.abort(error) // first failure owns the reason
-  const check = async () => {
-    shared.throwIfAborted()
-    const verify = (check) => {
+  const check = async (onAbort) => {
+    checkCallerSignal(shared, onAbort)
+    const verify = (assertLive) => {
       try {
-        shared.throwIfAborted()
-        if (typeof check === 'function') check()
+        checkCallerSignal(shared, onAbort)
+        if (typeof assertLive === 'function') assertLive()
       } catch (error) {
         stop(error)
         throw error
       }
     }
-    const check = await assertCurrent().catch((error) => { stop(error); throw error })
-    verify(check)
-    return () => verify(check)
+    const assertLive = await assertCurrent(onAbort).catch((error) => { stop(error); throw error })
+    verify(assertLive)
+    return () => verify(assertLive)
   }
   const results = new Array(items.length)
   let cursor = 0
@@ -116,7 +136,9 @@ const mapQuickBatches = async (items, { signal, assertCurrent }, mapper) => {
     try {
       while (!shared.aborted && cursor < items.length) {
         const index = cursor++
-        results[index] = await mapper(items[index], { signal: shared, assertCurrent: check, onFailure: stop })
+        results[index] = await mapper(items[index], {
+          signal: shared, assertCurrent: check, onFailure: stop, workIndex: index + 1, workTotal: items.length,
+        })
       }
     } catch (error) {
       stop(error)
@@ -236,10 +258,8 @@ const confirmationFor = (totalTokens, allowOverLimit) => {
 /**
  * Guard the candidate document before it leaves the host.
  *
- * `apply` never writes: it returns the next doc and the client's CAS commit is
- * the only writer (spec §3.10). This check therefore protects that commit from
- * a malformed or archive-breaking document. Exported as a single seam so the
- * frozen-subtree invariant is unit-testable directly.
+ * Candidate preparation is read-only. Validate the candidate before the
+ * coordinator uses the store's CAS, including the frozen-subtree invariant.
  *
  * @param {{before: object, next: object, docRevision?: number}} input
  * @returns {object} the validated `next` document
@@ -277,8 +297,9 @@ export const createOrganizeService = ({
   now = () => Date.now(),
   log = () => {},
   captureBaseline = () => () => {},
+  profileReader,
 } = {}) => {
-  const enumerator = createOrganizeEnumerator({ profileManager, getService })
+  const enumerator = createOrganizeEnumerator({ profileManager, getService, readProfile: profileReader?.read })
   const llm = createOrganizeLlm({ getService, log })
   /** @type {{profileId: string, revision: number, at: number, payload: object, verify: Function}|null} */
   let statusCache = null
@@ -290,10 +311,11 @@ export const createOrganizeService = ({
   /** @type {Map<string, {at: number, value: object}>} legacy deep summaries */
   const runSummaries = new Map()
 
-  const activeProfileId = async () => profileManager.activeId()
+  const activeProfileId = async () => profileReader ? (await profileReader.authorize()).profileId : profileManager.activeId()
 
   /** Current document view; `null` means the profile document is unreadable. */
   const loadDoc = async (profileId) => {
+    if (profileReader) return profileReader.read(profileId)
     const peek = await profileManager.peekFor(profileId)
     if (peek.kind === 'ok') return { doc: peek.doc, revision: peek.revision }
     if (peek.kind === 'missing') return { doc: emptyDoc(), revision: 0 }
@@ -314,19 +336,34 @@ export const createOrganizeService = ({
     }
   }
 
+  const selectCandidates = (snapshot, { selectedIds, logic }, reportCounts) => {
+    // Counts exist only after classification succeeds. Check explicit IDs
+    // before the aggregate projection verdict, which can also be unavailable.
+    if (selectedIds !== undefined && snapshot.counts !== null) {
+      const selected = new Set(selectedIds)
+      snapshot.candidates = snapshot.candidates.filter(({ id }) => selected.has(id))
+      if (snapshot.candidates.length !== selected.size) throw stale(snapshot.docRevision)
+      snapshot.counts.candidates = snapshot.candidates.length
+    }
+    if (snapshot.counts !== null) reportCounts?.(snapshot.counts)
+    if (!snapshot.available) throw unavailable(snapshot.reason)
+    assertTimeBuckets(logic, snapshot.candidates)
+  }
+
   /** Price the assembled request plan; no provider stream is opened. */
-  const estimateFor = ({ doc, candidates }, logic, mode, modelInfo) => {
-    if (mode === 'quick') {
+  const estimateFor = ({ doc, candidates }, body, modelInfo) => {
+    const options = promptOptions(body)
+    if (body.mode === 'quick') {
       if (candidates.length > QUICK_MAX_CANDIDATES) {
         throw tooLarge(`fast mode handles at most ${String(QUICK_MAX_CANDIDATES)} candidates; use deep mode`)
       }
-      const requests = llm.planQuick({ doc, candidates, logic, modelInfo })
+      const requests = llm.planQuick({ doc, candidates, modelInfo, ...options })
       return { estimate: estimateRequests(requests, QUICK_BATCH_CONCURRENCY), requests }
     }
     const requests = llm.planSummaries({ candidates, modelInfo })
     const summary = estimateRequests(requests, ORGANIZE_DEEP_CONCURRENCY)
     const entries = candidates.map(({ id, title, cwd, updatedAt }) => ({ id, title, cwd, updatedAt, summary: estimatedSummaryText }))
-    const cluster = estimateRequests(llm.planCluster({ doc, logic, entries, modelInfo }), ORGANIZE_DEEP_CONCURRENCY)
+    const cluster = estimateRequests(llm.planCluster({ doc, entries, modelInfo, ...options }), ORGANIZE_DEEP_CONCURRENCY)
     return { estimate: sumEstimate([summary, cluster]), requests, cluster }
   }
 
@@ -401,51 +438,76 @@ export const createOrganizeService = ({
     return { ok: true, catalog, selection: preferredOrganizeModel(getService, catalog, currentSessionId) }
   }
 
-  const probeForSelection = async (selection, signal) => {
+  const probeForSelection = async (selection, signal, runId) => {
     if (selection === undefined) return undefined // old clients use the existing default-model contract
-    const catalog = await catalogOf()
-    signal?.throwIfAborted()
-    if (catalog === null) throw unavailable('no-model-catalog')
-    const model = modelInCatalog(catalog, selection)
-    if (!model) throw unavailable('model-unavailable')
-    if (selection.reasoningEffort !== undefined && !model.reasoning?.efforts.some((row) => row.id === selection.reasoningEffort)) {
-      throw unavailable('invalid-effort')
+    let source = 'preflight-llm-service'
+    let modelConfig
+    try {
+      const runtime = getService('llm')
+      if (typeof runtime?.prepareCall !== 'function') throw unavailable('no-llm')
+      source = 'preflight-catalog'
+      const catalog = await catalogOf()
+      checkCallerSignal(signal, () => { source = 'abort-signal' })
+      if (catalog === null) throw unavailable('no-model-catalog')
+      source = 'preflight-selection'
+      const model = modelInCatalog(catalog, selection)
+      if (!model) throw unavailable('model-unavailable')
+      if (selection.reasoningEffort !== undefined && !model.reasoning?.efforts.some((row) => row.id === selection.reasoningEffort)) {
+        if (runId) modelConfig = { provider: diagnosticField(selection, 'provider'), model: model.id }
+        throw unavailable('invalid-effort')
+      }
+      modelConfig = { ...selection, explicit: true }
+      source = 'preflight-capability'
+      return await enumerator.probe({ model: modelConfig })
+    } catch (error) {
+      logOrganizePreflight(log, runId, source, { modelConfig, exception: error }, error)
+      throw error
     }
-    const runtime = getService('llm')
-    if (typeof runtime?.prepareCall !== 'function') throw unavailable('no-llm')
-    return enumerator.probe({ model: { ...selection, explicit: true } })
   }
 
   /* ------------------------------------------------------------- status */
+
+  const probeStatus = async () => {
+    const capability = await enumerator.probe()
+    if (capability.reason === 'no-model' && (await catalogOf())?.groups.length > 0) {
+      return enumerator.probe({ model: null })
+    }
+    return capability
+  }
 
   const status = async (publish = (payload) => payload) => {
     // Capture the registry before sampling the active ID, then its document
     // before the first read. ABA is not detected by checking the ID twice.
     const verifyRegistry = captureBaseline()
-    const profileId = await activeProfileId()
+    let profileId
+    let current
+    try {
+      profileId = await activeProfileId()
+      current = await loadDoc(profileId)
+    } catch (error) {
+      if (error?.reason !== 'profile-unavailable') throw error
+      current = null
+    }
     const verifyDocument = captureBaseline(profileId)
-    const verify = () => { verifyRegistry(); verifyDocument() }
-    const current = await loadDoc(profileId)
+    const verify = () => { verifyRegistry(); verifyDocument(); current?.verify?.() }
     verify()
     if (current === null) {
       return publish({ ok: true, enabled: enabled() === true, available: false, reason: 'profile-unavailable', model: null, counts: null })
     }
+    const baselineDigest = profileReader ? organizeDocDigest(current.doc) : undefined
     const cache = statusCache
     if (
       cache !== null &&
       cache.profileId === profileId &&
       cache.revision === current.revision &&
+      cache.baselineDigest === baselineDigest &&
       now() - cache.at < ORGANIZE_STATUS_CACHE_MS
     ) {
       let reusable = false
       try { cache.verify(); reusable = true } catch { /* old generation; rebuild */ }
       if (reusable) return publish(cache.payload)
     }
-    let capability = await enumerator.probe()
-    if (capability.reason === 'no-model') {
-      const catalog = await catalogOf()
-      if (catalog?.groups.length > 0) capability = await enumerator.probe({ model: null })
-    }
+    const capability = await probeStatus()
     verify()
     let payload
     if (!capability.available) {
@@ -481,27 +543,57 @@ export const createOrganizeService = ({
           }
     }
     verify()
-    statusCache = { profileId, revision: current.revision, at: now(), payload, verify }
+    statusCache = { profileId, revision: current.revision, baselineDigest, at: now(), payload, verify }
     return publish(payload)
+  }
+
+  const candidates = async (requestedProfileId, publish = (payload) => payload) => {
+    const verifyRegistry = captureBaseline()
+    const profileId = await activeProfileId()
+    const verifyDocument = captureBaseline(profileId)
+    const current = await loadDoc(profileId)
+    verifyRegistry()
+    verifyDocument()
+    if (current === null) throw unavailable('profile-unavailable')
+    if (requestedProfileId !== profileId) throw stale(current.revision)
+    const probe = await probeStatus()
+    const snapshot = await enumerator.enumerate({ profileId, probe, deduplicate: true, includeExcerpts: false })
+    verifyRegistry()
+    verifyDocument()
+    if (snapshot.docRevision !== null && snapshot.docRevision !== current.revision) throw stale(snapshot.docRevision)
+    if (!snapshot.available) throw unavailable(snapshot.reason)
+    return publish({
+      ok: true, profileId,
+      candidates: snapshot.candidates.map(({ id, title, cwd }) => ({ id, title, cwd })),
+    })
   }
 
   /* ----------------------------------------------------------- estimate */
 
   const priceEstimate = async (body) => {
+    assertSelection(body)
     const profileId = await activeProfileId()
     const current = await loadDoc(profileId)
     if (current === null) throw unavailable('profile-unavailable')
     if (body.profileId !== profileId) throw stale(current.revision)
     const probe = await probeForSelection(body.modelSelection)
-    const snapshot = await enumerator.enumerate({ mode: body.mode, hint: body.hint, probe })
-    if (!snapshot.available) throw unavailable(snapshot.reason)
-    if (snapshot.profileId !== profileId || snapshot.docRevision !== current.revision) throw stale(snapshot.docRevision)
-    assertTimeBuckets(body.logic, snapshot.candidates)
+    const snapshot = await enumerator.enumerate({
+      mode: body.mode, hint: body.hint, probe, deduplicate: body.selectedIds !== undefined,
+    })
+    if (snapshot.profileId !== profileId || (snapshot.docRevision !== null && snapshot.docRevision !== current.revision)) {
+      throw stale(snapshot.docRevision)
+    }
+    selectCandidates(snapshot, body)
     const counts = countsFor(snapshot, false)
-    const envelope = (estimate) => ({ response: { ok: true, estimate, counts }, docRevision: current.revision })
+    const v2 = body.protocol === backgroundProtocol
+    if (v2) assertPreviewCapacity(snapshot)
+    const envelope = (estimate) => ({
+      response: { ok: true, estimate, counts }, docRevision: current.revision,
+      ...(v2 ? { baselineDigest: organizeDocDigest(snapshot.doc) } : {}),
+    })
     if (snapshot.candidates.length === 0) return envelope({ ...ZERO_ESTIMATE })
     const modelInfo = await llm.preflight(snapshot.model)
-    const { estimate: price } = estimateFor(snapshot, body.logic, body.mode, modelInfo)
+    const { estimate: price } = estimateFor(snapshot, body, modelInfo)
     return envelope(price)
   }
   const estimate = async (body) => (await priceEstimate(body)).response
@@ -509,14 +601,25 @@ export const createOrganizeService = ({
   /* --------------------------------------------------------------- plan */
 
   const execute = async (body, { signal, onProgress = () => {}, assertCurrent } = {}, legacy = false) => {
-    const { profileId } = body
+    assertSelection(body)
+    const { profileId, runId } = body
+    const observe = (source, error, modelConfig) =>
+      logOrganizePreflight(log, runId, source, { modelConfig, exception: error }, error)
+    const atBudget = (source, work, model) => {
+      try {
+        return work()
+      } catch (error) {
+        observe(source, error, model)
+        throw error
+      }
+    }
     let docRevision = body.docRevision
-    const check = async () => {
-      signal?.throwIfAborted()
+    const check = async (onAbort) => {
+      checkCallerSignal(signal, onAbort)
       if (enabled() !== true) throw disabled()
       let verify
       if (assertCurrent) {
-        verify = await assertCurrent()
+        verify = await assertCurrent(onAbort)
       } else {
         // Only the legacy route lacks a coordinator-supplied baseline check.
         const active = await activeProfileId()
@@ -528,7 +631,7 @@ export const createOrganizeService = ({
         docRevision = current.revision
       }
       const assertLive = () => {
-        signal?.throwIfAborted()
+        checkCallerSignal(signal, onAbort)
         if (enabled() !== true) throw disabled()
         if (typeof verify === 'function') verify()
       }
@@ -537,21 +640,49 @@ export const createOrganizeService = ({
     }
     const { enter, getUsage } = trackExecution(onProgress)
     enter('preflight')
-    await check()
-    if (!legacy) assertModelSelection(body.modelSelection)
-    const probe = (await probeForSelection(body.modelSelection, signal)) ?? await enumerator.probe()
-    if (!probe.available) throw unavailable(probe.reason)
-    let modelInfo = probe.model?.explicit === true ? await llm.preflight(probe.model, signal) : null
+    let preflightSource = 'preflight-host-check'
+    try {
+      await check(() => { preflightSource = 'abort-signal' })
+    } catch (error) {
+      observe(preflightSource, error)
+      throw error
+    }
+    if (!legacy) {
+      try {
+        assertModelSelection(body.modelSelection)
+      } catch (error) {
+        observe('preflight-selection', error)
+        throw error
+      }
+    }
+    let probe = await probeForSelection(body.modelSelection, signal, runId)
+    if (probe === undefined) {
+      try {
+        probe = await enumerator.probe()
+      } catch (error) {
+        observe('preflight-capability', error)
+        throw error
+      }
+    }
+    if (!probe.available) {
+      const error = unavailable(probe.reason)
+      observe(probe.reason === 'no-llm' ? 'preflight-llm-service' : 'preflight-capability', error, probe.model)
+      throw error
+    }
+    let modelInfo = probe.model?.explicit === true ? await llm.preflight(probe.model, signal, runId) : null
     await check()
     enter('scan')
-    const snapshot = await enumerator.enumerate({ mode: body.mode, hint: body.hint, probe, signal })
+    const deduplicate = body.selectedIds !== undefined
+    const snapshot = await enumerator.enumerate({ mode: body.mode, hint: body.hint, probe, signal, deduplicate })
     await check()
     if (profileId !== snapshot.profileId || (snapshot.docRevision !== null && docRevision !== snapshot.docRevision)) {
       throw stale(snapshot.docRevision)
     }
-    if (snapshot.counts) onProgress({ stage: 'scan', progress: { counts: snapshot.counts } })
-    if (!snapshot.available) throw unavailable(snapshot.reason)
-    assertTimeBuckets(body.logic, snapshot.candidates)
+    selectCandidates(snapshot, body, (counts) => onProgress({ stage: 'scan', progress: { counts } }))
+    if (body.protocol === backgroundProtocol) {
+      assertPreviewCapacity(snapshot)
+      if (organizeDocDigest(snapshot.doc) !== body.baselineDigest) throw stale(snapshot.docRevision)
+    }
     const capturedAt = now()
     const base = {
       ok: true,
@@ -565,14 +696,15 @@ export const createOrganizeService = ({
     }
     if (snapshot.candidates.length === 0) return base
     if (modelInfo === null) {
-      modelInfo = await llm.preflight(snapshot.model, signal)
+      modelInfo = await llm.preflight(snapshot.model, signal, runId)
       await check()
     }
-    const { estimate: estimateValue, requests, cluster } = estimateFor(snapshot, body.logic, body.mode, modelInfo)
-    const { reprice, reserve } = confirmationFor(estimateValue.totalTokens, body.allowOverLimit)
-    const control = { signal, assertCurrent: check, model: snapshot.model, runId: body.runId }
+    const { estimate: estimateValue, requests, cluster } = atBudget('plan-budget', () => estimateFor(snapshot, body, modelInfo), snapshot.model)
+    const { reprice, reserve } = atBudget('run-budget', () => confirmationFor(estimateValue.totalTokens, body.allowOverLimit), snapshot.model)
+    const control = { signal, assertCurrent: check, model: snapshot.model, runId }
     let raw
     let extraWarnings = []
+    let sameParentOnly = false
     if (body.mode === 'quick') {
       const progress = enter('quick', requests.length)
       const outputs = await mapQuickBatches(requests, control, async (request, batchControl) => {
@@ -593,7 +725,7 @@ export const createOrganizeService = ({
       if (outputs.length > 1) extraWarnings = raw.warnings
     } else {
       const progress = enter('summary', snapshot.candidates.length)
-      const modelCacheKey = legacy && typeof body.runId === 'string' && body.runId !== ''
+      const modelCacheKey = legacy && !deduplicate && typeof body.runId === 'string' && body.runId !== ''
         ? JSON.stringify([profileId, body.runId, snapshot.model?.provider, snapshot.model?.model,
           snapshot.model?.reasoningEffort, snapshot.model?.explicit === true])
         : null
@@ -620,19 +752,22 @@ export const createOrganizeService = ({
         )
       }
       await check()
-      const clusterRequests = llm.planCluster({
-        doc: snapshot.doc, logic: body.logic, entries: analysed.summaries, modelInfo,
-      })
-      reprice(cluster.totalTokens, estimateRequests(clusterRequests, ORGANIZE_DEEP_CONCURRENCY).totalTokens)
+      const clusterRequests = atBudget('cluster-budget', () => llm.planCluster({
+        doc: snapshot.doc, entries: analysed.summaries, modelInfo, ...promptOptions(body),
+      }), snapshot.model)
+      atBudget('run-budget', () => reprice(cluster.totalTokens, estimateRequests(clusterRequests, ORGANIZE_DEEP_CONCURRENCY).totalTokens),
+        snapshot.model)
       const clustered = await llm.cluster({
         ...control,
         ...enter('cluster'),
+        doc: snapshot.doc,
         requests: clusterRequests,
         reserve,
         deadlineMs: ORGANIZE_QUICK_DEADLINE_MS,
       })
       raw = clustered.raw
       extraWarnings = clustered.warnings
+      sameParentOnly = clustered.chunks > 1
     }
     await check()
     enter('validate')
@@ -640,6 +775,7 @@ export const createOrganizeService = ({
       doc: snapshot.doc,
       candidates: snapshot.candidates,
       preset: body.logic.preset,
+      sameParentOnly,
     })
     const planId = randomUUID()
     const result = {
@@ -652,6 +788,7 @@ export const createOrganizeService = ({
       warnings: [...normalized.warnings, ...extraWarnings],
     }
     await check()
+    if (body.protocol === backgroundProtocol) return buildDurablePreview(result, snapshot, body, sameParentOnly)
     drafts.set(result, {
       signal,
       record: {
@@ -659,8 +796,10 @@ export const createOrganizeService = ({
         profileId,
         docRevision,
         explicitModel: body.modelSelection !== undefined,
+        sameParentOnly,
         snapshot: {
           mode: body.mode,
+          deduplicate,
           sessions: snapshot.candidates.map(({ id, title, fingerprint }) => ({ id, title, fingerprint })),
         },
         sessionIds: new Set(snapshot.candidates.map(({ id }) => id)),
@@ -756,6 +895,7 @@ export const createOrganizeService = ({
     let current
     const snapshot = await enumerator.enumerate({
       mode: record.snapshot.mode,
+      deduplicate: record.snapshot.deduplicate,
       profileId: record.profileId,
       probe,
       beforeMetadata: async () => {
@@ -792,6 +932,7 @@ export const createOrganizeService = ({
       assignments,
       allowChanged: body.allowChanged,
       reconcile: reconciliation,
+      sameParentOnly: record.sameParentOnly,
       allocateGroupId: (target, occupied) => allocateApplyGroupId(record.groupIdNonce, target, occupied),
     })
     assertCandidateDoc({ before: current.doc, next: built.doc, docRevision: current.revision })
@@ -806,6 +947,55 @@ export const createOrganizeService = ({
     }
     assertFresh()
     return publish(response)
+  }
+
+  const readDurableBaseline = async (record) => {
+    const current = await profileReader.read(record.profileId)
+    if (record.docRevision !== current.revision || record.baselineDigest !== organizeDocDigest(current.doc)) throw stale(current.revision)
+    return current
+  }
+  const validateDraft = async (run, edits) => {
+    const current = await readDurableBaseline(run.record)
+    return assertDraft(run.preview, edits, current.doc)
+  }
+  const prepareApply = async (run, _input, verify) => {
+    const { record, preview, edits } = run
+    const current = await readDurableBaseline(record)
+    const probe = record.explicitModel ? await enumerator.probe({ model: null }) : undefined
+    const snapshot = await enumerator.enumerate({
+      profileId: record.profileId, mode: record.mode, deduplicate: record.deduplicate, probe, includeExcerpts: false,
+      beforeMetadata: async () => { await verify(); current.verify() },
+    })
+    current.verify()
+    if (!snapshot.available) throw unavailable(snapshot.reason)
+    if (snapshot.docRevision !== current.revision || organizeDocDigest(snapshot.doc) !== record.baselineDigest) throw stale(current.revision)
+    assertDraft(preview, edits, current.doc)
+    const items = draftItems(preview, edits)
+    const assignments = items.filter(({ selected, skipped, target }) => selected && !skipped && target !== null)
+      .map(({ sessionId, target }) => ({ sessionId, target }))
+    const allowChanged = items.filter(({ allowed }) => allowed).map(({ sessionId }) => sessionId)
+    const hashedCurrent = new Map([...snapshot.all]
+      .filter(([, item]) => item.origin !== 'subagent')
+      .map(([id, item]) => [id, { ...item, ...comparisonHashes(item) }]))
+    const reconciliation = reconcile({
+      snapshot: { mode: record.mode, sessions: record.sessions }, current: hashedCurrent, allowChanged,
+    })
+    // Legacy reconciliation uses an ordinary object for reasons. Recover any
+    // native ID that collided with an inherited key before creating receipts.
+    const originalById = new Map(record.sessions.map((row) => [row.id, row]))
+    reconciliation.changedReasons = Object.fromEntries(reconciliation.changed.map((id) => {
+      const reasons = reconciliation.changedReasons
+      const reason = Object.hasOwn(reasons, id) ? reasons[id]
+        : record.mode === 'deep' && originalById.get(id).title === hashedCurrent.get(id).title ? 'contentChanged' : 'titleChanged'
+      return [id, reason]
+    }))
+    const built = buildApplyPlan({
+      doc: current.doc, groups: edits.groups ?? preview.groups, assignments, allowChanged, reconcile: reconciliation,
+      sameParentOnly: record.sameParentOnly,
+      allocateGroupId: (target, occupied) => allocateApplyGroupId(record.groupIdNonce, target, occupied),
+    })
+    assertCandidateDoc({ before: current.doc, next: built.doc, docRevision: current.revision })
+    return built
   }
 
   /* ------------------------------------------------------------- cancel */
@@ -823,5 +1013,6 @@ export const createOrganizeService = ({
     statusCache = null
   }
 
-  return { status, models, estimate, estimateWithBaseline: priceEstimate, plan, executePlan, activatePlan, apply, cancel, dispose }
+  return { status, candidates, models, estimate, estimateWithBaseline: priceEstimate, plan, executePlan, activatePlan,
+    apply, validateDraft, prepareApply, cancel, dispose }
 }

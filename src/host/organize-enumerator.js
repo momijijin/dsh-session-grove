@@ -17,6 +17,7 @@ import {
   deriveUpdatedAt,
   firstTextOf,
   isEligibleCandidate,
+  isOrganizeSessionId,
   runAvailable,
   summarizeCounts,
 } from '../core/organize-candidates.js'
@@ -63,7 +64,11 @@ export const probeOrganize = async (getService, { model: checkedModel } = {}) =>
   const agents = serviceOf(getService, 'agents')
   if (typeof agents?.get !== 'function') return unavailable('no-agent')
   const registry = serviceOf(getService, 'workspaceRegistry')
-  if (!Array.isArray(registry?.archivedSessionIds)) return unavailable('no-registry')
+  try {
+    if (!Array.isArray(registry?.archivedSessionIds)) return unavailable('no-registry')
+  } catch {
+    return unavailable('no-registry')
+  }
   return { available: true, reason: null, model }
 }
 
@@ -73,7 +78,7 @@ export const probeOrganize = async (getService, { model: checkedModel } = {}) =>
  *
  * @param {{profileManager: object, getService: (name: string) => any}} options
  */
-export const createOrganizeEnumerator = ({ profileManager, getService } = {}) => {
+export const createOrganizeEnumerator = ({ profileManager, getService, readProfile } = {}) => {
   const titleOf = (liveSession, projection) => {
     if (liveSession !== null && liveSession !== undefined) {
       try {
@@ -153,13 +158,17 @@ export const createOrganizeEnumerator = ({ profileManager, getService } = {}) =>
   }
 
   /**
-   * @param {{mode?: 'quick'|'deep', hint?: object, probe?: object, signal?: AbortSignal, profileId?: string, beforeMetadata?: () => Promise<void>}} options
+   * @param {{mode?: 'quick'|'deep', hint?: object, probe?: object, signal?: AbortSignal, profileId?: string, beforeMetadata?: () => Promise<void>, deduplicate?: boolean, includeExcerpts?: boolean}} options
    */
-  const enumerate = async ({ mode = 'quick', hint = {}, probe: knownProbe, signal, profileId: pinnedProfileId, beforeMetadata } = {}) => {
+  const enumerate = async ({
+    mode = 'quick', hint = {}, probe: knownProbe, signal, profileId: pinnedProfileId, beforeMetadata,
+    deduplicate = false, includeExcerpts = true,
+  } = {}) => {
     signal?.throwIfAborted()
     const capability = knownProbe ?? (await probeOrganize(getService))
     signal?.throwIfAborted()
-    const profileId = pinnedProfileId ?? await profileManager.activeId()
+    const trusted = await readProfile?.(pinnedProfileId)
+    const profileId = trusted?.profileId ?? pinnedProfileId ?? await profileManager.activeId()
     signal?.throwIfAborted()
     if (!capability.available) {
       return {
@@ -174,7 +183,7 @@ export const createOrganizeEnumerator = ({ profileManager, getService } = {}) =>
         all: new Map(),
       }
     }
-    const peek = await profileManager.peekFor(profileId)
+    const peek = trusted ? { kind: 'ok', doc: trusted.doc, revision: trusted.revision } : await profileManager.peekFor(profileId)
     signal?.throwIfAborted()
     let doc
     let docRevision
@@ -242,6 +251,7 @@ export const createOrganizeEnumerator = ({ profileManager, getService } = {}) =>
       const header = record?.header
       if (header === null || typeof header !== 'object' || typeof header.id !== 'string') continue
       const id = header.id
+      if (deduplicate && (!isOrganizeSessionId(id) || all.has(id))) continue
       const live = record.live === true
       const groupId = assigned.get(id) ?? null
       const archivedFlag = archived.has(id)
@@ -300,16 +310,20 @@ export const createOrganizeEnumerator = ({ profileManager, getService } = {}) =>
       if (classification.kind !== 'candidate') continue
       const runningFlag = runningOf(id)
       if (runningFlag) running += 1
-      const text = firstTextOfRow(isLive ? liveSession : null, turns[0]?.prompt ?? '')
+      const text = includeExcerpts ? firstTextOfRow(isLive ? liveSession : null, turns[0]?.prompt ?? '') : null
       candidates.push({
         id,
         title,
         live: isLive,
         turns: Number.isFinite(stats?.turns) ? stats.turns : turns.length,
         steps: Number.isFinite(stats?.steps) ? stats.steps : 0,
-        firstText: text.text,
-        firstTextSource: text.source,
-        firstTextDegraded: text.degraded,
+        ...(text === null ? {} : {
+          firstText: text.text,
+          firstTextSource: text.source,
+          firstTextDegraded: text.degraded,
+          outlineHead: turns[0] ?? null,
+          outlineTail: turns.length > 1 ? turns[turns.length - 1] : null,
+        }),
         current: id === hint.currentSessionId,
         running: runningFlag,
         cwd: typeof header.cwd === 'string' ? header.cwd : null,
@@ -321,28 +335,15 @@ export const createOrganizeEnumerator = ({ profileManager, getService } = {}) =>
         groupId: null,
         archived: false,
         fingerprint,
-        outlineHead: turns[0] ?? null,
-        outlineTail: turns.length > 1 ? turns[turns.length - 1] : null,
       })
     }
     const counts = { ...summarizeCounts(rows), excluded, groups: doc.groups.length, running }
     const verdict = runAvailable(counts)
-    if (!verdict.available) {
-      return {
-        available: false,
-        reason: verdict.reason,
-        model: capability.model,
-        profileId,
-        doc,
-        docRevision,
-        counts,
-        candidates: [],
-        all,
-      }
-    }
+    await trusted?.recheckRegistry()
+    trusted?.verify()
     return {
-      available: true,
-      reason: null,
+      available: verdict.available,
+      reason: verdict.reason ?? null,
       model: capability.model,
       profileId,
       doc,

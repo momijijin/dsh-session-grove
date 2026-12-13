@@ -51,12 +51,12 @@ export const createOrganizeRunHost = ({ storageDir, now, log = () => {}, ...cont
 
   const get = async () => {
     if (closed) throw disposed()
-    if (!storageDir) throw errorFor('organize-run-io', 500)
+    if (!storageDir) throw errorFor('organize-run-io', 503)
     try {
       key ??= storageIdentity(storageDir)
     } catch {
       log({ event: 'io', hostEpoch, operation: 'open', code: 'organize-run-io' })
-      throw errorFor('organize-run-io', 500)
+      throw errorFor('organize-run-io', 503)
     }
     const previous = owners.get(key)
     if (previous && previous !== mount) {
@@ -68,12 +68,12 @@ export const createOrganizeRunHost = ({ storageDir, now, log = () => {}, ...cont
       const entry = { release: () => release(entry) }
       owners.set(key, entry)
       mount = entry
-      entry.open = openOrganizeRunRecovery({ storageDir, hostEpoch, now }).then((recovery) => {
+      entry.open = openOrganizeRunRecovery({ storageDir, hostEpoch }).then((recovery) => {
         entry.recovery = recovery
         entry.coordinator = createOrganizeRunCoordinator({ ...controls, recovery, hostEpoch, now, log })
         return { coordinator: entry.coordinator }
       }).catch((error) => {
-        const failure = error?.code === 'organize-run-owner-busy' ? busy() : errorFor('organize-run-io', 500)
+        const failure = error?.code === 'organize-run-owner-busy' ? busy() : errorFor('organize-run-io', 503)
         log({ event: 'io', hostEpoch, operation: 'open', code: failure.code })
         if (!entry.closing && !entry.recovery) forget(entry)
         return { failure }
