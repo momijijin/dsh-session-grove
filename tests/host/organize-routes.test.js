@@ -8,11 +8,14 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import syncFs, { writeFileSync } from 'node:fs'
 import fs, { readFile, readdir, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import {
   COMMIT_PATH,
   MAX_BODY_BYTES, MAX_ORGANIZE_BODY_BYTES, MAX_ORGANIZE_LOG_FILE_BYTES,
@@ -28,7 +31,6 @@ import { withManagedStorageWrite } from '../../src/host/managed-storage-fence.js
 import { createOrganizeEnumerator } from '../../src/host/organize-enumerator.js'
 import { QUICK_SYSTEM_PROMPT } from '../../src/host/organize-llm.js'
 import { createOrganizeService } from '../../src/host/organize-service.js'
-import { createStore } from '../../src/host/store.js'
 import {
   createTestProfileManager, estimateOrganizeRun, getOrganizeRun, makeRequest, makeResponse, makeTempProfileHome,
   makeTempStore, mountRoutes, organizePaths, organizePreviewIdentity, postOrganize, PROFILE_ID, releaseOrganizePreview,
@@ -36,6 +38,28 @@ import {
 } from './helpers.js'
 
 const openConnection = () => ({ requestRejection: () => undefined })
+
+const execFileAsync = promisify(execFile)
+const reloadIsolationHelperPath = fileURLToPath(new URL('./reload-isolation-helper.mjs', import.meta.url))
+
+const runReloadIsolationCase = async (caseName) => {
+  // Explicitly pass an empty string rather than deleting the key: Node's
+  // child_process re-injects process.env.NODE_V8_COVERAGE whenever the key is
+  // omitted from `env`, whereas an empty string disables child V8 coverage.
+  const childEnv = { ...process.env, NODE_V8_COVERAGE: '' }
+  try {
+    await execFileAsync(process.execPath, [reloadIsolationHelperPath, `--case=${caseName}`], {
+      env: childEnv,
+      timeout: 15_000,
+    })
+  } catch (error) {
+    const stdout = typeof error.stdout === 'string' ? error.stdout.trim() : ''
+    const stderr = typeof error.stderr === 'string' ? error.stderr.trim() : ''
+    assert.fail(
+      `reload isolation case "${caseName}" failed: ${error.message}\nstdout:\n${stdout || '<empty>'}\nstderr:\n${stderr || '<empty>'}`,
+    )
+  }
+}
 
 const NOW = 1_800_000_000_000
 
@@ -495,102 +519,8 @@ test('the production organizer writer cannot delay stream settlement or let a re
   assert.equal(rows.at(-1)?.event, 'capability')
 })
 
-test('the organizer writer shares queue order and rotation across re-evaluated routes for the same file', { timeout: 10_000 }, async (t) => {
-  t.mock.method(performance, 'now', () => 100)
-  const first = await mountRoutes({ connection: openConnection() })
-  const writeEntered = Promise.withResolvers()
-  const releaseWrite = Promise.withResolvers()
-  let second, alias, independent
-  t.after(async () => {
-    releaseWrite.resolve()
-    try {
-      await Promise.all([second?.cleanup(), alias?.cleanup()])
-    } finally {
-      try {
-        await Promise.all([first.cleanup(), independent?.cleanup()])
-      } finally {
-        t.mock.restoreAll()
-        syncBuiltinESMExports()
-      }
-    }
-  })
-
-  const { registerRoutes } = await import('../../src/host/routes.js?test-organizer-log-reload')
-  second = await mountRoutes({
-    store: first.store, dir: first.dir, filePath: first.filePath,
-    connection: openConnection(), organizeEnabled: true,
-  }, registerRoutes)
-  if (process.platform === 'win32') {
-    const filePath = join(first.dir, 'STORAGES', 'dsh-session-grove.json')
-    alias = await mountRoutes({
-      store: createStore({ filePath }), dir: first.dir, filePath,
-      connection: openConnection(), organizeEnabled: true,
-    }, registerRoutes)
-    assert.notEqual(alias.storages, first.storages)
-    assert.equal((await fs.stat(alias.storages)).ino, (await fs.stat(first.storages)).ino)
-  }
-  independent = await mountRoutes({ connection: openConnection() }, registerRoutes)
-
-  const logPath = join(first.storages, ORGANIZE_LOG_FILE_NAME)
-  const aliasLogPath = alias === undefined ? logPath : join(alias.storages, ORGANIZE_LOG_FILE_NAME)
-  await assert.rejects(fs.stat(logPath), { code: 'ENOENT' })
-  const { appendFile } = fs
-  const appends = []
-  const rotationSizes = []
-  let checkingRotation = false
-  t.mock.method(fs, 'appendFile', async (path, line, ...args) => {
-    if (path === logPath || path === aliasLogPath) {
-      const { status } = JSON.parse(line)
-      appends.push({ path, status, bytes: Buffer.byteLength(line, 'utf8') })
-      if (appends.length === 1) {
-        writeEntered.resolve()
-        await releaseWrite.promise
-      }
-      if (checkingRotation) rotationSizes.push((await fs.stat(path)).size)
-    }
-    return appendFile(path, line, ...args)
-  })
-  syncBuiltinESMExports()
-
-  assert.equal((await get(first, ORGANIZE_STATUS_PATH)).res.statusCode, 403)
-  await writeEntered.promise
-  assert.equal((await get(second, ORGANIZE_STATUS_PATH)).res.statusCode, 200)
-  if (alias !== undefined) assert.equal((await get(alias, ORGANIZE_STATUS_PATH)).res.statusCode, 200)
-
-  assert.equal((await get(independent, ORGANIZE_STATUS_PATH)).res.statusCode, 403)
-  await waitForOrganizeLogIdle(independent.mounted)
-  const independentRow = JSON.parse(await readFile(join(independent.storages, ORGANIZE_LOG_FILE_NAME), 'utf8'))
-  assert.equal(independentRow.status, 403)
-
-  const pending = first.mounted.pendingOrganizeLogWrite()
-  assert.ok(pending instanceof Promise)
-  assert.ok(second.mounted.pendingOrganizeLogWrite() === pending, 'the identical spelling must observe the same queue tail')
-  if (alias !== undefined) {
-    assert.ok(alias.mounted.pendingOrganizeLogWrite() === pending, 'the Windows case alias must observe the same queue tail')
-  }
-  assert.deepEqual(appends.map(({ status }) => status), [403], 'the reloaded mounts must stay behind the held append')
-  releaseWrite.resolve()
-  await waitForOrganizeLogIdle(second.mounted)
-  const rows = async () => (await readFile(logPath, 'utf8')).trim().split('\n').map(JSON.parse)
-  const expected = [['capability', 403], ['capability', 200]]
-  if (alias !== undefined) expected.push(['capability', 200])
-  assert.deepEqual((await rows()).map(({ event, status }) => [event, status]), expected)
-  assert.deepEqual(appends.map(({ path }) => path), alias === undefined ? [logPath, logPath] : [logPath, logPath, aliasLogPath])
-
-  // The first append fits exactly. The next mount must observe the full file and rotate.
-  const nearCap = MAX_ORGANIZE_LOG_FILE_BYTES - appends[0].bytes
-  await writeFile(logPath, Buffer.alloc(nearCap, 'x'))
-  checkingRotation = true
-  assert.equal((await get(first, ORGANIZE_STATUS_PATH)).res.statusCode, 403)
-  assert.equal((await get(alias ?? second, ORGANIZE_STATUS_PATH)).res.statusCode, 200)
-  await waitForOrganizeLogIdle((alias ?? second).mounted)
-  assert.deepEqual(rotationSizes, [nearCap, 0])
-  assert.deepEqual((await rows()).map(({ event, status }) => [event, status]), [['capability', 200]])
-  assert.equal((await fs.stat(logPath)).size, appends.at(-1).bytes)
-  assert.ok((await fs.stat(logPath)).size <= MAX_ORGANIZE_LOG_FILE_BYTES)
-  for (const mount of [first, second, alias, independent]) {
-    if (mount !== undefined) assert.equal(mount.mounted.pendingOrganizeLogWrite(), undefined)
-  }
+test('the organizer writer shares queue order and rotation across re-evaluated routes for the same file', { timeout: 20_000 }, async () => {
+  await runReloadIsolationCase('organizer-log-reload')
 })
 
 test('an organizer log identity lookup error leaves route registration and logging best effort', async (t) => {
@@ -1198,57 +1128,8 @@ test('a mounted owner remains busy while teardown drains an abort-ignoring strea
   assert.equal(host.llmState.streams.length, 1)
 })
 
-test('remount retries the exact failed disposer before reacquiring and invalidates old tickets', async (t) => {
-  const host = await makeMounted({ sessions: [session()] })
-  t.after(host.cleanup)
-  const oldTicket = (await admit(host.mounted, 'old-ticket')).input
-  const plan = await runOrganize(host.mounted, { runId: 'restart' })
-  assert.equal(plan.res.statusCode, 200)
-  const oldEpoch = (await getOrganizeRun(host.mounted, organizePaths.status, inputQuery(plan.startInput))).json.run.hostEpoch
-  const [oldClaim] = await claimNames(host)
-  const orig = fs.unlink
-  let block = true
-  let attempts = 0
-  t.mock.method(fs, 'unlink', async (path) => {
-    if (path === join(host.temp.storages, oldClaim)) {
-      attempts += 1
-      if (block) throw Object.assign(new Error('do not log this'), { code: 'EBUSY' })
-    }
-    return orig(path)
-  })
-  syncBuiltinESMExports()
-  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
-  const second = await remount(host)
-  t.after(second.cleanup)
-  const busy = await getOrganizeRun(second, organizePaths.status, { profileId: 'default' })
-  assert.equal(busy.json.code, 'organize-run-owner-busy')
-  await host.mounted.disposeAll()
-  assert.deepEqual(await claimNames(host), [oldClaim])
-  const rejected = await getOrganizeRun(second, organizePaths.status, { profileId: 'default' })
-  assert.equal(rejected.json.code, 'organize-run-owner-busy')
-  assert.deepEqual(await claimNames(host), [oldClaim])
-  assert.equal(attempts, 8)
-  block = false
-  // Cordis can re-evaluate a module on reload. Retrying must still target
-  // the disposer retained by the old evaluation, not race its live claim.
-  const { createOrganizeRunHost } = await import('../../src/host/organize-run-host.js?test-remount')
-  const reevaluated = createOrganizeRunHost({ storageDir: host.temp.storages, log() {} })
-  t.after(() => reevaluated.dispose())
-  await reevaluated.get()
-  assert.equal(attempts, 9)
-  await reevaluated.dispose()
-  const found = await getOrganizeRun(second, organizePaths.status, { profileId: 'default' })
-  assert.equal(found.json.run.runId, 'restart')
-  assert.equal(found.json.run.state, 'ready')
-  assert.equal(found.json.run.planId, plan.json.planId)
-  assert.equal(found.json.run.draftRevision, 0)
-  assert.notEqual(found.json.run.hostEpoch, oldEpoch)
-  assert.notEqual((await claimNames(host))[0], oldClaim)
-  assert.equal((await postOrganize(second, organizePaths.start, oldTicket)).json.code, 'organize-admission-expired')
-  const restored = await getOrganizeRun(second, organizePaths.result, inputQuery(plan.startInput))
-  assert.equal(restored.json.planId, plan.json.planId)
-  assert.deepEqual(restored.json.items, plan.json.items)
-  assert.equal(host.llmState.streams.length, 1)
+test('remount retries the exact failed disposer before reacquiring and invalidates old tickets', { timeout: 20_000 }, async () => {
+  await runReloadIsolationCase('run-host-remount')
 })
 
 /* --------------------------------------------------------------- status */
