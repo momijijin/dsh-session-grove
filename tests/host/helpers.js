@@ -217,8 +217,26 @@ export const makeContext = (options = {}) => {
   }
 }
 
+/** Wait for a disposable fixture's own organizer log before reading or deleting it. */
+export const waitForOrganizeLogIdle = async (mounted) => {
+  let pending = mounted.pendingOrganizeLogWrite?.()
+  if (pending === undefined) return
+  let timer
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('fixture organizer log did not become idle')), 5000)
+  })
+  try {
+    do {
+      await Promise.race([pending, timeout])
+      pending = mounted.pendingOrganizeLogWrite()
+    } while (pending !== undefined)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** Mount both routes over a temporary store (or a provided one/manager). */
-export const mountRoutes = async (options = {}) => {
+export const mountRoutes = async (options = {}, register = registerRoutes) => {
   let temp
   if (options.profileManager !== undefined) {
     temp = {
@@ -243,7 +261,7 @@ export const mountRoutes = async (options = {}) => {
   const diagnosticsFilePath =
     options.diagnosticsFilePath ??
     (temp.storages === undefined ? null : join(temp.storages, DIAGNOSTICS_FILE_NAME))
-  const mounted = registerRoutes(context.ctx, options.profileManager ?? temp.store, {
+  const mounted = register(context.ctx, options.profileManager ?? temp.store, {
     profileManager: options.profileManager,
     diagnosticsFilePath,
     debugFilePath:
@@ -266,6 +284,7 @@ export const mountRoutes = async (options = {}) => {
     mounted,
     async cleanup() {
       await context.disposeAll()
+      await waitForOrganizeLogIdle(mounted)
       await temp.cleanup()
     },
     async call(path, request, res = makeResponse()) {
@@ -283,25 +302,26 @@ export const mountRoutes = async (options = {}) => {
   }
 }
 
-export const organizePaths = Object.fromEntries(['estimate', 'run/start', 'run/status', 'run/result', 'cancel'].map(
+export const organizePaths = Object.fromEntries(['estimate', 'run/start', 'run/status', 'run/result', 'run/draft', 'apply', 'cancel'].map(
   (name) => [name.split('/').at(-1), `/dsh-session-grove/organize/${name}`],
 ))
 
 export const postOrganize = (mounted, path, body, res) => mounted.call(path, makeRequest({
-  method: 'POST', url: path, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  method: 'POST', url: path, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ protocol: 'background-v2', ...body }),
 }), res)
 
-export const getOrganizeRun = (mounted, path, query, res) => mounted.call(path, makeRequest({
-  url: `${path}?${new URLSearchParams(query)}`,
-}), res)
+export const getOrganizeRun = (mounted, path, query, res) => {
+  const params = path === organizePaths.status || path === organizePaths.result ? { protocol: 'background-v2', ...query } : query
+  return mounted.call(path, makeRequest({ url: `${path}?${new URLSearchParams(params)}` }), res)
+}
 
 export const estimateOrganizeRun = (mounted, overrides = {}) => postOrganize(mounted, organizePaths.estimate, {
-  protocol: 'background-v1', profileId: 'default', runId: randomUUID(), mode: 'quick',
+  protocol: 'background-v2', profileId: 'default', runId: randomUUID(), mode: 'quick',
   modelSelection: { provider: 'prov', model: 'model' }, ...overrides,
 })
 
-export const waitOrganizeRun = async (mounted, query, now = () => performance.now()) => {
-  const timeout = now() + 5000
+export const waitOrganizeRun = async (mounted, query, now = () => performance.now(), timeoutMs = 5000) => {
+  const timeout = now() + timeoutMs
   do {
     const status = await getOrganizeRun(mounted, organizePaths.status, query)
     if (status.res.statusCode !== 200 || !['queued', 'running', 'cancelling'].includes(status.json.run?.state)) return status
@@ -311,7 +331,7 @@ export const waitOrganizeRun = async (mounted, query, now = () => performance.no
 }
 
 /** Actual estimate → admission → observation → result. No direct service or model shortcut. */
-export const runOrganize = async (mounted, input = {}) => {
+export const runOrganize = async (mounted, input = {}, { timeoutMs } = {}) => {
   const { allowOverLimit = false, confirmDeep = input.mode === 'deep', runId = randomUUID(), profileId = 'default', ...body } = input
   const estimate = await estimateOrganizeRun(mounted, { ...body, profileId, runId })
   if (estimate.res.statusCode !== 200) return estimate
@@ -320,7 +340,16 @@ export const runOrganize = async (mounted, input = {}) => {
   const startInput = { ...query, ticket: estimate.json.admission.token, confirmDeep, allowOverLimit }
   const ack = await postOrganize(mounted, organizePaths.start, startInput)
   if (ack.res.statusCode !== 202) return ack
-  const status = await waitOrganizeRun(mounted, query)
-  if (status.json?.run?.state !== 'ready') return { ...status, startInput }
+  const status = await waitOrganizeRun(mounted, query, undefined, timeoutMs)
+  if (!['ready', 'preview-unsaved'].includes(status.json?.run?.state)) return { ...status, startInput }
   return { ...await getOrganizeRun(mounted, organizePaths.result, query), startInput }
 }
+
+export const organizePreviewIdentity = ({ planId, run }) => ({
+  profileId: run.profileId, hostEpoch: run.hostEpoch, runId: run.runId, planId,
+})
+
+export const releaseOrganizePreview = (preview) => ({
+  ...organizePreviewIdentity(preview), action: 'release', expectedState: preview.run.state,
+  draftRevision: preview.draftRevision, applyRevision: preview.applyRevision,
+})

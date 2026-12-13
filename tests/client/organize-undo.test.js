@@ -23,9 +23,10 @@ const captureValue = (overrides = {}) => ({
 /** Commit fake: resolves against the current doc, then returns `result`. */
 const fakeCommit = (current, result) => {
   const calls = []
-  const commit = async (updater) => {
-    calls.push(updater)
-    const next = typeof updater === 'function' ? updater(current) : updater
+  const commit = async (updater, options) => {
+    assert.deepEqual(options, { rejectConflict: true })
+    const next = updater(current)
+    calls.push(next)
     if (result instanceof Error) throw result
     if (result !== undefined) return result
     const committed = { ...next, revision: current.revision + 1 }
@@ -82,7 +83,7 @@ test('undo commits the before doc through one guarded updater and clears on succ
   assert.equal(result.ok, true)
   assert.equal(result.revision, 6)
   assert.equal(commit.calls.length, 1)
-  const committed = commit.calls[0](current)
+  const committed = commit.calls[0]
   assert.equal(committed.revision, 4)
   assert.deepEqual(committed.groups, doc(4).groups)
   assert.equal(store.getSnapshot(), null, 'a successful undo clears the snapshot')
@@ -126,10 +127,9 @@ test('the updater guard refuses a moved local revision and keeps the snapshot', 
   assert.ok(store.getSnapshot())
 })
 
-test('a conflict doc without revision+1 fails the post-check and keeps the snapshot', async () => {
+test('an invalid returned revision is unknown and blocks further undo for the snapshot', async () => {
   const store = createUndoStore()
   store.capture(captureValue())
-  // CAS conflict: commit returns the server doc, no throw, revision unchanged.
   const conflictDoc = doc(5, { groups: [] })
   const commit = fakeCommit(doc(5), conflictDoc)
   const result = await store.undo({
@@ -138,11 +138,11 @@ test('a conflict doc without revision+1 fails the post-check and keeps the snaps
     snapshot: { revision: 5, optimistic: false, docState: 'ready' },
   })
   assert.equal(result.ok, false)
-  assert.equal(result.code, 'organize-undo-failed')
+  assert.equal(result.code, 'organize-undo-unknown')
   assert.ok(store.getSnapshot())
 })
 
-test('a conflict doc that happens to be revision+1 is rejected by content equality', async () => {
+test('the post-check requires the original group contents even with revision+1', async () => {
   const store = createUndoStore()
   store.capture(captureValue())
   // Another window committed once: revision is +1 but the content is not ours.
@@ -153,11 +153,11 @@ test('a conflict doc that happens to be revision+1 is rejected by content equali
     snapshot: { revision: 5, optimistic: false, docState: 'ready' },
   })
   assert.equal(result.ok, false)
-  assert.equal(result.code, 'organize-undo-failed')
+  assert.equal(result.code, 'organize-undo-unknown')
   assert.ok(store.getSnapshot())
 })
 
-test('a thrown transport failure keeps the snapshot and normalizes the code', async () => {
+test('a thrown transport failure keeps the snapshot but disables another attempt', async () => {
   const store = createUndoStore()
   store.capture(captureValue())
   const commit = fakeCommit(doc(5), new Error('boom'))
@@ -167,8 +167,10 @@ test('a thrown transport failure keeps the snapshot and normalizes the code', as
     snapshot: { revision: 5, optimistic: false, docState: 'ready' },
   })
   assert.equal(result.ok, false)
-  assert.equal(result.code, 'organize-undo-failed')
+  assert.equal(result.code, 'organize-undo-unknown')
   assert.ok(store.getSnapshot())
+  assert.equal(store.available({ profileId: 'default', revision: 5, docState: 'ready' }).reason, 'unknown')
+  store.capture(captureValue())
   const noCommit = await store.undo({
     commit: null,
     profileId: 'default',

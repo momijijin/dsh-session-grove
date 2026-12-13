@@ -5,12 +5,15 @@ import {
   clampDialogRect,
   centeredDialogRect,
   clearDialogGeometries,
+  createDialogGestureGeometry,
   dialogRectFromElement,
   dragDialogRect,
+  projectDialogPreference,
   readDialogGeometries,
   resolveDialogRect,
   resizeDialogRect,
   saveDialogGeometry,
+  updateDialogPreference,
 } from '../../src/client/dialog-geometry.js'
 
 test('dialog geometry clamps size and keeps the title bar reachable', () => {
@@ -102,4 +105,112 @@ test('clearDialogGeometries removes only the geometry key', () => {
   clearDialogGeometries(storage)
   assert.equal(map.has(DIALOG_GEOMETRY_KEY), false)
   assert.equal(map.get('unrelated'), 'keep')
+})
+
+test('geometry constraints are reversible and changes preserve untouched dimensions', () => {
+  const preferred = { x: 275, y: 80, width: 620, height: 600 }
+  const start = clampDialogRect(preferred, 350, 410, true)
+  assert.deepEqual(start, { x: 27, y: 54, width: 315, height: 348 })
+  assert.deepEqual(clampDialogRect(preferred, 1200, 800, true), preferred)
+  assert.equal(updateDialogPreference(preferred, start, start), preferred)
+
+  const moved = dragDialogRect(start, -10, -12, 350, 410, true)
+  assert.deepEqual(updateDialogPreference(preferred, start, moved), { x: 17, y: 42, width: 620, height: 600 })
+  const resized = resizeDialogRect(start, 's', 0, -24, 350, 410, true)
+  assert.deepEqual(resized, { x: 27, y: 54, width: 315, height: 324 })
+  const saved = updateDialogPreference(preferred, start, resized)
+  assert.deepEqual(saved, { x: 275, y: 54, width: 620, height: 324 })
+  assert.deepEqual(clampDialogRect(saved, 350, 410, true), resized)
+})
+
+test('horizontal resize keeps the rendered left and right edges when the clip lifts', () => {
+  const preferred = { x: 299, y: 114, width: 570, height: 600 }
+  const start = clampDialogRect(preferred, 420, 410, true)
+  assert.deepEqual(start, { x: 34, y: 54, width: 378, height: 348 })
+
+  // East is the pointer handle and southeast also handles keyboard resizing.
+  for (const direction of ['e', 'se']) {
+    const resized = resizeDialogRect(start, direction, -30, 0, 420, 410, true)
+    assert.deepEqual(resized, { x: 34, y: 54, width: 348, height: 348 })
+    const saved = updateDialogPreference(preferred, start, resized)
+    assert.deepEqual(saved, { x: 34, y: 114, width: 348, height: 600 })
+    assert.deepEqual(clampDialogRect(saved, 420, 410, true), resized)
+    assert.deepEqual(clampDialogRect(saved, 1100, 800, true), saved)
+  }
+})
+
+test('diagonal resize saves both changed axes and clipped no-ops preserve the preference', () => {
+  const preferred = { x: 299, y: 114, width: 570, height: 600 }
+  const start = clampDialogRect(preferred, 420, 410, true)
+  const blocked = resizeDialogRect(start, 'se', 30, 24, 420, 410, true)
+  assert.deepEqual(blocked, start)
+  assert.equal(updateDialogPreference(preferred, start, blocked), preferred)
+
+  const resized = resizeDialogRect(start, 'nw', 30, 24, 420, 410, true)
+  assert.deepEqual(resized, { x: 64, y: 78, width: 348, height: 324 })
+  const saved = updateDialogPreference(preferred, start, resized)
+  assert.deepEqual(saved, resized)
+  assert.deepEqual(clampDialogRect(saved, 420, 410, true), resized)
+  assert.deepEqual(clampDialogRect(saved, 1100, 800, true), resized)
+})
+
+test('gesture reprojects its pending width and unedited height and continues from the last pointer', () => {
+  const preferred = Object.freeze({ x: 299, y: 114, width: 570, height: 600 })
+  const start = clampDialogRect(preferred, 1100, 410, true)
+  const makeGesture = () => createDialogGestureGeometry({
+    start, preferred, dir: 'e', x: 869, y: 228, viewportWidth: 1100, viewportHeight: 410, fullyVisible: true,
+  })
+  const gesture = makeGesture()
+  assert.deepEqual(gesture.move(839, 228, 1100, 410), { x: 299, y: 54, width: 540, height: 348 })
+  assert.deepEqual(gesture.rectForViewport(1100, 800), { ...preferred, width: 540 })
+  assert.deepEqual(gesture.move(838, 228, 1100, 800), { ...preferred, width: 539 })
+  assert.deepEqual(gesture.getPreference(), { ...preferred, width: 539 })
+
+  const beforeNotification = makeGesture()
+  beforeNotification.move(839, 228, 1100, 410)
+  assert.deepEqual(beforeNotification.move(838, 228, 1100, 800), { ...preferred, width: 539 })
+  assert.deepEqual(beforeNotification.rectForViewport(1100, 800), { ...preferred, width: 539 })
+})
+
+test('a keyboard edit rebases a held pointer without discarding either input', () => {
+  const preferred = { x: 299, y: 114, width: 570, height: 600 }
+  const start = clampDialogRect(preferred, 1100, 410, true)
+  const gesture = createDialogGestureGeometry({
+    start, preferred, dir: 'e', x: 869, y: 228, viewportWidth: 1100, viewportHeight: 410, fullyVisible: true,
+  })
+  gesture.move(839, 228, 1100, 410)
+  const expanded = gesture.rectForViewport(1100, 800)
+  const resizedByKey = { ...expanded, height: 590 }
+  gesture.rebase(resizedByKey, updateDialogPreference(gesture.getPreference(), expanded, resizedByKey))
+  assert.deepEqual(gesture.rectForViewport(1100, 800), { ...preferred, width: 540, height: 590 })
+  assert.deepEqual(gesture.move(839, 228, 1100, 800), resizedByKey, 'a stationary release preserves the edit')
+
+  const sameAxisEdit = { ...resizedByKey, width: 550 }
+  gesture.rebase(sameAxisEdit, updateDialogPreference(gesture.getPreference(), resizedByKey, sameAxisEdit))
+  assert.deepEqual(gesture.move(834, 228, 1100, 800), { ...resizedByKey, width: 545 }, 'only the new pointer delta is applied')
+  assert.deepEqual(gesture.rectForViewport(1100, 410), { x: 299, y: 54, width: 545, height: 348 })
+  assert.deepEqual(gesture.getPreference(), { ...preferred, width: 545, height: 590 })
+  assert.deepEqual(gesture.rectForViewport(1100, 800), gesture.getPreference())
+})
+
+test('a viewport change and a stationary release keep the original preference', () => {
+  const preferred = { x: 299, y: 114, width: 570, height: 600 }
+  const start = clampDialogRect(preferred, 420, 410, true)
+  const gesture = createDialogGestureGeometry({
+    start, preferred, dir: 'se', x: 411, y: 400, viewportWidth: 420, viewportHeight: 410, fullyVisible: true,
+  })
+  assert.deepEqual(gesture.move(420, 409, 420, 410), start, 'blocked resize leaves the current rect intact')
+  assert.deepEqual(gesture.rectForViewport(1100, 800), preferred)
+  assert.deepEqual(gesture.move(420, 409, 1100, 800), preferred, 'stationary release preserves projected geometry')
+  assert.equal(gesture.getPreference(), preferred)
+})
+
+test('preferred geometry projects to the bounds for its dialog kind and centers an unset organizer', () => {
+  const size = { width: 560, height: 600 }
+  const preferred = { x: 299, y: 114, width: 570, height: 600 }
+  assert.deepEqual(projectDialogPreference(null, 1100, 800, true, size), { x: 270, y: 100, ...size })
+  assert.deepEqual(projectDialogPreference(null, 350, 410, true, size), { x: 17.5, y: 31, width: 315, height: 348 })
+  assert.deepEqual(projectDialogPreference(preferred, 1100, 410, true, size), { ...preferred, y: 54, height: 348 })
+  assert.deepEqual(projectDialogPreference(preferred, 1100, 410, false, null), { ...preferred, height: 348 })
+  assert.equal(projectDialogPreference(null, 1100, 410, false, null), null)
 })

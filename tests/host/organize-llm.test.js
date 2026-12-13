@@ -20,7 +20,9 @@ import {
   probeLlm,
 } from '../../src/host/organize-llm.js'
 import { ORGANIZE_LIMITS } from '../../src/core/organize-limits.js'
+import { normalizeOrganizeOutput } from '../../src/core/organize-plan.js'
 import { createOrganizeService } from '../../src/host/organize-service.js'
+import { projectOrganizeEvent } from '../../src/host/organize-run-diagnostics.js'
 
 /* ------------------------------------------------------------------ fakes */
 
@@ -536,6 +538,14 @@ test('v2 logs expose phase, attempt, parse shape and timing without reply text',
     runId: 'run-1',
   })
   const parseFailed = events.find((event) => event.event === 'parse-failed')
+  const attempts = events.filter(({ event }) => event === 'attempt-start')
+  assert.equal(attempts.length, 2)
+  assert.ok(attempts.every(({ callId }) => typeof callId === 'string'))
+  assert.notEqual(attempts[0].callId, attempts[1].callId)
+  assert.equal(parseFailed.callId, attempts[0].callId)
+  assert.equal(parseFailed.source, 'json-parse')
+  assert.equal(events.find(({ event }) => event === 'repair-scheduled').callId, attempts[0].callId)
+  assert.equal(events.find(({ event }) => event === 'completed').callId, attempts[1].callId)
   assert.equal(parseFailed.phase, 'quick')
   assert.equal(parseFailed.runId, 'run-1')
   assert.equal(parseFailed.attempt, 1)
@@ -544,6 +554,570 @@ test('v2 logs expose phase, attempt, parse shape and timing without reply text',
   assert.ok(events.some((event) => event.event === 'repair-scheduled'))
   assert.ok(events.some((event) => event.event === 'completed' && event.calls === 2))
   assert.equal(JSON.stringify(events).includes('not json at all'), false, 'reply text is never logged')
+})
+
+test('R3 records dispatch while the first pull is pending, after authorization and reservation', async () => {
+  const events = []
+  const order = []
+  const pulled = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let pulls = 0
+  const { llm, fake } = makeSeam({ log: (row) => {
+    events.push(row)
+    order.push(row.event)
+  } })
+  const prepare = fake.prepareCall
+  fake.prepareCall = async (...args) => {
+    const handle = await prepare(...args)
+    return { ...handle, stream() {
+      order.push('open')
+      return {
+        [Symbol.asyncIterator]() { return this },
+        next() {
+          pulls += 1
+          if (pulls > 1) return Promise.resolve({ done: true })
+          order.push('pull')
+          pulled.resolve()
+          return release.promise
+        },
+      }
+    } }
+  }
+  const running = llm.generateJson({
+    system: 's', user: 'u', runId: 'pending', phase: 'quick', deadlineMs: deadline, attempts: 1,
+    assertCurrent: async () => {
+      order.push('authorize')
+      return () => order.push('verify')
+    },
+    onDispatch: () => order.push('reserve'),
+  })
+  try {
+    await pulled.promise
+    assert.deepEqual(order, ['attempt-start', 'authorize', 'verify', 'reserve', 'open', 'pull', 'dispatch'])
+    assert.equal(pulls, 1)
+    assert.equal(events[1].callId, events[0].callId)
+    assert.equal(events[1].dispatched, true)
+  } finally {
+    release.resolve({ value: { type: 'finish', reason: { kind: 'max-tokens' } } })
+    await assert.rejects(running, { reason: 'truncated', calls: 1 })
+  }
+})
+
+test('Arendt II ignores inherited reasoning effort with and without a diagnostic run ID', async () => {
+  const runs = []
+  for (const runId of [undefined, 'bound-without-effort']) {
+    const events = []
+    const { llm, fake, state } = makeSeam({ log: (entry) => events.push(entry) })
+    const prepare = fake.prepareCall
+    const original = Object.getOwnPropertyDescriptor(Object.prototype, 'reasoningEffort')
+    let effortReads = 0
+    fake.prepareCall = async (...args) => {
+      const prepared = await prepare(...args)
+      assert.equal(Object.hasOwn(prepared.config, 'reasoningEffort'), false)
+      Object.defineProperty(Object.prototype, 'reasoningEffort', {
+        configurable: true,
+        get() {
+          effortReads += 1
+          throw new Error('inherited reasoning effort was read')
+        },
+      })
+      return prepared
+    }
+    let outcome
+    try {
+      const [settled] = await Promise.allSettled([llm.generateJson({
+        system: 's', user: 'u', runId, deadlineMs: deadline, attempts: 1,
+        model: { provider: 'prov', model: 'org/model', reasoningEffort: undefined, explicit: true },
+      })])
+      outcome = settled
+    } finally {
+      if (original) Object.defineProperty(Object.prototype, 'reasoningEffort', original)
+      else delete Object.prototype.reasoningEffort
+    }
+    runs.push({ outcome, effortReads, prepares: state.prepares, streams: state.streams, events })
+  }
+
+  for (const { outcome, effortReads, prepares, streams } of runs) {
+    assert.equal(effortReads, 0)
+    assert.equal(outcome.status, 'fulfilled')
+    assert.equal(prepares.length, 1)
+    assert.equal(streams.length, 1)
+    assert.equal(Object.hasOwn(streams[0].options, 'reasoningEffort'), false)
+  }
+  assert.deepEqual(runs[1].outcome.value, runs[0].outcome.value)
+  assert.deepEqual(runs[1].prepares, runs[0].prepares)
+  const streamInputs = ({ streams: [{ config, options }] }) => {
+    const { signal, messages, ...controls } = options
+    return { config, controls, aborted: signal.aborted, messages: messages.map(({ role, content, source }) => ({ role, content, source })) }
+  }
+  assert.deepEqual(streamInputs(runs[1]), streamInputs(runs[0]))
+  for (const event of ['dispatch', 'stream-settled']) {
+    const row = runs[1].events.find((entry) => entry.event === event)
+    assert.equal(row.provider, 'prov')
+    assert.equal(row.model, 'org/model')
+    assert.equal(row.boundMaxTokens, runs[1].streams[0].config.maxTokens)
+    assert.equal(Object.hasOwn(row, 'reasoningEffort'), false)
+  }
+})
+
+test('Arendt II logs own effort from the bound model options', async () => {
+  const events = []
+  const { llm, state } = makeSeam({ log: (entry) => events.push(entry) })
+  await llm.generateJson({
+    system: 's', user: 'u', runId: 'own-bound-effort', deadlineMs: deadline, attempts: 1,
+    model: { provider: 'prov', model: 'org/model', reasoningEffort: 'extended_v2', explicit: true },
+  })
+  const { options } = state.streams[0]
+  assert.equal(Object.hasOwn(options, 'reasoningEffort'), true)
+  for (const event of ['dispatch', 'stream-settled']) {
+    const row = events.find((entry) => entry.event === event)
+    assert.equal(row.provider, options.provider)
+    assert.equal(row.model, options.model)
+    assert.equal(row.reasoningEffort, 'extended_v2')
+    assert.equal(row.reasoningEffort, options.reasoningEffort)
+    assert.equal(row.boundMaxTokens, options.maxTokens)
+  }
+})
+
+for (const streamCase of ['throwing getter', 'non-callable value', 'normal method', 'synchronous method throw']) {
+  test('Arendt II classifies dispatch for a ' + streamCase, async () => {
+    const events = []
+    const order = []
+    const receivers = []
+    const propertyReads = []
+    const opensNormally = streamCase === 'normal method'
+    const dispatched = opensNormally || streamCase === 'synchronous method throw'
+    const { llm, fake, state } = makeSeam({ log: (entry) => {
+      events.push(entry)
+      order.push(entry.event)
+    } })
+    const prepare = fake.prepareCall
+    let prepared
+    fake.prepareCall = async (...args) => {
+      const handle = await prepare(...args)
+      const stream = new Proxy(function (options) {
+        order.push('invoke')
+        receivers.push(this)
+        if (!opensNormally) throw Object.assign(new Error('stream body failed'), { code: 'ECONNRESET' })
+        return Reflect.apply(handle.stream, this, [options])
+      }, {
+        get(target, key) {
+          propertyReads.push(key)
+          return Reflect.get(target, key)
+        },
+        getOwnPropertyDescriptor(target, key) {
+          propertyReads.push(key)
+          return Reflect.getOwnPropertyDescriptor(target, key)
+        },
+      })
+      prepared = {
+        config: handle.config,
+        get stream() {
+          order.push('lookup')
+          if (streamCase === 'throwing getter') throw Object.assign(new Error('stream lookup failed'), { code: 'AUTH', status: 401 })
+          return dispatched ? stream : { apply: stream, call: stream }
+        },
+      }
+      return prepared
+    }
+
+    const running = llm.generateJson({
+      system: 's', user: 'u', runId: 'stream-entry', deadlineMs: deadline, attempts: 1,
+      onDispatch: () => order.push('reserve'),
+    })
+    if (opensNormally) {
+      const result = await running
+      assert.deepEqual(result.value, {})
+      assert.equal(result.calls, 1)
+    } else {
+      await assert.rejects(running, {
+        code: 'organize-llm-failed', reason: streamCase === 'throwing getter' ? 'auth' : 'error', calls: 1,
+      })
+    }
+
+    assert.equal(state.prepares.length, 1)
+    assert.equal(state.streams.length, opensNormally ? 1 : 0)
+    assert.equal(receivers.length, dispatched ? 1 : 0)
+    if (dispatched) assert.equal(receivers[0], prepared)
+    assert.deepEqual(propertyReads, [])
+    assert.deepEqual(order, [
+      'attempt-start', 'reserve', 'lookup',
+      ...(dispatched ? ['invoke', 'dispatch'] : []),
+      ...(opensNormally ? [] : ['attempt-source']),
+      'stream-settled', ...(opensNormally ? ['reply', 'completed'] : ['attempt-error', 'failed']),
+    ])
+    assert.equal(events[0].dispatched, false)
+    assert.ok(events[0].callId)
+    for (const entry of events.slice(1)) {
+      assert.equal(entry.callId, events[0].callId)
+      assert.equal(entry.dispatched, dispatched)
+    }
+    if (!opensNormally) {
+      const source = events.find(({ event }) => event === 'attempt-source')
+      assert.equal(source.source, 'stream-open')
+      assert.deepEqual(source.exception, streamCase === 'throwing getter'
+        ? [{ name: 'Error', code: 'AUTH', status: 401 }]
+        : streamCase === 'non-callable value' ? [{ name: 'TypeError' }] : [{ name: 'Error', code: 'ECONNRESET' }])
+    }
+  })
+}
+
+test('review regression: separates normalized finish, transport open, iteration and missing finish', async () => {
+  let nameReads = 0
+  const cause = { code: 'EPIPE', status: 503, get name() {
+    nameReads += 1
+    throw new Error('GETTERSECRET')
+  } }
+  const failure = { name: 'SHORTSECRET', code: 'UNAUTHORIZED', status: 401, cause, message: 'BODYSECRET' }
+  cause.cause = failure
+  const sourceCases = [
+    { script: () => { throw Object.assign(new Error('OPENSECRET'), { code: 'ECONNRESET' }) },
+      source: 'stream-open', reason: 'error', exception: [{ name: 'Error', code: 'ECONNRESET' }] },
+    { script: () => [Object.assign(new Error('ITERSECRET'), { code: 'EPIPE' })],
+      source: 'stream-iterate', reason: 'error', exception: [{ name: 'Error', code: 'EPIPE' }] },
+    { script: () => finishChunks({ kind: 'error', failure }), source: 'stream-finish', finish: 'error', reason: 'auth',
+      exception: [{ code: 'UNAUTHORIZED', status: 401 }, { code: 'EPIPE', status: 503 }] },
+    ...['TRANSPORT', 'EMPTY_RESPONSE', 'RATE_LIMIT', 'SERVER', 'PI_AI_ERROR'].map((code) => ({
+      script: () => errorChunks(code), source: 'stream-finish', finish: 'error', reason: 'error', exception: [{ code }],
+    })),
+    { script: () => [{ type: 'text-delta', text: 'REPLYSECRET' }], source: 'stream-finish', finish: 'missing', reason: 'empty' },
+    { script: () => finishChunks({ kind: 'unknown' }), source: 'stream-finish', finish: 'unknown', reason: 'empty' },
+    { script: () => finishChunks({ kind: 'aborted' }), source: 'stream-finish', finish: 'aborted', reason: 'aborted' },
+    { script: () => finishChunks({ kind: 'tool-calls' }), source: 'stream-finish', finish: 'tool-calls', reason: 'format' },
+  ]
+  for (const { script, source, finish, reason, exception } of sourceCases) {
+    const events = []
+    const { llm, state } = makeSeam({ script, log: (entry) => events.push(projectOrganizeEvent(entry)) })
+    await assert.rejects(llm.generateJson({
+      system: 's', user: 'PROMPTSECRET', model: { provider: 'prov', model: 'org/model', reasoningEffort: 'extended_v2' },
+      phase: 'quick', runId: 'sources', attempts: 1,
+    }), { reason, calls: 1 })
+    assert.equal(state.streams.length, 1)
+    const rows = events.filter(Boolean)
+    const received = rows.find((entry) => entry.source === source)
+    const outcome = rows.find(({ event }) => event === 'attempt-error')
+    assert.ok(received, source)
+    assert.equal(outcome.callId, received.callId)
+    assert.equal(received.finish, finish)
+    assert.deepEqual(received.exception, exception)
+    const dispatch = rows.find(({ event }) => event === 'dispatch')
+    assert.equal(dispatch.model, 'org/model')
+    assert.equal(dispatch.reasoningEffort, 'low') // legacy effort is resolved at the bound handle
+    assert.doesNotMatch(JSON.stringify(rows), /SECRET/)
+  }
+  assert.equal(nameReads, 0)
+})
+
+test('diagnostic projection skips proxies, accessor fields and unsafe prototype hops', () => {
+  const reads = []
+  const traps = {
+    get(target, key) { reads.push('proxy get'); return Reflect.get(target, key) },
+    getOwnPropertyDescriptor(target, key) {
+      reads.push('proxy descriptor')
+      return Reflect.getOwnPropertyDescriptor(target, key)
+    },
+    getPrototypeOf(target) { reads.push('proxy prototype'); return Reflect.getPrototypeOf(target) },
+  }
+  const proxy = new Proxy({ event: 'dispatch', name: 'TypeError', code: 'EPIPE' }, traps)
+  const revoked = Proxy.revocable([], traps)
+  revoked.revoke()
+  const exception = (value) => projectOrganizeEvent({ event: 'stream-settled', exception: value }).exception
+  const projected = [{ code: 'ETIMEDOUT' }]
+  Object.defineProperty(projected, 1, { get() { reads.push('array index'); return { code: 'EPIPE' } } })
+  const proto = Object.create(Object.create(proxy))
+  const withRevokedProto = Object.create(Object.create(revoked.proxy))
+  const shadowedName = Object.create({
+    get name() { reads.push('prototype name'); return 'TypeError' },
+  })
+  const accessorEntry = {
+    event: 'dispatch',
+    get modelConfig() { reads.push('modelConfig'); return { model: 'fake' } },
+    get usage() { reads.push('usage'); return { totalTokens: 1 } },
+  }
+  const result = [
+    projectOrganizeEvent(proxy), projectOrganizeEvent(revoked.proxy), projectOrganizeEvent(accessorEntry),
+    exception(proxy), exception(revoked.proxy), exception({ code: 'ECONNRESET', cause: proxy }), exception(projected),
+    exception(proto), exception(withRevokedProto), exception(shadowedName), exception(new (class extends TypeError {})()),
+  ]
+  assert.deepEqual(reads, [])
+  assert.deepEqual(result, [
+    null, null, { event: 'dispatch' },
+    undefined, undefined, [{ code: 'ECONNRESET' }], [{ code: 'ETIMEDOUT' }],
+    [{}], [{}], [{}], [{ name: 'TypeError' }],
+  ])
+})
+
+test('diagnostics preserve SDK aborted failure metadata even after caller cancellation', async () => {
+  for (const cancel of [false, true]) {
+    const caller = new AbortController()
+    let causeReads = 0
+    const failure = {
+      code: 'ABORTED', status: 499,
+      get cause() { causeReads += 1; throw new Error('CAUSESECRET') },
+    }
+    const events = []
+    const { llm, state } = makeSeam({
+      script: () => {
+        if (cancel) caller.abort(failure)
+        return finishChunks({ kind: 'aborted', failure })
+      },
+      log: (entry) => events.push(entry),
+    })
+    await assert.rejects(llm.generateJson({
+      system: 's', user: 'u', phase: 'quick', runId: 'abort', signal: caller.signal,
+    }), { reason: 'aborted', calls: 1 })
+    assert.equal(state.streams.length, 1)
+    assert.equal(causeReads, 0)
+    const settled = events.find(({ event }) => event === 'stream-settled')
+    assert.equal(settled.finish, 'aborted')
+    assert.deepEqual(settled.exception, [{ code: 'ABORTED', status: 499 }])
+    assert.equal(events.some(({ source }) => source === 'abort-signal'), cancel)
+    assert.doesNotMatch(JSON.stringify(events), /CAUSESECRET/)
+  }
+})
+
+for (const failingRead of [1, 2]) {
+  test('prepareCall getter failure preserves the original lookup or prepare boundary (' + failingRead + ')', async () => {
+    const failure = Object.assign(new TypeError('PRIVATELOOKUP'), { code: 'AUTH' })
+    const events = []
+    const { llm, fake, state } = makeSeam({ log: (entry) => events.push(entry) })
+    const prepare = fake.prepareCall
+    let reads = 0
+    Object.defineProperty(fake, 'prepareCall', {
+      get() {
+        if (++reads === failingRead) throw failure
+        return prepare
+      },
+    })
+    await assert.rejects(llm.generateJson({
+      system: 's', user: 'u', phase: 'quick', runId: 'failing-prepare-getter',
+      model: { provider: 'prov', model: 'model', explicit: true },
+    }), (error) => failingRead === 1 ? error === failure : error.code === 'organize-llm-failed' && error.reason === 'auth')
+    assert.equal(reads, failingRead)
+    assert.equal(state.prepares.length, 0)
+    assert.equal(state.streams.length, 0)
+    assert.deepEqual(events.map(({ event }) => event), [
+      'attempt-start', 'attempt-source', 'attempt-error', ...(failingRead === 2 ? ['failed'] : []),
+    ])
+    const [start, boundary, outcome] = events
+    assert.equal(boundary.source, failingRead === 1 ? 'llm-service' : 'prepare')
+    assert.equal(boundary.callId, start.callId)
+    assert.equal(outcome.callId, start.callId)
+    assert.equal(boundary.dispatched, false)
+    assert.deepEqual(boundary.exception, [{ name: 'TypeError', code: 'AUTH' }])
+    assert.doesNotMatch(JSON.stringify(events), /PRIVATELOOKUP/)
+  })
+}
+
+const watchAbortedReads = (signal, expected) => {
+  let reads = 0
+  for (const key of ['aborted', 'reason']) {
+    Object.defineProperty(signal, key, { get() { reads += 1; throw new Error('SIGNALACCESSORSECRET') } })
+  }
+  // On Node v24 the native getter also reads an own symbol property.
+  const slot = Object.getOwnPropertySymbols(signal).find((key) => key.description === 'kAborted')
+  if (slot !== undefined && Object.getOwnPropertyDescriptor(signal, slot)?.configurable) {
+    Object.defineProperty(signal, slot, { get() { reads += 1; return expected } })
+  }
+  return () => reads
+}
+
+for (const runId of [undefined, 'guard-cancel']) {
+  test('review regression: opaque guard keeps its error and never probes native signal state (' + (runId ?? 'no run ID') + ')', async () => {
+    const caller = new AbortController()
+    const { signal } = caller
+    const events = []
+    let abortedReads
+    let guardCalls = 0
+    const failure = Object.assign(new Error('GUARDSECRET'), { code: 'ABORTED', status: 499 })
+    const { llm, state } = makeSeam({ log: (entry) => events.push(entry) })
+    await assert.rejects(llm.generateJson({
+      system: 's', user: 'u', phase: 'quick', runId, signal,
+      assertCurrent() {
+        guardCalls += 1
+        caller.abort(failure)
+        try {
+          signal.throwIfAborted()
+        } catch (error) {
+          abortedReads = watchAbortedReads(signal, true)
+          throw error
+        }
+      },
+    }), (error) => error === failure)
+    assert.equal(guardCalls, 1)
+    assert.equal(state.prepares.length, 1)
+    assert.equal(state.streams.length, 0)
+    assert.equal(abortedReads(), 0)
+    const sources = events.filter(({ event }) => event === 'attempt-source')
+    assert.deepEqual(sources.map(({ source, exception }) => [source, exception]),
+      runId ? [['host-check', [{ name: 'Error', code: 'ABORTED', status: 499 }]]] : [])
+    if (runId) assert.equal(sources[0].callId, events.find(({ event }) => event === 'attempt-error').callId)
+  })
+}
+
+test('review regression: model preflight preserves prepare failures without probing its timeout signal', async (t) => {
+  for (const runId of [undefined, 'planning']) {
+    const timeout = new AbortController()
+    t.mock.method(AbortSignal, 'timeout', () => timeout.signal)
+    const events = []
+    let abortedReads
+    let nameReads = 0
+    const { llm, fake, state } = makeSeam({ log: (entry) => events.push(entry) })
+    const failure = {
+      code: 'AUTH', status: 401,
+      get name() {
+        nameReads += 1
+        abortedReads = watchAbortedReads(timeout.signal, false)
+        return 'Error'
+      },
+    }
+    fake.onPrepare = () => { throw failure }
+    await assert.rejects(llm.preflight({ provider: 'prov', model: 'model' }, undefined, runId), { reason: 'auth' })
+    assert.equal(nameReads, 1)
+    assert.equal(abortedReads(), 0)
+    assert.equal(state.prepares.length, 1)
+    assert.equal(state.streams.length, 0)
+    assert.deepEqual(events.map(({ source, exception }) => [source, exception]),
+      runId ? [['preflight-prepare', [{ code: 'AUTH', status: 401 }]]] : [])
+    t.mock.restoreAll()
+  }
+})
+
+test('review regression: model preflight distinguishes the existing caller and deadline stops', async (t) => {
+  for (const abortCaller of [false, true]) {
+    const timeout = new AbortController()
+    const caller = new AbortController()
+    t.mock.method(AbortSignal, 'timeout', () => timeout.signal)
+    const events = []
+    const { llm, fake, state } = makeSeam({ log: (entry) => events.push(entry) })
+    const failure = Object.assign(new Error('CALLERSECRET'), { code: 'ABORTED' })
+    fake.onPrepare = () => {
+      if (abortCaller) caller.abort(failure)
+      else timeout.abort(new DOMException('TIMEOUTSECRET', 'TimeoutError'))
+    }
+    await assert.rejects(llm.preflight({ provider: 'prov', model: 'model' }, caller.signal, 'planning'),
+      abortCaller ? (error) => error === failure : { reason: 'timeout' })
+    assert.equal(state.prepares.length, 1)
+    assert.equal(state.streams.length, 0)
+    assert.deepEqual(events.map(({ source }) => source),
+      ['preflight-host-check', abortCaller ? 'abort-signal' : 'deadline'])
+    t.mock.restoreAll()
+  }
+})
+
+for (const representation of ['accessor', 'proxy']) {
+  for (const kind of ['max-tokens', 'error']) {
+    test('review regression: settles the business ' + kind + ' finish through ' + representation + ' exactly once', async () => {
+      for (const runId of [undefined, 'finish-fields']) {
+        const reads = []
+        const failure = { code: 'AUTH', status: 401 }
+        const events = []
+        const finish = representation === 'accessor' ? {
+          get kind() { reads.push('kind'); return kind },
+          get failure() { reads.push('failure'); return failure },
+        } : new Proxy({ kind, failure }, {
+          get(target, key) { reads.push(key); return Reflect.get(target, key) },
+          getOwnPropertyDescriptor() { reads.push('descriptor'); throw new Error('PROXYSECRET') },
+          getPrototypeOf() { reads.push('prototype'); throw new Error('PROXYSECRET') },
+        })
+        const { llm, state } = makeSeam({
+          script: () => finishChunks(finish, 'response'),
+          log: (entry) => events.push(entry),
+        })
+        await assert.rejects(llm.generateJson({
+          system: 's', user: 'u', phase: 'quick', runId, attempts: 1,
+        }), kind === 'error' ? { reason: 'auth', calls: 1 } : { reason: 'truncated', finish: 'max-tokens', calls: 1 })
+        assert.equal(state.prepares.length, 1)
+        assert.equal(state.streams.length, 1)
+        assert.deepEqual(reads, [
+          ...(representation === 'proxy' ? ['usage'] : []), 'kind', ...(kind === 'error' ? ['failure'] : []),
+        ])
+        if (runId) {
+          const settled = events.find(({ event }) => event === 'stream-settled')
+          assert.equal(settled.finish, kind)
+          assert.deepEqual(settled.exception, kind === 'error' ? [failure] : undefined)
+          assert.ok(settled.callId)
+          assert.equal(settled.callId, events.find(({ event }) => event === 'dispatch').callId)
+          assert.equal(settled.callId, events.find(({ event }) => event === 'attempt-error').callId)
+        }
+      }
+    })
+  }
+}
+
+test('review regression: an observed undefined finish kind stays unknown after its getter replaces it', async () => {
+  const events = []
+  let kindReads = 0
+  const finish = {
+    get kind() {
+      kindReads += 1
+      Object.defineProperty(this, 'kind', { value: 'stop' })
+      return undefined
+    },
+  }
+  const { llm } = makeSeam({ script: () => finishChunks(finish), log: (entry) => events.push(entry) })
+  await assert.rejects(llm.generateJson({
+    system: 's', user: 'u', phase: 'quick', runId: 'undefined-kind', attempts: 1,
+  }), { reason: 'empty', calls: 1 })
+  assert.equal(kindReads, 1)
+  assert.equal(events.find(({ event }) => event === 'stream-settled').finish, 'unknown')
+})
+
+test('review regression: settlement skips accessors for unread SDK finish fields', async () => {
+  for (const cancel of [false, true]) {
+    const caller = new AbortController()
+    const events = []
+    let finishReads = 0
+    const finish = { kind: 'aborted', get failure() { finishReads += 1; throw new Error('FINISHSECRET') } }
+    if (cancel) Object.defineProperty(finish, 'kind', { get() { finishReads += 1; throw new Error('KINDSECRET') } })
+    const { llm } = makeSeam({
+      script: () => {
+        if (cancel) caller.abort()
+        return finishChunks(finish)
+      },
+      log: (entry) => events.push(entry),
+    })
+    await assert.rejects(llm.generateJson({
+      system: 's', user: 'u', phase: 'quick', runId: 'unread-finish', signal: caller.signal, attempts: 1,
+    }), { reason: 'aborted', calls: 1 })
+    assert.equal(finishReads, 0)
+    const settled = events.find(({ event }) => event === 'stream-settled')
+    assert.equal(settled.finish, cancel ? 'unknown' : 'aborted')
+    assert.equal(settled.exception, undefined)
+    assert.equal(events.some(({ source }) => source === 'abort-signal'), cancel)
+  }
+})
+
+test('R3 bounds exception depth and rejects unsafe names, codes, model identifiers and statuses', () => {
+  const leaf = { name: 'SyntaxError', code: 'ETIMEDOUT', status: 599, cause: { name: 'RangeError' } }
+  const entry = {
+    event: 'attempt-source', source: 'prepare', provider: 'https://PROVIDERSECRET',
+    model: 'org/model?secret=MODELSECRET', reasoningEffort: 'a/SECRET',
+    exception: { name: 'NAMESECRET', code: 'CODESECRET', status: '401',
+      cause: { name: 'TypeError', status: 600, cause: { code: 'EPIPE', status: 100, cause: leaf } } },
+  }
+  assert.deepEqual(projectOrganizeEvent(entry), {
+    event: 'attempt-source', source: 'prepare',
+    exception: [{}, { name: 'TypeError' }, { code: 'EPIPE', status: 100 }, { name: 'SyntaxError', code: 'ETIMEDOUT', status: 599 }],
+  })
+  assert.deepEqual(projectOrganizeEvent({
+    event: 'dispatch', model: 'org/sk-CREDENTIALSECRET', provider: 'api_key_PROVIDERSECRET', reasoningEffort: 'extended_v2',
+  }), { event: 'dispatch', reasoningEffort: 'extended_v2' })
+})
+
+test('R3 links the exhaustion log to the earlier retry error that still determines the result', async () => {
+  const events = []
+  const { llm, state } = makeSeam({
+    script: ({ index }) => index === 0 ? [new Error('retryable')] : textChunks('malformed JSON'),
+    log: (row) => events.push(row),
+  })
+  await assert.rejects(llm.generateJson({ runId: 'exhausted', phase: 'quick', system: 's', user: 'u' }),
+    { reason: 'error', calls: 2 })
+  assert.equal(state.streams.length, 2)
+  const failure = events.find(({ event }) => event === 'attempt-error')
+  const repair = events.find(({ event }) => event === 'repair-scheduled')
+  assert.notEqual(repair.callId, failure.callId)
+  assert.equal(events.find(({ event }) => event === 'failed').callId, failure.callId)
 })
 
 test('a second invalid reply fails as a format error', async () => {
@@ -722,6 +1296,7 @@ test('cluster merges same-name groups across chunks and keeps existing target id
   const entries = [
     { id: 's-1', title: 'A', cwd: '/w/a', summary: '长'.repeat(20000) },
     { id: 's-2', title: 'B', cwd: '/w/b', summary: '长'.repeat(20000) },
+    { id: 's-3', title: 'C', cwd: '/w/b', summary: 'short' },
   ]
   const { llm, state } = makeSeam({
     script: ({ options }) => {
@@ -747,6 +1322,7 @@ test('cluster merges same-name groups across chunks and keeps existing target id
           assignments: [
             { sessionId: 's-2', target: 'n1', confidence: 'low', reason: 'r' },
             { sessionId: 's-1', target: 'n2', confidence: 'high', reason: 'r' },
+            { sessionId: 's-3', target: 'g-existing', confidence: 'high', reason: 'r' },
           ],
           unassigned: [],
         }),
@@ -761,14 +1337,12 @@ test('cluster merges same-name groups across chunks and keeps existing target id
     deadlineMs: deadline,
   })
   assert.equal(state.streams.length, 2, 'the tiny budget forces one call per workspace')
-  assert.equal(result.raw.groups.length, 2, 'namespaced refs plus one normalized-name merge')
-  const names = result.raw.groups.map((group) => group.name)
-  assert.deepEqual(names, ['同名组', '别的组'])
-  const targets = result.raw.assignments.map((assignment) => assignment.target)
-  assert.equal(targets.every((target) => typeof target === 'string' && target.startsWith('c')), true)
-  assert.equal(result.raw.assignments.some((assignment) => assignment.target === 'g-existing'), false)
+  const normalized = normalizeOrganizeOutput(result.raw, { doc, candidates: entries, sameParentOnly: true })
+  assert.deepEqual(normalized.groups.map(({ name, sessionIds }) => [name, sessionIds]), [['同名组', ['s-1', 's-2']]])
+  assert.deepEqual(normalized.assignments[2].target, { kind: 'existing', id: 'g-existing' })
   assert.equal(result.warnings.some((warning) => warning.code === 'merged-chunk'), true)
-  assert.equal(result.raw.assignments.length, 3)
+  assert.deepEqual(result.warnings.find(({ code }) => code === 'unknown-session'), { code: 'unknown-session', sessionId: 's-1' })
+  assert.deepEqual(result.raw.assignments.map(({ sessionId }) => sessionId), ['s-1', 's-2', 's-3'])
 })
 
 test('cluster is a single call when the budget is ample', async () => {
@@ -783,6 +1357,14 @@ test('cluster is a single call when the budget is ample', async () => {
   assert.equal(state.streams.length, 1)
   assert.deepEqual(result.raw, { groups: [], assignments: [], unassigned: [] })
   assert.equal(result.calls, 1)
+})
+
+test('raw cluster JSON generation without a planned count keeps the standalone budget rules', async () => {
+  const { llm, state } = makeSeam()
+  const user = buildClusterInput({ entries: [{ id: 's-1' }, { id: 's-2' }] })
+  const result = await llm.generateJson({ user, maxTokens: 800, phase: 'cluster', deadlineMs: deadline })
+  assert.equal(result.calls, 1)
+  assert.equal(state.streams[0].options.maxTokens, 800)
 })
 
 test('cluster remaps sibling parents and drops junk unassigned rows', async () => {

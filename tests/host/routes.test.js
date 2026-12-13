@@ -78,7 +78,7 @@ const commitBody = (baseRevision, doc) => JSON.stringify({ baseRevision, doc })
 test('route registration mounts the frozen paths and diagnostics by default', async (t) => {
   const mounted = await mountRoutes()
   t.after(() => mounted.cleanup())
-  assert.equal(mounted.routes.length, 22)
+  assert.equal(mounted.routes.length, 23)
   for (const path of [LOAD_PATH, COMMIT_PATH, DIAGNOSTICS_PATH, DEBUG_PATH]) {
     assert.equal(mounted.routes.some((route) => route.path === path), true)
   }
@@ -112,7 +112,7 @@ test('route registration mounts the frozen paths and diagnostics by default', as
   )
 })
 
-test('a legacy single-store composition with events and skill repair has 24 routes', async (t) => {
+test('a legacy single-store composition with events and skill repair has 25 routes', async (t) => {
   const temp = await makeTempStore()
   t.after(temp.cleanup)
   const hub = createChangeHub()
@@ -125,7 +125,7 @@ test('a legacy single-store composition with events and skill repair has 24 rout
     changeHub: hub,
     skillDshHome: temp.dir,
   })
-  assert.equal(mounted.routes.length, 24)
+  assert.equal(mounted.routes.length, 25)
   assert.equal(
     mounted.routes.some((route) => route.path.startsWith('/dsh-session-grove/profiles')),
     false,
@@ -680,7 +680,7 @@ const makeProfileRoutes = async (t, { activeId, revision = 3, profiles } = {}) =
 
 test('a profile-manager composition mounts the six profile routes (28 total)', async (t) => {
   const { mounted } = await makeProfileRoutes(t, { activeId: 'default' })
-  assert.equal(mounted.routes.length, 28)
+  assert.equal(mounted.routes.length, 29)
   for (const path of [
     PROFILES_PATH,
     PROFILES_PREVIEW_PATH,

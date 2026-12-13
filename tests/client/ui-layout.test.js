@@ -1151,8 +1151,8 @@ test('0.3.0-beta.70 group menu starts with new session and reuses the group plus
 })
 
 test('0.3.0-beta.71 dialog has an accessible name and restores opener focus', () => {
-  assert.match(dialogHost, /'aria-labelledby': 'dsg-dialog-title'/)
-  assert.match(dialogHost, /id: 'dsg-dialog-title'/)
+  assert.match(dialogHost, /'aria-labelledby': isOrganize \? 'dsg-organize-title' : 'dsg-dialog-title'/)
+  assert.match(dialogHost, /id: frameProps\['aria-labelledby'\]/)
   assert.match(dialogHost, /restoreFocusRef/)
 })
 
@@ -1416,7 +1416,7 @@ test('0.4.0 profiles: preview dialog is wider, scrolls and reuses DialogHost chr
   assert.match(dialogHost, /dialog\.kind === 'profile-preview'/)
   assert.match(dialogHost, /ProfilePreviewBody/)
   assert.match(dialogHost, /ProfilePreviewActions/)
-  assert.match(dialogHost, /'aria-labelledby': 'dsg-dialog-title'/)
+  assert.match(dialogHost, /'aria-labelledby': isOrganize \? 'dsg-organize-title' : 'dsg-dialog-title'/)
   assert.match(componentProfiles, /'data-testid': 'session-groups-profile-preview'/)
   assert.match(componentProfiles, /'data-testid': 'session-groups-profile-preview-confirm'/)
   assert.match(componentProfiles, /'data-testid': 'session-groups-profile-preview-cancel'/)
@@ -1536,13 +1536,14 @@ test('0.4.0 profiles: preview diff uses a two-level hierarchy and a capped scrol
   // Initial geometry: 560px width fallback, a viewport-clamped 320px floor and a
   // viewport-clamped 560px ceiling, so a long diff scrolls inside the body
   // instead of stretching the dialog past the screen.
-  assert.match(dialogHost, /box\.width \|\| \(isProfilePreview \? 560 : wideKind \? 420 : 360\)/)
+  assert.match(dialogHost, /const width = isProfilePreview \? 560 : wideKind \? 420 : 360/)
+  assert.match(dialogHost, /centeredDialogRect\(box\.width \|\| width, height/)
   assert.match(
     dialogHost,
     /Math\.min\(\s*Math\.max\(naturalHeight, Math\.min\(Math\.max\(0, globalThis\.innerHeight - 24\), 320\)\),\s*Math\.min\(560, Math\.max\(0, globalThis\.innerHeight - 24\)\)\s*\)/
   )
   assert.match(dialogHost, /centeredDialogRect\(/)
-  assert.match(dialogHost, /clampDialogRect\(/)
+  assert.match(dialogHost, /projectDialogPreference\(preferredRectRef\.current, width, height, isOrganize, defaultSize\)/)
   // The fixed-height dialog keeps drag/resize/persistence; its body owns the
   // scroll, so the scroll area must shrink below its content.
   const positionedScrollArea = block('.dsg-dialog[data-positioned="true"] > .dsg-scroll-area {')
@@ -1788,16 +1789,33 @@ test('0.4.0-beta.67 smart organize: preview rows, groups, pending and warning su
   }
   assert.match(CSS, /\.dsg-organize-preview \{ display: flex; flex-direction: column; gap: 10px; \}/)
   assert.match(CSS, /\.dsg-organize-item-title \{[^}]*text-overflow: ellipsis/s)
+  assert.match(CSS, /\.dsg-organize-item-actions \.dsg-organize-link \{[^}]*flex: none;[^}]*white-space: nowrap;/s)
+  assert.match(CSS, /\.dsg-organize-item-actions \.dsg-organize-target \{[^}]*min-inline-size: 0;/s)
   assert.match(CSS, /\.dsg-organize-pending \{[^}]*border: 0\.5px dashed/s)
   assert.match(CSS, /\.dsg-organize-warnings \{[^}]*var\(--dsw-alias-state-warning/s)
   assert.match(CSS, /\.dsg-organize-item \{[^}]*border-top:/s)
 })
 
 test('0.4.0-beta.67 smart organize: modal reuse and RTL alignment are declared additively', () => {
-  assert.match(CSS, /\.dsg-organize-dialog \{\r?\n  width: min\(760px, calc\(100vw - 32px\)\);/)
-  assert.match(CSS, /\.dsg-organize-titlebar \{ cursor: default;/)
-  assert.match(CSS, /\.dsg-root\[dir="rtl"\] \.dsg-organize-item-title/)
+  assert.match(CSS, /\.dsg-organize-dialog \{\r?\n  width: min\(560px, calc\(100vw - 32px\)\);/)
+  assert.match(dialogHost, /ORGANIZE_DEFAULT_SIZE = Object\.freeze\(\{ width: 560, height: 600 \}\)/)
+  assert.match(dialogHost, /defaultSize = isOrganize \? ORGANIZE_DEFAULT_SIZE : null/)
+  assert.match(dialogHost, /renderTitlebar, handles/)
+  assert.match(CSS, /\.dsg-dialog-titlebar \{[^}]*cursor: move;/)
+  assert.match(CSS, /\.dsg-organize-backdrop\[dir="rtl"\] \.dsg-organize-mode,\s*\.dsg-organize-backdrop\[dir="rtl"\] \.dsg-organize-item-title,\s*\.dsg-organize-backdrop\[dir="rtl"\] \.dsg-organize-group-name \{ text-align: right; \}/)
   assert.match(CSS, /\.dsg-organize-close \{/)
   // New rules live at the end of the stylesheet; earlier selectors are untouched.
   assert.ok(CSS.indexOf('.dsg-organize-dialog {') > CSS.indexOf('.dsg-profile-item-check'))
+})
+
+test('organizer shares sidebar typography and theme tokens outside the sidebar layout', () => {
+  const typography = CSS.match(/\.dsg-root,\s*\.dsg-organize-backdrop\s*\{([^}]+)\}/)?.[1] ?? ''
+  assert.match(typography, /font-size: inherit;/)
+  assert.match(typography, /font-family: inherit;/)
+  assert.match(typography, /line-height: 1\.4;/)
+  assert.match(typography, /color: var\(--dsw-alias-label-primary, CanvasText\);/)
+  for (const size of [10, 11, 12, 13, 14]) assert.match(typography, new RegExp(`--dsg-font-${size}:`))
+  assert.doesNotMatch(typography, /^\s*(?:display|flex-direction|height|min-height):/m, 'sidebar sizing stays on the sidebar')
+  assert.match(CSS, /\.dsg-organize-backdrop :is\(button, input, select, textarea\) \{ font-family: inherit; \}/)
+  assert.match(componentsSource, /h\(DialogHost, \{ store, props, sessionsById: byId, rootRef, direction \}\)/)
 })

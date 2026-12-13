@@ -30,7 +30,7 @@ const fixture = (count, {
   outline = [{ prompt: PRIVATE, response: PRIVATE }], title = (id) => `${PRIVATE}-${id}`,
 } = {}) => {
   const records = Array.from({ length: count }, (_, index) => ({
-    header: { id: `s${String(index)}`, cwd: `/workspace/${multiWorkspace ? index % 2 : PRIVATE}`, origin: 'user' }, live: false,
+    header: { id: `s${String(index)}`, cwd: `/workspace/${multiWorkspace ? ['z', 'a'][index % 2] : PRIVATE}`, origin: 'user' }, live: false,
   }))
   if (excluded) records.push({ header: { id: 'excluded', origin: 'subagent' }, live: false })
   const base = { version: 1, revision: 1, groups, ungrouped: [] }
@@ -159,12 +159,153 @@ const fixture = (count, {
     planId, profileId: 'default', baseRevision: 1, groups: [], assignments: [], allowChanged: false,
   })
   const estimate = (overrides = {}) => service.estimate({ ...request, ...overrides })
-  return { service, world, execute, apply, estimate }
+  return { service, world, execute, apply, estimate, services }
 }
+
+for (const [boundary, source, expected] of [
+  ['host check', 'preflight-host-check'],
+  ['LLM resolution', 'preflight-llm-service'],
+  ['catalog', 'preflight-catalog', { code: 'organize-unavailable', reason: 'no-model-catalog' }],
+  ['selection', 'preflight-selection'],
+]) {
+  test('review regression: ' + boundary + ' preserves preflight failures without rereading aborted', async () => {
+    for (const runId of ['run', undefined]) {
+      const { execute, world, services } = fixture(1)
+      const failure = coded('organize-stale')
+      const { signal } = new AbortController()
+      let signalReads = 0
+      let attempts = 0
+      const reject = () => { attempts += 1; throw failure }
+      Object.defineProperty(signal, 'aborted', { get() { signalReads += 1; throw new Error(PRIVATE) } })
+      const modelSelection = { ...MODEL }
+      const controls = { signal }
+      if (boundary === 'host check') controls.assertCurrent = reject
+      if (boundary === 'LLM resolution') Object.defineProperty(services.llm, 'prepareCall', { get: reject })
+      if (boundary === 'catalog') services.sessionController.modelCatalog = reject
+      if (boundary === 'selection') Object.defineProperty(modelSelection, 'model', { get() {
+        if (attempts === 0) { attempts += 1; return MODEL.model }
+        return reject()
+      } })
+
+      await assert.rejects(execute({ runId, modelSelection }, controls), expected ?? ((error) => error === failure))
+      assert.equal(signalReads, 0)
+      assert.equal(attempts, boundary === 'selection' ? 2 : 1)
+      assert.deepEqual(world.prepares, [])
+      assert.deepEqual(world.calls, [])
+      assert.deepEqual(world.logs.filter(({ event }) => event === 'preflight-source').map((row) => row.source),
+        runId ? [source] : [])
+    }
+  })
+}
+
+test('review regression: invalid explicit effort does not re-read the selected provider', async () => {
+  for (const runId of ['run', undefined]) {
+    const { execute, world } = fixture(1)
+    let providerReads = 0
+    const modelSelection = { ...MODEL, reasoningEffort: 'unsupported',
+      get provider() {
+        if (++providerReads > 2) throw new Error(PRIVATE)
+        return MODEL.provider
+      },
+    }
+    await assert.rejects(execute({ runId, modelSelection }), { code: 'organize-unavailable', reason: 'invalid-effort' })
+    assert.equal(providerReads, 2)
+    assert.deepEqual(world.prepares, [])
+    assert.deepEqual(world.calls, [])
+    const rows = world.logs.filter(({ event }) => event === 'preflight-source')
+    assert.deepEqual(rows.map(({ source, model, reason }) => [source, model, reason]),
+      runId ? [['preflight-selection', MODEL.model, 'invalid-effort']] : [])
+  }
+})
+
+test('review regression: preflight records cancellation at the existing business check', async () => {
+  for (const boundary of ['first host check', 'host recheck', 'after catalog']) {
+    for (const runId of ['run', undefined]) {
+      const { execute, world, services } = fixture(1)
+      const controller = new AbortController()
+      const failure = coded('organize-stale')
+      const abort = () => controller.abort(failure)
+      if (boundary === 'first host check') abort()
+      if (boundary === 'after catalog') services.sessionController.modelCatalog = async () => { abort(); return null }
+      let signalReads = 0
+      Object.defineProperty(controller.signal, 'aborted', { get() { signalReads += 1; throw new Error(PRIVATE) } })
+      const controls = { signal: controller.signal }
+      if (boundary === 'host recheck') controls.assertCurrent = abort
+      await assert.rejects(execute({ runId }, controls), (error) => error === failure)
+      assert.equal(signalReads, 0)
+      assert.deepEqual(world.prepares, [])
+      assert.deepEqual(world.calls, [])
+      assert.deepEqual(world.logs.filter(({ event }) => event === 'preflight-source').map((row) => row.source),
+        runId ? ['abort-signal'] : [])
+    }
+  }
+})
 
 const stages = (events) => [...new Set(events.map(({ stage }) => stage))]
 const lastProgress = (world, stage) => world.progress.findLast((event) => event.stage === stage && event.progress)?.progress
 const usageUpdates = (world) => world.progress.flatMap((event) => event.usage ? [event.usage] : [])
+
+test('estimates and runs only the explicitly selected candidates in host order at the requested batch cap', async () => {
+  const { world, estimate, execute } = fixture(3, { excluded: true })
+  const request = { mode: 'quick', selectedIds: ['s2', 's0'], batchSize: 1 }
+  const estimated = await estimate(request)
+  assert.equal(estimated.counts.candidates, 2)
+  assert.equal(estimated.estimate.calls, 2)
+  assert.equal(world.calls.length, 0)
+  const result = await execute(request)
+  assert.deepEqual(world.calls.map(({ wire }) => wire.sessions.map(({ id }) => id)), [['s0'], ['s2']])
+  assert.deepEqual(result.items.map(({ sessionId }) => sessionId), ['s0', 's2'])
+})
+
+test('selected fast and deep time requests meter and send only their own buckets, while preserving output caps', async () => {
+  const logic = { preset: 'time', text: '', timeBuckets: { s2: 'today', s0: 'older' } }
+  for (const [mode, batchSize, batches] of [
+    ['quick', 1, [['s0'], ['s2']]], ['deep', 1, [['s0'], ['s2']]], ['deep', 2, [['s0', 's2']]],
+  ]) {
+    const { world, estimate, execute } = fixture(3)
+    const body = { mode, selectedIds: ['s2', 's0'], batchSize, logic }
+    const summaries = mode === 'deep' ? ['s0', 's2'] : []
+    const priced = await estimate(body)
+    assert.equal(priced.counts.eligibleTotal, 3)
+    assert.equal(priced.counts.candidates, 2)
+    assert.equal(priced.estimate.calls, batches.length + summaries.length)
+    assert.equal(priced.estimate.outputTokens, batches.length * 8192 + summaries.length * 320)
+    const assertLogicalBatch = ({ sessions, logic: { timeBuckets } }) => {
+      assert.deepEqual(timeBuckets, Object.fromEntries(sessions.map(({ id }) => [id, logic.timeBuckets[id]])))
+    }
+    for (const { text } of world.meters.filter(({ role }) => role === 'user')) {
+      const wire = JSON.parse(text)
+      if (wire.sessions) assertLogicalBatch(wire)
+      else assert.ok(summaries.includes(wire.id))
+    }
+    assert.deepEqual(world.calls, [])
+    const result = await execute(body)
+    const summaryCalls = world.calls.filter(({ summary }) => summary)
+    assert.deepEqual(summaryCalls.map(({ wire }) => wire.id), summaries)
+    assert.ok(summaryCalls.every(({ config }) => config.maxTokens === 320))
+    const modelBatches = world.calls.filter(({ summary }) => !summary)
+    assert.deepEqual(modelBatches.map(({ wire }) => wire.sessions.map(({ id }) => id)), batches)
+    for (const { wire, config } of modelBatches) {
+      assertLogicalBatch(wire)
+      assert.equal(config.maxTokens, 8192)
+    }
+    assert.deepEqual(result.items.map(({ sessionId }) => sessionId), ['s0', 's2'])
+  }
+})
+
+test('explicit cap alone scopes time buckets while omitted fields retain legacy prompt behavior', async () => {
+  const logic = { preset: 'time', text: '', timeBuckets: Object.fromEntries(
+    Array.from({ length: 17 }, (_, index) => [`s${index}`, 'older']),
+  ) }
+  const legacy = fixture(17)
+  await legacy.execute({ logic })
+  assert.deepEqual(legacy.world.calls.map(({ wire }) => wire.sessions.length), [16, 1])
+  assert.ok(legacy.world.calls.every(({ wire }) => Object.keys(wire.logic.timeBuckets).length === 17))
+
+  const limited = fixture(17)
+  await limited.execute({ logic, batchSize: 16 })
+  assert.deepEqual(limited.world.calls.map(({ wire }) => Object.keys(wire.logic.timeBuckets).length), [16, 1])
+})
 
 test('repartitions fully assembled quick and cluster inputs for the selected model', async () => {
   const count = 29
@@ -207,7 +348,7 @@ test('repartitions fully assembled quick and cluster inputs for the selected mod
       }
       assert.deepEqual(world.forbidden, [])
     }
-    assert.equal(batchCounts[0], mode === 'quick' ? 2 : 1)
+    assert.equal(batchCounts[0], 2)
     assert.ok(batchCounts[1] > batchCounts[0], `${mode} must actually split for the narrow model`)
   }
 })
@@ -272,6 +413,88 @@ test('rechecks the complete repair prompt and does not dispatch an oversized ret
   assert.equal(world.calls.length, 1)
   assert.ok(world.meters.some(({ role, text }) => role === 'user' && text.includes('Your previous reply was:')))
   assert.deepEqual(usageUpdates(world).at(-1), { ...FULL_USAGE, calls: 1, completeness: 'reported' })
+  const [first, repair] = world.logs.filter(({ event }) => event === 'attempt-start')
+  assert.notEqual(first.callId, repair.callId)
+  assert.deepEqual([first.workIndex, first.workTotal, repair.workIndex, repair.workTotal], [1, 1, 1, 1])
+  const repairRows = world.logs.filter(({ callId }) => callId === repair.callId)
+  assert.deepEqual(repairRows.map(({ event, source }) => [event, source]), [
+    ['attempt-start', undefined], ['attempt-source', 'bound-budget'], ['attempt-error', undefined],
+  ])
+  assert.deepEqual(repairRows[1].exception, [{ name: 'Error', status: 409, code: 'organize-too-large' }])
+  assert.equal(repairRows[2].reason, 'model-budget-exceeded')
+  assert.equal(repairRows[2].dispatched, false)
+})
+
+test('R3 logs three caps, stable concurrent work numbers, and per-stream versus cumulative usage', async () => {
+  const secondBatchRetried = Promise.withResolvers()
+  let secondAttempts = 0
+  const modelInfo = (planning) => ({ ...WIDE, defaultMaxTokens: planning ? 1024 : 512 })
+  const { execute, world } = fixture(3, { modelInfo, script: async ({ wire }) => {
+    const id = wire.sessions[0].id
+    if (id === 's0') await secondBatchRetried.promise
+    if (id === 's1') {
+      secondAttempts += 1
+      if (secondAttempts === 1) return { throwError: new Error(PRIVATE) }
+      secondBatchRetried.resolve()
+    }
+  } })
+  const result = await execute({ batchSize: 1 })
+  assert.equal(world.peak, 2)
+  assert.equal(world.calls.length, 4)
+  assert.deepEqual(result.usage, { inputTokens: 28, outputTokens: 12, totalTokens: 40, calls: 4, completeness: 'reported' })
+  const dispatches = world.logs.filter(({ event }) => event === 'dispatch')
+  assert.deepEqual(dispatches.map(({ workIndex, workTotal, attempt }) => [workIndex, workTotal, attempt]),
+    [[1, 3, 1], [2, 3, 1], [2, 3, 2], [3, 3, 1]])
+  assert.equal(new Set(dispatches.map(({ callId }) => callId)).size, 4)
+  for (const dispatch of dispatches) {
+    assert.equal(dispatch.phaseMaxTokens, 8192)
+    assert.equal(dispatch.maxTokens, 1024)
+    assert.equal(dispatch.boundMaxTokens, 512)
+    assert.equal(dispatch.contextWindow, WIDE.context.contextWindow)
+    assert.equal(dispatch.inputBudget, WIDE.context.contextWindow - 1024 - 512)
+    const wire = world.calls[dispatches.indexOf(dispatch)]
+    assert.equal(dispatch.inputTokens, measure('system', wire.system) + measure('user', wire.text))
+    const settled = world.logs.find(({ event, callId }) => event === 'stream-settled' && callId === dispatch.callId)
+    assert.deepEqual(settled.usage, FULL_USAGE)
+  }
+  const completed = world.logs.find(({ event, workIndex }) => event === 'completed' && workIndex === 2)
+  assert.deepEqual(completed.usage, { inputTokens: 14, outputTokens: 6, totalTokens: 20 })
+  assert.doesNotMatch(JSON.stringify(world.logs), new RegExp(PRIVATE))
+})
+
+test('R3 assigns the first truncated deep cluster its own scope and never parses its reply', async () => {
+  const { execute, world } = fixture(17, { script: ({ summary }) => summary
+    ? undefined : { finish: { kind: 'max-tokens' }, usage: { inputTokens: 20, outputTokens: 8192, totalTokens: 8212 } } })
+  await assert.rejects(execute({ mode: 'deep' }), { code: 'organize-llm-failed', reason: 'truncated', calls: 1 })
+  assert.equal(world.calls.length, 18)
+  const summaryStarts = world.logs.filter(({ event, phase }) => event === 'attempt-start' && phase === 'summary')
+  assert.deepEqual(summaryStarts.map(({ workIndex, workTotal }) => [workIndex, workTotal]),
+    Array.from({ length: 17 }, (_, i) => [i + 1, 17]))
+  const clusterRows = world.logs.filter(({ phase }) => phase === 'cluster')
+  assert.deepEqual(clusterRows.map(({ event }) => event), ['attempt-start', 'dispatch', 'stream-settled', 'attempt-error', 'failed'])
+  const [attempt, dispatch, settled] = clusterRows
+  assert.equal(attempt.candidateCount, 16)
+  assert.deepEqual([attempt.workIndex, attempt.workTotal], [1, 2])
+  assert.ok(clusterRows.every(({ callId }) => callId === attempt.callId))
+  assert.deepEqual([dispatch.phaseMaxTokens, dispatch.maxTokens, dispatch.boundMaxTokens], [8192, 8192, 8192])
+  assert.deepEqual(settled.usage, { inputTokens: 20, outputTokens: 8192, totalTokens: 8212 })
+  assert.equal(settled.finish, 'max-tokens')
+})
+
+test('R3 logs real-run preflight source independently of estimate and paid attempts', async () => {
+  const failure = Object.assign(new Error(PRIVATE), { code: 'MISSING_CREDENTIAL' })
+  const { estimate, execute, world } = fixture(1, { preflightError: failure })
+  await assert.rejects(estimate(), { code: 'organize-llm-failed', reason: 'credential' })
+  assert.deepEqual(world.logs, [])
+  await assert.rejects(execute(), { code: 'organize-llm-failed', reason: 'credential' })
+  assert.deepEqual(world.calls, [])
+  const row = world.logs.find(({ source }) => source === 'preflight-prepare')
+  assert.equal(row.runId, 'run')
+  assert.equal(row.callId, undefined)
+  assert.equal(row.reason, 'credential')
+  assert.equal(row.code, 'organize-llm-failed')
+  assert.deepEqual(row.exception, [{ name: 'Error', code: 'MISSING_CREDENTIAL' }])
+  assert.doesNotMatch(JSON.stringify(world.logs), new RegExp(PRIVATE))
 })
 
 test('a structured context overflow stops without retrying or skipping a summary', async () => {
@@ -368,21 +591,89 @@ test('actual summary fields cannot cross the unconfirmed 100k gate before cluste
   assert.ok(confirmed.world.calls.filter(({ summary }) => !summary).length > 1)
 })
 
-test('runs 47 serialized summaries then clusters once', async () => {
-  const { execute, world } = fixture(47, { script: () => turn(), excluded: true })
+test('runs 53 serialized summaries then clusters in output-sized batches', async () => {
+  const { execute, world, estimate } = fixture(53, { excluded: true, script: async ({ summary, wire }) => {
+    await turn()
+    if (!summary && wire.sessions.length > 16) return { finish: { kind: 'max-tokens' } }
+  } })
+  const quote = (await estimate({ mode: 'deep' })).estimate
   const result = await execute({ mode: 'deep' })
   assert.equal(world.peak, 1)
-  assert.deepEqual(world.calls.map(({ summary }) => summary), [...Array(47).fill(true), false])
+  assert.deepEqual(world.calls.map(({ summary }) => summary), [...Array(53).fill(true), ...Array(4).fill(false)])
+  const batches = world.calls.filter(({ summary }) => !summary)
+  assert.deepEqual(batches.map(({ wire }) => wire.sessions.length), [16, 16, 16, 5])
+  const ids = Array.from({ length: 53 }, (_, index) => `s${index}`)
+  assert.deepEqual(batches.flatMap(({ wire }) => wire.sessions.map(({ id }) => id)), ids)
+  assert.deepEqual(result.items.map(({ sessionId }) => sessionId), ids)
+  assert.deepEqual(result.groups.map(({ sessionIds }) => sessionIds), [ids])
+  assert.equal(quote.calls, 57)
+  assert.equal(quote.outputTokens, 53 * 320 + 4 * 8192)
   assert.deepEqual(stages(world.progress), ['preflight', 'scan', 'summary', 'cluster', 'validate'])
   assert.deepEqual(lastProgress(world, 'scan').counts, {
-    eligibleTotal: 47, candidates: 47, empty: 0, unverified: 0, excluded: 1, groups: 0, running: 0,
+    eligibleTotal: 53, candidates: 53, empty: 0, unverified: 0, excluded: 1, groups: 0, running: 0,
   })
-  assert.deepEqual(lastProgress(world, 'summary'), { total: 47, processed: 47, succeeded: 47, skipped: 0, retrying: 0 })
-  assert.equal(lastProgress(world, 'cluster').total, null, 'one cluster call has no showable denominator')
+  assert.deepEqual(lastProgress(world, 'summary'), { total: 53, processed: 53, succeeded: 53, skipped: 0, retrying: 0 })
+  assert.deepEqual(lastProgress(world, 'cluster'), { total: 4, processed: 4, succeeded: 4, skipped: 0, retrying: 0 })
   assert.equal(lastProgress(world, 'validate')?.total ?? null, null)
-  assert.deepEqual(result.usage, { ...world.provider, calls: 48, completeness: 'reported' })
-  assert.deepEqual(usageUpdates(world).map(({ calls }) => calls), Array.from({ length: 48 }, (_, index) => index + 1))
+  assert.deepEqual(result.usage, { ...world.provider, calls: 57, completeness: 'reported' })
+  assert.deepEqual(usageUpdates(world).map(({ calls }) => calls), Array.from({ length: 57 }, (_, index) => index + 1))
   assert.equal(JSON.stringify([world.progress, world.logs]).includes(PRIVATE), false)
+})
+
+test('packs 300 cluster inputs across workspace boundaries in stable order', async () => {
+  const info = { ...WIDE, context: { contextWindow: 16384 } }
+  const { execute, estimate, world } = fixture(300, { modelInfo: () => info, multiWorkspace: true })
+  const quote = (await estimate({ mode: 'deep' })).estimate
+  const result = await execute({ mode: 'deep' })
+  const batches = world.calls.filter(({ summary }) => !summary)
+  const sessions = batches.flatMap(({ wire }) => wire.sessions)
+  const allInput = JSON.stringify({ ...batches[0].wire, sessions })
+  assert.ok(measure('system', batches[0].system) + measure('user', allInput) > 16384 - 8192 - 1024)
+  assert.deepEqual(batches.map(({ wire }) => wire.sessions.length), [...Array(18).fill(16), 12])
+  const stableIds = [0, 1].flatMap((offset) => Array.from({ length: 150 }, (_, index) => `s${index * 2 + offset}`))
+  assert.deepEqual(sessions.map(({ id }) => id), stableIds)
+  assert.deepEqual(result.groups.map(({ sessionIds }) => sessionIds), [stableIds])
+  assert.equal(world.peak, 1)
+  assert.equal(quote.calls, 319)
+  assert.equal(result.usage.calls, 319)
+})
+
+test('uses the effective output ceiling to cap clustering even with a wide context', async () => {
+  for (const [defaultMaxTokens, sizes] of [[800, [1, 1, 1, 1, 1]], [1024, [2, 2, 1]], [4096, [5]]]) {
+    const { execute, estimate, world } = fixture(5, { modelInfo: () => ({ ...WIDE, defaultMaxTokens }) })
+    const quote = (await estimate({ mode: 'deep' })).estimate
+    await execute({ mode: 'deep' })
+    const batches = world.calls.filter(({ summary }) => !summary)
+    assert.deepEqual(batches.map(({ wire }) => wire.sessions.length), sizes)
+    assert.ok(batches.every(({ config }) => config.maxTokens === defaultMaxTokens))
+    assert.equal(quote.calls, 5 + sizes.length)
+  }
+})
+
+test('retains workspace input splitting below the output-derived item ceiling', async () => {
+  const { execute, estimate, world } = fixture(4, {
+    modelInfo: () => ({ context: { contextWindow: 3000 }, defaultMaxTokens: 2048 }),
+    meter: (role, text) => role === 'system' ? 20 : 300 * Math.max(1, JSON.parse(text).sessions?.length ?? 0),
+  })
+  assert.equal((await estimate({ mode: 'deep' })).estimate.calls, 6)
+  const result = await execute({ mode: 'deep' })
+  const batches = world.calls.filter(({ summary }) => !summary)
+  assert.deepEqual(batches.map(({ wire }) => wire.sessions.map(({ id }) => id)), [['s0', 's1'], ['s2', 's3']])
+  assert.equal(result.items.length, 4)
+})
+
+test('rejects a planned 16-session cluster on the bound handle when the output budget drops', async () => {
+  const requestedCaps = []
+  const { execute, estimate, world } = fixture(16, {
+    modelInfo: (planning) => planning ? WIDE : { ...WIDE, defaultMaxTokens: 1024 },
+    prepare: ({ maxTokens }) => requestedCaps.push(maxTokens),
+  })
+  assert.equal((await estimate({ mode: 'deep' })).estimate.calls, 17)
+  await assert.rejects(execute({ mode: 'deep' }), budgetExceeded)
+  assert.deepEqual(requestedCaps, [...Array(16).fill(320), 8192])
+  assert.equal(world.calls.length, 16)
+  assert.ok(world.calls.every(({ summary }) => summary))
+  assert.ok(!stages(world.progress).includes('validate'))
 })
 
 test('keeps exact selected model through every call', async () => {
@@ -476,7 +767,7 @@ for (const finish of [{ kind: 'error', failure: { code: 'AUTH' } }, { kind: 'abo
   })
 }
 
-test('guards immediately before retry dispatch, including after adapter preparation', async () => {
+test('review regression: guards immediately before retry dispatch, including after adapter preparation', async () => {
   let prepares = 0
   const { execute, world } = fixture(1, {
     script: () => ({ value: 'not valid JSON' }),
@@ -485,7 +776,54 @@ test('guards immediately before retry dispatch, including after adapter preparat
   await assert.rejects(execute(), { code: 'organize-stale' })
   assert.equal(world.calls.length, 1)
   assert.equal(usageUpdates(world).at(-1).calls, 1, 'a prepared-but-not-dispatched attempt is not usage')
+  const rejected = world.logs.find(({ event, attempt }) => event === 'attempt-error' && attempt === 2)
+  assert.equal(rejected.code, 'organize-stale')
+  assert.equal(rejected.dispatched, false)
+  const rows = world.logs.filter(({ callId }) => callId === rejected.callId)
+  assert.deepEqual(rows.map(({ event, source }) => [event, source]), [
+    ['attempt-start', undefined], ['attempt-source', 'host-check'], ['attempt-error', undefined],
+  ])
+  assert.equal(rows[1].boundMaxTokens, 8192)
+  assert.deepEqual(rows[1].exception, [{ name: 'Error', code: 'organize-stale', status: 409 }])
 })
+
+for (const [mode, phase] of [['quick', 'quick'], ['deep', 'summary']]) {
+  test('worker observes caller cancellation at the final ' + phase + ' guard', { timeout: 5000 }, async () => {
+    const caller = new AbortController()
+    const entered = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const { execute, world } = fixture(1)
+    const execution = execute({ mode }, {
+      signal: caller.signal,
+      async assertCurrent() {
+        if (world.prepares.some(({ maxTokens }) => maxTokens !== undefined)) {
+          entered.resolve()
+          await release.promise
+        }
+      },
+    })
+    // Keep the default AbortError and its identity all the way out of the worker.
+    const rejected = assert.rejects(execution, (error) => error === caller.signal.reason && error.name === 'AbortError')
+    try {
+      await entered.promise
+      assert.equal(world.calls.length, 0)
+      caller.abort()
+    } finally {
+      release.resolve()
+    }
+    await rejected
+    assert.equal(world.calls.length, 0)
+    assert.equal(world.prepares.filter(({ maxTokens }) => maxTokens !== undefined).length, 1)
+    const attempts = world.logs.filter(({ callId }) => callId !== undefined)
+    assert.equal(typeof attempts[0]?.callId, 'string')
+    assert.ok(attempts.every(({ callId }) => callId === attempts[0].callId))
+    assert.deepEqual(attempts.map((entry) => [entry.event, entry.phase, entry.source, entry.dispatched]), [
+      ['attempt-start', phase, undefined, false],
+      ['attempt-source', phase, 'abort-signal', false],
+      ['attempt-error', phase, undefined, false],
+    ])
+  })
+}
 
 test('reports partial usage without double counting', async () => {
   const split = [{ usage: { inputTokens: 7, totalTokens: 7 } }, { usage: { outputTokens: 3, totalTokens: 3 } }]
@@ -510,6 +848,36 @@ test('provider failures do not expose upstream exception text', async () => {
   const { execute, world } = fixture(1, { script: () => ({ throwError: new Error(PRIVATE) }) })
   await assert.rejects(execute(), (error) => error.code === 'organize-llm-failed' && !error.message.includes(PRIVATE))
   assert.equal(JSON.stringify([world.progress, world.logs]).includes(PRIVATE), false)
+})
+
+test('organize diagnostics cannot cancel a retry through a raw transport cause getter', async () => {
+  const results = []
+  for (const runId of [undefined, 'run']) {
+    const caller = new AbortController()
+    let causeReads = 0
+    const trouble = Object.assign(new Error(PRIVATE), { code: 'ECONNRESET' })
+    Object.defineProperty(trouble, 'cause', { get() {
+      causeReads += 1
+      caller.abort()
+      throw new Error(PRIVATE)
+    } })
+    const { execute, world } = fixture(1, {
+      script: ({ index }) => index === 0 ? { throwError: trouble } : undefined,
+    })
+    const [result] = await Promise.allSettled([execute({ runId }, { signal: caller.signal })])
+    results.push({
+      outcome: result.status, calls: world.calls.length, causeReads,
+      items: result.value?.items, usage: result.value?.usage,
+    })
+    if (result.status === 'fulfilled' && runId) {
+      const source = world.logs.find(({ source }) => source === 'stream-iterate')
+      assert.deepEqual(source.exception, [{ name: 'Error', code: 'ECONNRESET' }])
+    }
+  }
+  assert.deepEqual(results[1], results[0])
+  assert.equal(results[0].outcome, 'fulfilled')
+  assert.equal(results[0].calls, 2)
+  assert.equal(results[0].causeReads, 0)
 })
 
 test('keeps a provider total authoritative when every usage delta reports it', async () => {

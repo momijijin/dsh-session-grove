@@ -1,30 +1,27 @@
 /**
- * Auto-organize apply: reconciliation, replay, expiry and archive invariants
- * (spec §3.10, §6.1 items 4/5/8/12).
- *
- * The apply route only *generates* the next document: every case asserts that
- * the store's commit count stays 0 and that no session log is written. The
- * forged-request case pins R8 — the request is intersected with the plan
- * snapshot so an invented session id can never reach the document.
+ * Organizer HTTP transactions and the candidate planner's reconciliation,
+ * normalization, and archive invariants.
  */
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import { buildApplyPlan } from '../../src/core/organize-apply.js'
 import { reconcile } from '../../src/core/organize-reconcile.js'
 import {
-  ORGANIZE_APPLY_PATH,
   ORGANIZE_CANCEL_PATH,
   COMMIT_PATH,
+  MAX_ORGANIZE_BODY_BYTES,
 } from '../../src/host/constants.js'
 import { SUMMARY_SYSTEM_PROMPT } from '../../src/host/organize-llm.js'
 import { assertCandidateDoc } from '../../src/host/organize-service.js'
 import { findArchiveViolation } from '../../src/shared/archive.js'
 import { validateDoc } from '../../src/shared/model.js'
-import { createTestProfileManager, getOrganizeRun, makeRequest, makeResponse, makeTempProfileHome, makeTempStore, mountRoutes, organizePaths, PROFILE_ID, postOrganize, runOrganize } from './helpers.js'
+import { createTestProfileManager, estimateOrganizeRun, getOrganizeRun, makeRequest, makeResponse, makeTempProfileHome, makeTempStore,
+  mountRoutes, organizePaths, organizePreviewIdentity, PROFILE_ID, postOrganize, releaseOrganizePreview, runOrganize } from './helpers.js'
 
 const NOW = 1_800_000_000_000
 const openConnection = () => ({ requestRejection: () => undefined })
@@ -49,6 +46,7 @@ const session = (id, overrides = {}) => ({
 
 const makeWorld = (options = {}) => ({
   sessions: options.sessions ?? [session('s-1'), session('s-2')],
+  clusterReply: options.clusterReply,
   archived: new Set(options.archived ?? []),
   running: new Set(options.running ?? []),
   clock: { value: NOW },
@@ -99,10 +97,11 @@ const makeFakeLlm = (world) => {
         stream(streamOptions) {
           world.counters.streams += 1
           const input = JSON.parse(streamOptions.messages[0].content[0].text)
+          const scripted = input.sessions && world.clusterReply?.(input)
           const text =
             streamOptions.system === SUMMARY_SYSTEM_PROMPT
               ? JSON.stringify({ summary: `${String(input.title)} 摘要`, project: 'p', stage: 's', topics: ['t'] })
-              : JSON.stringify({
+              : JSON.stringify(scripted?.value ?? {
                   version: 1,
                   groups: [{ ref: 'n1', name: '整理组', parentId: null }],
                   assignments: input.sessions.map((entry) => ({
@@ -116,7 +115,7 @@ const makeFakeLlm = (world) => {
           return (async function* stream() {
             yield { type: 'text-delta', index: 0, text }
             yield { type: 'usage', usage: { inputTokens: 50, outputTokens: 10, totalTokens: 60 } }
-            yield { type: 'finish', reason: { kind: 'stop' } }
+            yield { type: 'finish', reason: { kind: scripted?.finish ?? 'stop' } }
           })()
         },
       }
@@ -223,13 +222,18 @@ const makeMounted = async (options = {}) => {
     services: makeServices(world, llm),
     organizeEnabled: true,
     now: () => world.clock.value,
+    changeHub: options.changeHub,
   })
-  // The organizer must never write: count commits from here on.
-  const commits = { count: 0 }
+  const commits = { count: 0, organize: 0 }
   const originalCommit = temp.store.commit
   temp.store.commit = (...args) => {
     commits.count += 1
     return originalCommit.apply(temp.store, args)
+  }
+  const commitOrganize = temp.store.commitOrganize
+  temp.store.commitOrganize = (...args) => {
+    commits.organize += 1
+    return commitOrganize(...args)
   }
   return {
     world,
@@ -255,14 +259,14 @@ const planQuick = (host, overrides = {}) =>
     ...overrides,
   })
 
-const planDeep = (host, overrides = {}) =>
+const planDeep = (host, overrides = {}, waitOptions) =>
   runOrganize(host.mounted, {
     profileId: 'default',
     mode: 'deep',
     logic: { preset: 'topic', text: '' },
     allowOverLimit: true,
     ...overrides,
-  })
+  }, waitOptions)
 
 const applyBody = (planId, overrides = {}) => ({
   profileId: 'default',
@@ -279,117 +283,285 @@ const applyBody = (planId, overrides = {}) => ({
 
 const newGroupOf = (doc) => doc.groups.find((group) => group.id !== 'g-1' && group.id !== 'g-arch')
 
+const applyInput = (preview, overrides = {}) => ({
+  ...organizePreviewIdentity(preview), baseRevision: preview.snapshot.docRevision, draftRevision: preview.draftRevision,
+  applyRevision: preview.applyRevision, attemptId: 'apply-one', ...overrides,
+})
+const applyPreview = (host, preview, overrides, response) =>
+  postOrganize(host.mounted, organizePaths.apply, applyInput(preview, overrides), response)
+const saveEdits = (host, preview, edits) => postOrganize(host.mounted, organizePaths.draft, {
+  ...organizePreviewIdentity(preview), draftRevision: preview.draftRevision, edits,
+})
+const editItem = ({ sessionId, target, selected }, overrides = {}) => ({
+  sessionId, target, selected, skipped: false, wasSelected: false, allowed: false, ...overrides,
+})
+const prepared = async (host, input) => ({
+  baseRevision: input.baseRevision,
+  ...buildApplyPlan({
+    doc: (await host.store.peek()).doc, ...input,
+    allocateGroupId: ({ name, parentId }) => `g-${createHash('sha256').update(JSON.stringify([name, parentId])).digest('hex').slice(0, 12)}`,
+  }),
+})
+
+const storedGroup = (id, name, parentId = null, archived = false) => ({
+  id, name, parentId, icon: 'folder', sessionIds: [], ...(archived ? { archived } : {}),
+})
+
 /* ------------------------------------------------------------- happy path */
 
-test('apply returns the next document and never commits it', async (t) => {
-  const host = await makeMounted()
+test('Apply commits once and returns a receipt without a candidate document', async (t) => {
+  const notifications = []
+  const host = await makeMounted({ changeHub: { publish: (...event) => notifications.push(event) } })
   t.after(host.cleanup)
-  const plan = await planQuick(host)
-  assert.equal(plan.res.statusCode, 200)
-  const { res, json } = await post(host.mounted, ORGANIZE_APPLY_PATH, applyBody(plan.json.planId))
-  assert.equal(res.statusCode, 200)
-  assert.equal(json.ok, true)
-  assert.equal(json.baseRevision, 1)
-  assert.equal(json.applied.length, 2)
-  assert.deepEqual(json.applied.map((entry) => entry.sessionId), ['s-1', 's-2'])
-  const newGroup = newGroupOf(json.doc)
-  assert.equal(typeof newGroup.id, 'string')
-  assert.equal(newGroup.name, '整理组')
-  assert.equal(newGroup.parentId, null)
-  assert.deepEqual(newGroup.sessionIds, ['s-1', 's-2'])
-  assert.equal(json.applied.every((entry) => entry.groupId === newGroup.id), true)
-  assert.deepEqual(json.skipped, [])
-  assert.deepEqual(json.groups, [
-    { ref: 'n1', name: '整理组', parentId: null, sessionIds: ['s-1', 's-2'] },
-  ])
-  assert.deepEqual(json.warnings, [])
-  // Frozen shapes: the candidate doc passes validation and the archive
-  // invariant, and nothing was written by the host.
-  assert.equal(validateDoc(json.doc).ok, true)
-  assert.equal(findArchiveViolation(host.baseDoc, json.doc), null)
-  assert.equal(host.commits.count, 0, 'apply never calls store.commit')
-  assert.equal(host.world.counters.openRead, 0, 'apply never opens a session log')
+  const { json: plan } = await planQuick(host)
+  const { res, json } = await applyPreview(host, plan)
+  assert.equal(res.statusCode, 200, JSON.stringify(json))
+  assert.equal(json.protocol, 'background-v2')
+  assert.equal('doc' in json, false)
+  assert.equal(json.receipt.baseRevision, 1)
+  assert.equal(json.receipt.afterRevision, 2)
+  assert.match(json.receipt.baselineDigest, /^[0-9a-f]{64}$/)
+  const { doc } = await host.store.peek()
+  const group = newGroupOf(doc)
+  assert.equal(group.name, '整理组')
+  assert.equal(group.parentId, null)
+  assert.deepEqual(group.sessionIds, ['s-1', 's-2'])
+  assert.deepEqual(json.receipt.applied, ['s-1', 's-2'].map((sessionId) => ({
+    sessionId, groupId: group.id, title: `标题-${sessionId}`,
+  })))
+  assert.deepEqual(json.receipt.skipped, [])
+  assert.equal(validateDoc(doc).ok, true)
+  assert.equal(findArchiveViolation(host.baseDoc, doc), null)
+  assert.deepEqual(host.commits, { count: 0, organize: 1 })
+  assert.deepEqual(notifications, [[2, 'organize-apply', 'default']])
+  assert.equal(host.world.counters.openRead, 0)
   assert.equal(host.world.counters.readSession, 0)
   assert.equal(host.world.counters.readTitleSnapshots, 0)
 })
 
-test('an exact replay rereads metadata and keeps the same opaque group ID', async (t) => {
-  const host = await makeMounted()
+test('scoped deep preview and mounted Apply keep batch refs, archived IDs and sibling names separate', async (t) => {
+  const longRef = 'r'.repeat(128)
+  const controlRef = 'b\u0001review'
+  const assign = (number, target) => ({ sessionId: `s-${number}`, target, confidence: 'high' })
+  const extraGroups = [
+    storedGroup('c0', 'Hidden ID', null, true), storedGroup('c1', 'A'), storedGroup('b', 'B'),
+    storedGroup('keep', 'Keep', 'c1'), storedGroup('arch-parent', 'Hidden Parent', null, true),
+    storedGroup('arch-review', 'Review', 'b', true),
+  ]
+  const host = await makeMounted({
+    extraGroups,
+    sessions: Array.from({ length: 22 }, (_, index) => session(`s-${index + 1}`)),
+    clusterReply: ({ sessions }) => ({ value: sessions[0].id === 's-1' ? {
+      groups: [
+        { ref: longRef, name: 'Review', parentId: 'c1' },
+        { ref: controlRef, name: 'Review', parentId: 'b' },
+        { ref: 'c1', name: 'Local shadow' },
+        { ref: 'child', name: 'Child', parentId: 'c1' },
+        { ref: 'local-parent', name: 'Local parent' },
+        { ref: 'invalid-parent', name: 'Repaired root', parentId: 'local-parent' },
+        { ref: 'archived-parent', name: 'Repaired root', parentId: 'arch-parent' },
+      ],
+      assignments: [assign(1, longRef), assign(2, controlRef), assign(3, 'c1'), assign(4, 'child'),
+        assign(5, 'A / Keep'), assign(6, 'keep'), assign(7, 'invalid-parent'), assign(8, 'archived-parent'),
+        assign(9, 'arch-parent'), assign(17, longRef)],
+      unassigned: [{ sessionId: 's-18', reason: 'forged cross-batch row' }],
+    } : {
+      groups: [
+        { ref: longRef, name: '  Review  ', parentId: 'c1' },
+        { ref: 'reuse', name: 'Keep', parentId: 'c1' },
+        { ref: 'unmapped-parent', name: 'Other root', parentId: 'c3' },
+      ],
+      assignments: [assign(17, 'reuse'), assign(19, longRef), assign(20, ' c2 '), assign(21, 'c1'), assign(22, 'unmapped-parent')],
+    } }),
+  })
   t.after(host.cleanup)
-  const plan = await planQuick(host)
-  const first = await post(host.mounted, ORGANIZE_APPLY_PATH, applyBody(plan.json.planId))
-  assert.equal(first.res.statusCode, 200)
-  const { streams, prepares, listSessions } = host.world.counters
-  const second = await post(host.mounted, ORGANIZE_APPLY_PATH, applyBody(plan.json.planId))
-  assert.equal(second.res.statusCode, 200)
-  assert.deepEqual(second.json, first.json, 'opaque group IDs stay identical for the same target')
-  assert.match(newGroupOf(second.json.doc).id, /^g-[0-9a-f]{12}$/)
-  assert.equal(host.world.counters.listSessions, listSessions + 1)
-  assert.equal(host.world.counters.streams, streams)
-  assert.equal(host.world.counters.prepares, prepares)
-  assert.equal(host.commits.count, 0)
+  const { res, json: plan } = await planDeep(host)
+  assert.equal(res.statusCode, 200)
+  const preview = (id) => plan.items.find(({ sessionId }) => sessionId === `s-${id}`)
+  const groupOf = (item) => plan.groups.find(({ ref }) => ref === item.target.ref)
+  const members = (item) => plan.items.filter(({ target }) => target?.ref === item.target.ref).map(({ sessionId }) => sessionId)
+  assert.deepEqual(members(preview(1)), ['s-1', 's-19'])
+  assert.equal(groupOf(preview(1)).parentId, 'c1')
+  assert.equal(groupOf(preview(2)).parentId, 'b')
+  assert.equal(groupOf(preview(3)).name, 'Local shadow', 'assignments prefer a declared local ref')
+  assert.equal(groupOf(preview(4)).parentId, 'c1', 'parents prefer an exact stored ID')
+  assert.deepEqual(members(preview(7)), ['s-7', 's-8'])
+  assert.equal(groupOf(preview(7)).parentId, null)
+  for (const id of [5, 6, 17]) assert.deepEqual(preview(id).target, { kind: 'existing', id: 'keep' })
+  assert.deepEqual(preview(21).target, { kind: 'existing', id: 'c1' })
+  for (const id of [9, 20]) {
+    assert.equal(preview(id).target, null)
+    assert.equal('reason' in preview(id), false)
+  }
+  assert.equal(preview(18).target, null)
+  assert.equal(preview(18).pending, true)
+  assert.equal(groupOf(preview(22)).parentId, null)
+  assert.deepEqual(plan.warnings.filter(({ code }) => code === 'unknown-session').map(({ sessionId }) => sessionId), ['s-17', 's-18'])
+  for (const { ref } of plan.groups) {
+    assert.match(ref, /^[\x21-\x7e]{1,16}$/)
+    assert.ok(!['c0', 'c1', 'c2', 'c3'].includes(ref))
+  }
+  assert.equal(new Set(plan.groups.map(({ ref }) => ref)).size, plan.groups.length)
+  assert.equal(host.world.counters.streams, 24)
+
+  const applied = await applyPreview(host, plan)
+  assert.equal(applied.res.statusCode, 200)
+  const { doc } = await host.store.peek()
+  assert.equal(validateDoc(doc).ok, true)
+  assert.deepEqual(applied.json.receipt.skipped, [])
+  const owner = (id) => doc.groups.find(({ sessionIds }) => sessionIds.includes(`s-${id}`))
+  assert.equal(owner(1).id, owner(19).id)
+  assert.deepEqual([owner(1).name, owner(1).parentId], ['Review', 'c1'])
+  assert.deepEqual([owner(2).name, owner(2).parentId], ['Review', 'b'])
+  assert.notEqual(owner(2).id, owner(1).id)
+  assert.equal(owner(7).id, owner(8).id)
+  assert.equal(owner(7).parentId, null)
+  for (const id of [5, 6, 17]) assert.equal(owner(id).id, 'keep')
+  assert.equal(owner(21).id, 'c1')
+  assert.equal(findArchiveViolation(host.baseDoc, doc), null)
+  assert.deepEqual(host.commits, { count: 0, organize: 1 })
 })
 
-test('lost Apply response does not bind later edits or an equivalent normalized target', async (t) => {
-  const host = await makeMounted()
+test('300 UUIDs and 150 Unicode group edits resume exactly and apply once', async (t) => {
+  const ids = Array.from({ length: 300 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`)
+  const groupName = (index, suffix = '整') => String.fromCharCode(0x4e00 + index) + suffix.repeat(79)
+  const host = await makeMounted({
+    sessions: ids.map((id) => session(id)),
+    clusterReply: ({ sessions }) => {
+      const indices = sessions.map(({ id }) => Math.floor(Number(id.slice(-12)) / 2))
+      return { value: {
+        groups: [...new Set(indices)].map((index) => ({ ref: `pair-${index}`, name: groupName(index), parentId: 'g-1' })),
+        assignments: sessions.map(({ id }, index) => ({ sessionId: id, target: `pair-${indices[index]}`, confidence: 'high' })),
+      } }
+    },
+  })
   t.after(host.cleanup)
-  const plan = await planQuick(host)
-  const draft = applyBody(plan.json.planId)
-  const { streams, prepares, listSessions } = host.world.counters
   const before = await fs.readFile(host.temp.filePath)
-  let undelivered
-  const lost = makeResponse()
-  lost.end = (chunk) => { undelivered = JSON.parse(chunk); lost.emit('close') }
-  const first = await postOrganize(host.mounted, ORGANIZE_APPLY_PATH, draft, lost)
-  assert.equal(first.res.statusCode, 200)
-  assert.equal(first.json, undefined, 'no response body was delivered to the caller')
-  const originalId = newGroupOf(undelivered.doc).id
+  const { res, json: plan } = await planDeep(host, {}, { timeoutMs: 15_000 })
+  assert.equal(res.statusCode, 200)
+  assert.equal(plan.groups.length, 150)
+  assert.equal(plan.items.length, 300)
+  const edits = {
+    groups: plan.groups.map((group, index) => ({ ...group, name: groupName(index, '新') })),
+    items: plan.items.map((item) => editItem(item, { allowed: true })),
+  }
+  assert.ok(Buffer.byteLength(JSON.stringify(edits)) > MAX_ORGANIZE_BODY_BYTES)
+  const saved = await saveEdits(host, plan, edits)
+  assert.equal(saved.res.statusCode, 200, JSON.stringify(saved.json))
+  assert.equal(saved.json.draftRevision, 1)
+  assert.deepEqual(saved.json.edits, edits)
+  const oversized = { ...edits, groups: [{ ...edits.groups[0], name: '整'.repeat(1024 * 1024) }] }
+  const rejected = await saveEdits(host, plan, oversized)
+  assert.equal(rejected.res.statusCode, 413)
+  assert.equal(rejected.json.code, 'payload-too-large')
+  assert.deepEqual(await fs.readFile(host.temp.filePath), before)
 
-  host.world.sessions[1].title = 'title after response loss'
-  const changed = await post(host.mounted, ORGANIZE_APPLY_PATH, {
-    ...draft,
-    groups: [{ ref: 'n1', name: 'New choice' }],
-    assignments: [draft.assignments[1], { sessionId: 's-1', target: { kind: 'existing', id: 'g-1' } }],
-    allowChanged: ['s-2'],
+  await host.mounted.cleanup()
+  const reopened = await mountRoutes({
+    store: host.store, dir: host.temp.dir, filePath: host.temp.filePath, connection: openConnection(),
+    services: makeServices(host.world, host.llm), organizeEnabled: true, now: () => host.world.clock.value,
   })
-  assert.equal(changed.res.statusCode, 200)
-  assert.equal(newGroupOf(changed.json.doc).name, 'New choice')
-  const changedId = newGroupOf(changed.json.doc).id
-  assert.notEqual(changedId, originalId)
-  assert.deepEqual(changed.json.applied, [{ sessionId: 's-2', groupId: changedId }, { sessionId: 's-1', groupId: 'g-1' }])
-  assert.deepEqual(changed.json.skipped, [])
+  t.after(() => reopened.cleanup())
+  host.world.clock.value += 8 * 60 * 60 * 1000
+  const restored = await getOrganizeRun(reopened, organizePaths.result, { profileId: 'default', runId: plan.runId })
+  assert.equal(restored.res.statusCode, 200)
+  assert.notEqual(restored.json.run.hostEpoch, plan.run.hostEpoch)
+  assert.deepEqual(restored.json.edits, edits)
+  assert.deepEqual(restored.json.items, plan.items)
+  assert.deepEqual(restored.json.groups, plan.groups)
+  assert.equal(host.world.counters.streams, 319)
+  const applied = await applyPreview({ mounted: reopened }, restored.json)
+  assert.equal(applied.res.statusCode, 200)
+  assert.deepEqual(applied.json.receipt.skipped, [])
+  assert.deepEqual(applied.json.receipt.applied.map(({ sessionId }) => sessionId), ids)
+  const { doc } = await host.store.peek()
+  assert.equal(validateDoc(doc).ok, true)
+  assert.deepEqual(doc.groups.filter(({ parentId }) => parentId === 'g-1').map(({ name, sessionIds }) => [name, sessionIds]),
+    Array.from({ length: 150 }, (_, index) => [groupName(index, '新'), ids.slice(index * 2, index * 2 + 2)]))
+  assert.deepEqual(host.commits, { count: 0, organize: 1 })
+  assert.equal(host.world.counters.streams, 319)
+})
 
-  const equivalent = await post(host.mounted, ORGANIZE_APPLY_PATH, {
-    ...draft,
-    groups: [{ ref: 'replacement-ref', name: '  整理组  ', parentId: 'missing-parent' }],
-    assignments: draft.assignments.map(({ sessionId }) => ({ sessionId, target: { kind: 'new', ref: 'replacement-ref' } })),
+test('a truncated second cluster stops a deep run before more streams or any applicable result', async (t) => {
+  const batches = []
+  const host = await makeMounted({
+    sessions: Array.from({ length: 53 }, (_, index) => session(`s-${index + 1}`)),
+    clusterReply: ({ sessions }) => {
+      batches.push(sessions.map(({ id }) => id))
+      return batches.length === 2 ? { finish: 'max-tokens' } : undefined
+    },
   })
-  assert.equal(equivalent.res.statusCode, 200)
-  assert.equal(newGroupOf(equivalent.json.doc).id, originalId)
-  assert.deepEqual(equivalent.json.applied, [{ sessionId: 's-1', groupId: originalId }])
-  assert.deepEqual(equivalent.json.skipped, [{ sessionId: 's-2', reason: 'titleChanged' }])
-  assert.deepEqual(equivalent.json.groups, [{ ref: 'replacement-ref', name: '整理组', parentId: null, sessionIds: ['s-1'] }])
-  assert.equal(host.world.counters.listSessions, listSessions + 3)
-  assert.equal(host.world.counters.streams, streams)
-  assert.equal(host.world.counters.prepares, prepares)
+  t.after(host.cleanup)
+  const before = await fs.readFile(host.temp.filePath)
+  const failed = await planDeep(host, { runId: 'cluster-truncation' })
+  assert.equal(failed.json.run.state, 'failed')
+  assert.deepEqual(failed.json.run.error, { code: 'organize-llm-failed', reason: 'truncated', stage: 'cluster' })
+  assert.deepEqual(batches.map((ids) => ids.length), [16, 16])
+  assert.equal(failed.json.run.usage.calls, 55)
+  const result = await getOrganizeRun(host.mounted, organizePaths.result, { profileId: 'default', runId: 'cluster-truncation' })
+  assert.equal(result.json.code, 'organize-run-not-ready')
+  const replay = await postOrganize(host.mounted, organizePaths.start, failed.startInput)
+  assert.equal(replay.json.run.state, 'failed')
+  assert.equal(host.world.counters.streams, 55)
   assert.equal(host.commits.count, 0)
   assert.deepEqual(await fs.readFile(host.temp.filePath), before)
 })
 
-test('mounted Apply gives names that differ only at the length cap one canonical group ID', async (t) => {
+test('an exact Apply replay uses the same receipt without rereading native state', async (t) => {
   const host = await makeMounted()
   t.after(host.cleanup)
-  const plan = await planQuick(host)
-  assert.equal(plan.res.statusCode, 200)
+  const { json: plan } = await planQuick(host)
+  const first = await applyPreview(host, plan)
+  assert.equal(first.res.statusCode, 200)
+  const counters = { ...host.world.counters }
+  const second = await applyPreview(host, plan)
+  assert.equal(second.res.statusCode, 200)
+  assert.deepEqual(second.json, first.json)
+  assert.match(first.json.receipt.applied[0].groupId, /^g-[0-9a-f]{12}$/)
+  assert.deepEqual(host.world.counters, counters)
+  assert.deepEqual(host.commits, { count: 0, organize: 1 })
+})
+
+test('a lost Apply response can be recovered by name and never binds later edits', async (t) => {
+  const host = await makeMounted()
+  t.after(host.cleanup)
+  const { json: plan } = await planQuick(host)
+  let undelivered
+  const lost = makeResponse()
+  lost.end = (chunk) => { undelivered = JSON.parse(chunk); lost.emit('close') }
+  const first = await applyPreview(host, plan, {}, lost)
+  assert.equal(first.res.statusCode, 200)
+  assert.equal(first.json, undefined)
+  const originalId = undelivered.receipt.applied[0].groupId
+  const stored = await fs.readFile(host.temp.filePath)
+  const counters = { ...host.world.counters }
+
+  host.world.sessions[1].title = 'title after response loss'
+  const changed = await saveEdits(host, plan, { groups: [{ ...plan.groups[0], name: 'New choice' }], items: [] })
+  assert.equal(changed.res.statusCode, 409)
+  const collision = await applyPreview(host, plan, { draftRevision: 1 })
+  assert.equal(collision.json.code, 'organize-run-conflict')
+  assert.equal('applyOutcome' in collision.json, false)
+  assert.deepEqual((await applyPreview(host, plan)).json, undelivered)
+  const query = { profileId: 'default', runId: plan.runId }
+  assert.deepEqual((await getOrganizeRun(host.mounted, organizePaths.result, query)).json, undelivered)
+  assert.equal(newGroupOf((await host.store.peek()).doc).id, originalId)
+  assert.deepEqual(host.world.counters, counters)
+  assert.deepEqual(host.commits, { count: 0, organize: 1 })
+  assert.deepEqual(await fs.readFile(host.temp.filePath), stored)
+})
+
+test('candidate planner gives names that differ only at the length cap one canonical group ID', async (t) => {
+  const host = await makeMounted()
+  t.after(host.cleanup)
   const storedName = 'a'.repeat(79)
   const overlongName = 'a'.repeat(79) + ' b'
   const groups = [{ ref: 'n1', name: overlongName, parentId: 'g-1' }]
-  const draft = applyBody(plan.json.planId, { groups })
+  const draft = applyBody(null, { groups })
   const { streams, prepares, listSessions } = host.world.counters
   const before = await fs.readFile(host.temp.filePath)
   const apply = async (body) => {
-    const { res, json } = await post(host.mounted, ORGANIZE_APPLY_PATH, body)
-    assert.equal(res.statusCode, 200)
+    const json = await prepared(host, body)
     assert.equal(json.baseRevision, draft.baseRevision)
     return json
   }
@@ -415,32 +587,29 @@ test('mounted Apply gives names that differ only at the length cap one canonical
   assert.equal(newGroupOf(otherParent.doc).parentId, null)
   assert.notEqual(newGroupOf(otherParent.doc).id, firstGroup.id)
 
-  assert.equal(host.world.counters.listSessions, listSessions + 5)
+  assert.equal(host.world.counters.listSessions, listSessions)
   assert.equal(host.world.counters.streams, streams)
   assert.equal(host.world.counters.prepares, prepares)
   assert.equal(host.commits.count, 0)
   assert.deepEqual(await fs.readFile(host.temp.filePath), before)
 })
 
-test('mounted Apply separates cap-equivalent new names by legalized parent', async (t) => {
+test('candidate planner separates cap-equivalent new names by legalized parent', async (t) => {
   const parent = { id: 'g-parent', name: 'Parent', icon: 'folder', parentId: null, sessionIds: [] }
   const host = await makeMounted({ extraGroups: [parent] })
   t.after(host.cleanup)
-  const plan = await planQuick(host)
-  assert.equal(plan.res.statusCode, 200)
   const storedName = 'b'.repeat(79)
   const groups = [
     { ref: 'n1', name: 'b'.repeat(79) + ' c', parentId: 'g-parent' },
     { ref: 'n2', name: storedName, parentId: null },
   ]
-  const draft = applyBody(plan.json.planId, {
+  const draft = applyBody(null, {
     groups, assignments: ['n1', 'n2'].map((ref, index) => ({ sessionId: `s-${index + 1}`, target: { kind: 'new', ref } })),
   })
   const before = await fs.readFile(host.temp.filePath)
   const counters = { ...host.world.counters }
   const apply = async (input) => {
-    const { res, json } = await post(host.mounted, ORGANIZE_APPLY_PATH, input)
-    assert.equal(res.statusCode, 200)
+    const json = await prepared(host, input)
     assert.equal(json.baseRevision, draft.baseRevision)
     assert.deepEqual(json.skipped, [])
     return json
@@ -464,29 +633,26 @@ test('mounted Apply separates cap-equivalent new names by legalized parent', asy
   const legacy = await apply({ ...draft, groups: [{ ...groups[0], name: storedName }, groups[1]] })
   assert.deepEqual(legacy.groups, [{ ref: 'n1', name: storedName, parentId: 'g-parent', sessionIds: ['s-1', 's-2'] }])
   assert.deepEqual(legacy.applied.map(({ groupId }) => groupId), [child.id, child.id], 'legacy equal normalized names still merge first-wins')
-  assert.deepEqual(host.world.counters, { ...counters, listSessions: counters.listSessions + 4 })
+  assert.deepEqual(host.world.counters, { ...counters, listSessions: counters.listSessions })
   assert.equal(host.commits.count, 0)
   assert.deepEqual(await fs.readFile(host.temp.filePath), before)
 })
 
-test('mounted Apply reuses an eligible stored sibling for a cap-only alias', async (t) => {
+test('candidate planner reuses an eligible stored sibling for a cap-only alias', async (t) => {
   const storedName = 'a'.repeat(79)
   const parent = { id: 'g-parent', name: 'Parent', icon: 'folder', parentId: null, sessionIds: [] }
   const existing = { id: 'g-existing', name: storedName, icon: 'folder', parentId: 'g-parent', sessionIds: [] }
   const sessions = ['s-1', 's-2', 's-3', 's-4'].map((id) => session(id))
   const host = await makeMounted({ extraGroups: [parent, existing], sessions })
   t.after(host.cleanup)
-  const plan = await planQuick(host)
-  assert.equal(plan.res.statusCode, 200)
   const long = { ref: 'long', name: storedName + ' b', parentId: 'g-parent' }
   const short = { ref: 'short', name: storedName, parentId: 'g-parent' }
   const before = await fs.readFile(host.temp.filePath)
   const counters = { ...host.world.counters }
   const apply = async (groups, refs) => {
-    const { res, json } = await post(host.mounted, ORGANIZE_APPLY_PATH, applyBody(plan.json.planId, {
+    const json = await prepared(host, applyBody(null, {
       groups, assignments: refs.map((ref, index) => ({ sessionId: sessions[index].id, target: { kind: 'new', ref } })),
     }))
-    assert.equal(res.statusCode, 200)
     assert.equal(json.baseRevision, 1)
     assert.deepEqual(json.skipped, [])
     return json
@@ -521,12 +687,12 @@ test('mounted Apply reuses an eligible stored sibling for a cap-only alias', asy
   assert.deepEqual(await apply([rootLong], ['long']), otherParent)
   assertExisting(await apply([{ ...short, parentId: null }], ['short']), ['s-1'])
 
-  assert.deepEqual(host.world.counters, { ...counters, listSessions: counters.listSessions + 8 })
+  assert.deepEqual(host.world.counters, { ...counters, listSessions: counters.listSessions })
   assert.equal(host.commits.count, 0)
   assert.deepEqual(await fs.readFile(host.temp.filePath), before)
 })
 
-test('mounted Apply keeps a legacy existing-ID chain separate from a cap-alias ref', async (t) => {
+test('candidate planner keeps a legacy existing-ID chain separate from a cap-alias ref', async (t) => {
   const storedName = 'a'.repeat(79)
   const extraGroups = [
     { id: 'g-left', name: 'Left', parentId: null },
@@ -537,21 +703,18 @@ test('mounted Apply keeps a legacy existing-ID chain separate from a cap-alias r
   const sessions = ['s-1', 's-2', 's-3'].map((id) => session(id))
   const host = await makeMounted({ extraGroups, sessions })
   t.after(host.cleanup)
-  const plan = await planQuick(host)
-  assert.equal(plan.res.statusCode, 200)
   const groups = [
     { ref: 'g-left-existing', name: storedName + ' b', parentId: 'g-right' },
     { ref: 'short', name: storedName, parentId: 'g-left' },
     { ref: 'short-chain', name: storedName, parentId: 'g-left' },
   ]
-  const draft = applyBody(plan.json.planId, {
+  const draft = applyBody(null, {
     groups, assignments: groups.map(({ ref }, index) => ({ sessionId: sessions[index].id, target: { kind: 'new', ref } })),
   })
   const before = await fs.readFile(host.temp.filePath)
   const counters = { ...host.world.counters }
   const apply = async () => {
-    const { res, json } = await post(host.mounted, ORGANIZE_APPLY_PATH, draft)
-    assert.equal(res.statusCode, 200)
+    const json = await prepared(host, draft)
     assert.equal(json.baseRevision, 1)
     return json
   }
@@ -566,25 +729,22 @@ test('mounted Apply keeps a legacy existing-ID chain separate from a cap-alias r
   assert.deepEqual(result.groups, [])
   assert.deepEqual(result.skipped, [])
   assert.deepEqual(await apply(), result)
-  assert.deepEqual(host.world.counters, { ...counters, listSessions: counters.listSessions + 2 })
+  assert.deepEqual(host.world.counters, { ...counters, listSessions: counters.listSessions })
   assert.equal(host.commits.count, 0)
   assert.deepEqual(await fs.readFile(host.temp.filePath), before)
 })
 
 for (const archivedByParent of [false, true]) {
-  test(`mounted Apply excludes a cap-equivalent ${archivedByParent ? 'effectively archived' : 'archived'} target`, async (t) => {
+  test(`candidate planner excludes a cap-equivalent ${archivedByParent ? 'effectively archived' : 'archived'} target`, async (t) => {
     const storedName = 'a'.repeat(79)
     const parent = { id: 'g-parent', name: 'Parent', icon: 'folder', parentId: null, sessionIds: [], archived: archivedByParent }
     const existing = { id: 'g-existing', name: storedName, icon: 'folder', parentId: 'g-parent', sessionIds: [], archived: !archivedByParent }
     const host = await makeMounted({ extraGroups: [parent, existing] })
     t.after(host.cleanup)
-    const plan = await planQuick(host)
-    assert.equal(plan.res.statusCode, 200)
     const before = await fs.readFile(host.temp.filePath)
     const counters = { ...host.world.counters }
     const apply = async (name) => {
-      const { res, json } = await post(host.mounted, ORGANIZE_APPLY_PATH, applyBody(plan.json.planId, { groups: [{ ref: 'n1', name, parentId: 'g-parent' }] }))
-      assert.equal(res.statusCode, 200)
+      const json = await prepared(host, applyBody(null, { groups: [{ ref: 'n1', name, parentId: 'g-parent' }] }))
       assert.deepEqual(json.skipped, [])
       assert.equal(findArchiveViolation(host.baseDoc, json.doc), null)
       assert.deepEqual(json.doc.groups.find(({ id }) => id === 'g-existing').sessionIds, [])
@@ -598,224 +758,400 @@ for (const archivedByParent of [false, true]) {
     assert.deepEqual(longOnly.doc, shortOnly.doc)
     assert.deepEqual(longOnly.applied, shortOnly.applied)
     assert.ok(shortOnly.warnings.some(({ code }) => code === 'archived-skip'))
-    assert.deepEqual(host.world.counters, { ...counters, listSessions: counters.listSessions + 2 })
+    assert.deepEqual(host.world.counters, { ...counters, listSessions: counters.listSessions })
     assert.equal(host.commits.count, 0)
     assert.deepEqual(await fs.readFile(host.temp.filePath), before)
   })
 }
 
-test('same-revision exact deep Apply sees archive, title and content changes', async (t) => {
+test('deep Apply reconciles native archive, title and content changes after planning', async (t) => {
   const host = await makeMounted({ sessions: ['s-1', 's-2', 's-3', 's-4'].map((id) => session(id)) })
   t.after(host.cleanup)
-  const plan = await planDeep(host)
-  const draft = applyBody(plan.json.planId, {
-    assignments: host.world.sessions.map(({ id: sessionId }) => ({ sessionId, target: { kind: 'new', ref: 'n1' } })),
-  })
-  const first = await post(host.mounted, ORGANIZE_APPLY_PATH, draft)
-  assert.equal(first.json.applied.length, 4)
-  const before = await fs.readFile(host.temp.filePath)
+  const { json: plan } = await planDeep(host)
   const { streams, prepares, listSessions } = host.world.counters
   host.world.archived.add('s-2')
   host.world.sessions[2].title = 'new title'
   host.world.sessions[3].revision += 1
-  const retry = await post(host.mounted, ORGANIZE_APPLY_PATH, draft)
-  assert.equal(retry.res.statusCode, 200)
-  assert.equal(retry.json.baseRevision, 1)
-  assert.deepEqual(retry.json.skipped, [
-    { sessionId: 's-2', reason: 'archived' }, { sessionId: 's-3', reason: 'titleChanged' }, { sessionId: 's-4', reason: 'contentChanged' },
+  const result = await applyPreview(host, plan)
+  assert.equal(result.res.statusCode, 200)
+  assert.deepEqual(result.json.receipt.skipped, [
+    { sessionId: 's-2', reason: 'archived', title: '标题-s-2' },
+    { sessionId: 's-3', reason: 'titleChanged', title: '标题-s-3' },
+    { sessionId: 's-4', reason: 'contentChanged', title: '标题-s-4' },
   ])
-  assert.deepEqual(retry.json.applied, [{ sessionId: 's-1', groupId: newGroupOf(first.json.doc).id }])
+  assert.deepEqual(result.json.receipt.applied.map(({ sessionId }) => sessionId), ['s-1'])
+  assert.deepEqual((await applyPreview(host, plan)).json, result.json)
   assert.equal(host.world.counters.listSessions, listSessions + 1)
   assert.equal(host.world.counters.streams, streams)
   assert.equal(host.world.counters.prepares, prepares)
-  assert.equal(host.commits.count, 0)
+  assert.deepEqual(host.commits, { count: 0, organize: 1 })
+})
+
+test('deep content change produces an enum receipt even for a native ID equal to an object property', async (t) => {
+  const host = await makeMounted({ sessions: [session('__proto__'), session('s-2')] })
+  t.after(host.cleanup)
+  const { json: plan } = await planDeep(host)
+  assert.equal(plan.items[0].sessionId, '__proto__')
+  host.world.sessions[0].revision += 1
+  const applied = await applyPreview(host, plan)
+  assert.equal(applied.res.statusCode, 200)
+  assert.deepEqual(applied.json.receipt.skipped, [{
+    sessionId: '__proto__', reason: 'contentChanged', title: '标题-__proto__',
+  }])
+  const stored = await getOrganizeRun(host.mounted, organizePaths.result, { profileId: 'default', runId: plan.runId })
+  assert.deepEqual(stored.json, applied.json)
+})
+
+test('allowing metadata changes does not restore eligibility for a native subagent', async (t) => {
+  const host = await makeMounted()
+  t.after(host.cleanup)
+  const { json: plan } = await planQuick(host)
+  host.world.sessions[1].origin = 'subagent'
+  const saved = await saveEdits(host, plan, { groups: null, items: [editItem(plan.items[1], { allowed: true })] })
+  assert.equal(saved.res.statusCode, 200)
+  const applied = await applyPreview(host, { ...plan, ...saved.json })
+  assert.equal(applied.res.statusCode, 200)
+  assert.deepEqual(applied.json.receipt.applied.map(({ sessionId }) => sessionId), ['s-1'])
+  assert.deepEqual(applied.json.receipt.skipped, [{ sessionId: 's-2', reason: 'removed', title: '标题-s-2' }])
+})
+
+test('a restored backup with the same revision and different content cannot be applied over', async (t) => {
+  const host = await makeMounted()
+  t.after(host.cleanup)
+  const { json: plan } = await planQuick(host)
+  const replacement = { ...(await host.store.peek()).doc, ungrouped: ['restored-backup-content'] }
+  await fs.writeFile(host.temp.filePath, JSON.stringify(replacement))
+  const before = await fs.readFile(host.temp.filePath)
+  const result = await getOrganizeRun(host.mounted, organizePaths.result, { profileId: 'default', runId: plan.runId })
+  assert.equal(result.res.statusCode, 200)
+  assert.equal(result.json.code, 'organize-stale')
+  assert.equal(result.json.editable, false)
+  assert.deepEqual(result.json.items, plan.items)
+  const rejected = await applyPreview(host, plan)
+  assert.equal(rejected.res.statusCode, 409)
+  assert.equal(rejected.json.code, 'organize-stale')
+  assert.equal(rejected.json.docRevision, replacement.revision)
+  assert.equal(rejected.json.applyOutcome, 'rejected')
+  assert.equal(rejected.json.applyRevision, 1)
+  assert.deepEqual((await applyPreview(host, plan)).json, rejected.json)
+  assert.deepEqual(host.commits, { count: 0, organize: 0 })
   assert.deepEqual(await fs.readFile(host.temp.filePath), before)
 })
 
-test('Apply never aliases a new target onto an occupied opaque ID at the same revision', async (t) => {
+test('the locked CAS checks a same-revision backup replacement after preparation', async (t) => {
   const host = await makeMounted()
   t.after(host.cleanup)
-  const plan = await planQuick(host)
-  const draft = applyBody(plan.json.planId)
-  const first = await post(host.mounted, ORGANIZE_APPLY_PATH, draft)
-  const existingId = newGroupOf(first.json.doc).id
-  // Simulate an out-of-band writer outside the managed stamp, at the same revision.
-  const native = JSON.parse(await fs.readFile(host.temp.filePath, 'utf8'))
-  native.groups.push({ id: existingId, name: 'Unrelated existing target', icon: 'folder', parentId: null, sessionIds: [] })
-  await fs.writeFile(host.temp.filePath, JSON.stringify(native))
-  const retry = await post(host.mounted, ORGANIZE_APPLY_PATH, draft)
-  assert.equal(retry.res.statusCode, 200)
-  assert.equal(retry.json.baseRevision, first.json.baseRevision)
-  assert.deepEqual(retry.json.doc.groups.find(({ id }) => id === existingId).sessionIds, [])
-  assert.notEqual(retry.json.applied[0].groupId, existingId)
-  assert.deepEqual((await post(host.mounted, ORGANIZE_APPLY_PATH, draft)).json, retry.json)
-  assert.equal(host.commits.count, 0)
-  assert.equal(host.world.counters.streams, 1)
+  const { json: plan } = await planQuick(host)
+  const commit = host.store.commitOrganize
+  const replacement = { ...(await host.store.peek()).doc, ungrouped: ['just-restored'] }
+  const bytes = JSON.stringify(replacement)
+  host.store.commitOrganize = async (input) => {
+    await fs.writeFile(host.temp.filePath, bytes)
+    return commit(input)
+  }
+  const { res, json } = await applyPreview(host, plan)
+  assert.equal(res.statusCode, 409)
+  assert.equal(json.code, 'organize-stale')
+  assert.equal(json.applyOutcome, 'rejected')
+  assert.equal(json.docRevision, replacement.revision)
+  assert.deepEqual(host.commits, { count: 0, organize: 1 })
+  assert.equal(await fs.readFile(host.temp.filePath, 'utf8'), bytes)
 })
 
-for (const duringRetry of ['native archive during baseline', 'release', 'disable', 'managed commit', 'profile ABA']) {
-  test(`Apply retries do not publish stale candidates after ${duringRetry}`, async (t) => {
+test('a document digest covers revision and array order while ignoring property insertion order', async () => {
+  const { canonicalGroupDoc } = await import('../../src/core/organize-canonical.js')
+  const { organizeDocDigest } = await import('../../src/host/organize-profile.js')
+  const doc = { version: 1, revision: 2, groups: [], ungrouped: ['先', '后'] }
+  const reordered = { ungrouped: doc.ungrouped, groups: doc.groups, revision: doc.revision, version: doc.version }
+  assert.equal(canonicalGroupDoc(doc), canonicalGroupDoc(reordered))
+  assert.notEqual(organizeDocDigest(doc), organizeDocDigest({ ...doc, revision: 3 }))
+  assert.notEqual(organizeDocDigest(doc), organizeDocDigest({ ...doc, ungrouped: [...doc.ungrouped].reverse() }))
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalGroupDoc(doc)))
+  assert.equal(Buffer.from(digest).toString('hex'), organizeDocDigest(doc))
+})
+
+test('an ambiguous document rename never re-enters CAS and explicit discard leaves the document intact', async (t) => {
+  const notifications = []
+  const host = await makeMounted({ changeHub: { publish: (...args) => notifications.push(args) } })
+  t.after(host.cleanup)
+  const { json: plan } = await planQuick(host)
+  const rename = fs.rename
+  t.mock.method(fs, 'rename', async (from, to) => {
+    await rename(from, to)
+    if (to === host.temp.filePath) throw Object.assign(new Error('lost rename ACK'), { code: 'EIO' })
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const first = await applyPreview(host, plan)
+  assert.equal(first.res.statusCode, 409)
+  assert.deepEqual(first.json, { ok: false, code: 'organize-apply-unknown', message: 'organize-apply-unknown',
+    attemptId: 'apply-one', applyOutcome: 'unknown', applyRevision: 0 })
+  assert.deepEqual((await applyPreview(host, plan)).json, first.json)
+  const bytes = await fs.readFile(host.temp.filePath)
+  assert.equal((await host.store.peek()).revision, 2)
+  const latest = await getOrganizeRun(host.mounted, organizePaths.result, { profileId: 'default', runId: plan.runId })
+  assert.equal(latest.json.run.state, 'apply-unknown')
+  assert.equal(latest.json.editable, false)
+  assert.deepEqual(latest.json.items, plan.items)
+  assert.equal((await saveEdits(host, latest.json, { groups: null, items: [] })).res.statusCode, 409)
+  const discarded = await postOrganize(host.mounted, organizePaths.cancel, releaseOrganizePreview(latest.json))
+  assert.equal(discarded.res.statusCode, 200)
+  assert.equal(discarded.json.run.state, 'closed')
+  assert.deepEqual(await fs.readFile(host.temp.filePath), bytes)
+  assert.deepEqual(host.commits, { count: 0, organize: 1 })
+  assert.deepEqual(notifications, [])
+})
+
+test('a registry ABA before the document rename rejects the pinned store write', async (t) => {
+  const home = await makeTempProfileHome()
+  const manager = createTestProfileManager(home)
+  const writer = createTestProfileManager(home)
+  const world = makeWorld()
+  const base = { version: 1, groups: [], ungrouped: [] }
+  await manager.storeFor('default').commit(0, base)
+  await manager.storeFor(PROFILE_ID).commit(0, base)
+  assert.equal((await writer.registry.createProfile({ baseRevision: 0, id: PROFILE_ID, name: 'Other' })).kind, 'ok')
+  assert.equal((await writer.registry.activateProfile({ id: 'default', expectedRegistryRevision: 1 })).kind, 'ok')
+  const mounted = await mountRoutes({ profileManager: manager, connection: openConnection(),
+    services: makeServices(world, makeFakeLlm(world)), organizeEnabled: true })
+  t.after(async () => { await mounted.cleanup(); await home.cleanup() })
+  const { json: plan } = await planQuick({ mounted })
+  const copyFile = fs.copyFile
+  const entered = Promise.withResolvers()
+  const unblock = Promise.withResolvers()
+  t.mock.method(fs, 'copyFile', async (from, to) => {
+    if (from === manager.defaultFilePath && to === `${from}.bak`) {
+      entered.resolve()
+      await unblock.promise
+    }
+    return copyFile(from, to)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const applying = applyPreview({ mounted }, plan)
+  try {
+    assert.equal(await Promise.race([entered.promise.then(() => true), applying.then(() => false)]), true)
+    assert.equal((await writer.registry.activateProfile({ id: PROFILE_ID, expectedRegistryRevision: 2 })).kind, 'ok')
+    assert.equal((await writer.registry.activateProfile({ id: 'default', expectedRegistryRevision: 3 })).kind, 'ok')
+  } finally { unblock.resolve() }
+  const rejected = await applying
+  assert.equal(rejected.res.statusCode, 409)
+  assert.equal(rejected.json.code, 'organize-stale')
+  const replay = await applyPreview({ mounted }, plan)
+  assert.equal(replay.json.applyOutcome, 'rejected')
+  assert.equal(replay.json.attemptId, 'apply-one')
+  assert.equal(replay.json.applyRevision, 1)
+  assert.equal((await manager.peekFor('default')).revision, 1)
+  assert.equal((await manager.peekFor(PROFILE_ID)).revision, 1)
+})
+
+for (const change of ['native archive during baseline', 'stale discard', 'disable', 'managed commit', 'profile ABA']) {
+  test(`Apply fences ${change} while a native metadata read is pending`, async (t) => {
     const home = await makeTempProfileHome()
     const manager = createTestProfileManager(home)
     const writer = createTestProfileManager(home)
     const world = makeWorld()
     const services = makeServices(world, makeFakeLlm(world))
     const base = { version: 1, groups: [], ungrouped: [] }
-    assert.equal((await writer.storeFor('default').commit(0, base)).kind, 'ok')
+    await writer.storeFor('default').commit(0, base)
+    await writer.storeFor(PROFILE_ID).commit(0, base)
     assert.equal((await writer.registry.createProfile({ baseRevision: 0, id: PROFILE_ID, name: 'Other' })).kind, 'ok')
     assert.equal((await writer.registry.activateProfile({ id: 'default', expectedRegistryRevision: 1 })).kind, 'ok')
     let enabled = true
     const mounted = await mountRoutes({ profileManager: manager, connection: openConnection(), services, organizeEnabled: () => enabled })
     t.after(async () => { await mounted.cleanup(); await home.cleanup() })
-    const plan = await planQuick({ mounted })
-    const draft = applyBody(plan.json.planId)
-    const apply = (input = draft) => post(mounted, ORGANIZE_APPLY_PATH, input)
-    const first = await apply()
-    assert.equal(first.res.statusCode, 200)
+    const { json: plan } = await planQuick({ mounted })
     const entered = Promise.withResolvers()
     const unblock = Promise.withResolvers()
     const listSessions = services.sessionQuery.listSessions
     services.sessionQuery.listSessions = async () => {
-      services.sessionQuery.listSessions = listSessions
-      const rows = await listSessions()
-      if (duringRetry === 'native archive during baseline') {
-        const peekFor = manager.peekFor
-        manager.peekFor = async (id) => {
-          manager.peekFor = peekFor
-          const current = await peekFor(id)
-          entered.resolve()
-          await unblock.promise
-          return current
-        }
-      } else {
-        entered.resolve()
-        await unblock.promise
-      }
-      return rows
+      entered.resolve()
+      await unblock.promise
+      return listSessions()
     }
-    const changed = { ...draft, groups: [{ ref: 'n1', name: 'Changed' }] }
-    const pending = apply(duringRetry === 'native archive during baseline' || duringRetry === 'release' ? draft : changed)
+    const pending = applyPreview({ mounted }, plan)
+    let discard
     try {
-      assert.equal(await Promise.race([entered.promise.then(() => true), pending.then(() => false)]), true,
-        'retry really reaches the metadata/baseline await')
-      if (duringRetry === 'release') {
-        const released = await post(mounted, ORGANIZE_CANCEL_PATH, { profileId: 'default', runId: plan.json.runId, action: 'release' })
-        assert.equal(released.json.run.state, 'closed')
-      } else if (duringRetry === 'disable') {
+      assert.equal(await Promise.race([entered.promise.then(() => true), pending.then(() => false)]), true)
+      const status = await getOrganizeRun(mounted, organizePaths.status, { profileId: 'default', runId: plan.runId })
+      assert.equal(status.json.run.state, 'applying')
+      assert.equal(status.json.run.attemptId, 'apply-one')
+      if (change === 'stale discard') {
+        discard = postOrganize(mounted, organizePaths.cancel, releaseOrganizePreview(plan))
+      } else if (change === 'disable') {
         enabled = false
-      } else if (duringRetry === 'managed commit') {
+      } else if (change === 'managed commit') {
         assert.equal((await writer.storeFor('default').commit(1, { ...base, ungrouped: ['winning'] })).kind, 'ok')
-      } else if (duringRetry === 'profile ABA') {
+      } else if (change === 'profile ABA') {
         assert.equal((await writer.registry.activateProfile({ id: PROFILE_ID, expectedRegistryRevision: 2 })).kind, 'ok')
         assert.equal((await writer.registry.activateProfile({ id: 'default', expectedRegistryRevision: 3 })).kind, 'ok')
       } else {
         world.archived.add('s-2')
-        const overlap = await apply(changed)
-        assert.equal(newGroupOf(overlap.json.doc).name, 'Changed')
-        assert.deepEqual(overlap.json.skipped, [{ sessionId: 's-2', reason: 'archived' }])
       }
     } finally { unblock.resolve() }
-    const retry = await pending
-    if (duringRetry === 'native archive during baseline') {
-      const id = newGroupOf(first.json.doc).id
-      assert.equal(retry.res.statusCode, 200)
-      assert.deepEqual(retry.json.applied, [{ sessionId: 's-1', groupId: id }])
-      assert.deepEqual(retry.json.skipped, [{ sessionId: 's-2', reason: 'archived' }])
+    const result = await pending
+    const stored = await manager.peekFor('default')
+    if (change === 'native archive during baseline' || change === 'stale discard') {
+      assert.equal(result.res.statusCode, 200)
+      assert.equal(stored.revision, 2)
+      if (discard) {
+        assert.equal((await discard).json.code, 'organize-run-conflict')
+        assert.equal(result.json.receipt.applied.length, 2)
+      } else {
+        assert.deepEqual(result.json.receipt.applied.map(({ sessionId }) => sessionId), ['s-1'])
+        assert.deepEqual(result.json.receipt.skipped, [{ sessionId: 's-2', reason: 'archived', title: '标题-s-2' }])
+      }
     } else {
-      const expected = duringRetry === 'release' ? 'organize-plan-expired'
-        : duringRetry === 'disable' ? 'organize-disabled' : 'organize-stale'
-      assert.equal(retry.json.code, expected)
-      assert.equal('doc' in retry.json, false)
+      assert.equal(result.json.code, change === 'disable' ? 'organize-disabled' : 'organize-stale')
+      assert.equal('doc' in result.json, false)
+      assert.deepEqual(stored.doc.groups, [])
+      assert.equal(stored.revision, change === 'managed commit' ? 2 : 1)
     }
     assert.equal(world.counters.streams, 1)
-    const stored = await manager.peekFor('default')
-    assert.deepEqual(stored.doc.groups, [])
-    assert.equal(stored.revision, duringRetry === 'managed commit' ? 2 : 1)
   })
 }
 
-/* ------------------------------------------------------------------ stale */
-
-test('apply answers organize-stale when profileId or baseRevision does not match', async (t) => {
+test('profile, epoch and plan mismatches do not acknowledge an attempt; a wrong base does', async (t) => {
   const host = await makeMounted()
   t.after(host.cleanup)
-  const plan = await planQuick(host)
-  const planId = plan.json.planId
-
-  const profileMismatch = await post(
-    host.mounted,
-    ORGANIZE_APPLY_PATH,
-    applyBody(planId, { profileId: 'p-other' }),
-  )
-  assert.equal(profileMismatch.res.statusCode, 409)
-  assert.equal(profileMismatch.json.code, 'organize-stale')
-  assert.equal(profileMismatch.json.docRevision, 1)
-
-  const revisionMismatch = await post(host.mounted, ORGANIZE_APPLY_PATH, applyBody(planId, { baseRevision: 0 }))
-  assert.equal(revisionMismatch.res.statusCode, 409)
-  assert.equal(revisionMismatch.json.code, 'organize-stale')
-  assert.equal(host.commits.count, 0)
+  const { json: plan } = await planQuick(host)
+  for (const [overrides, code] of [
+    [{ profileId: 'p-other' }, 'organize-stale'], [{ hostEpoch: 'old' }, 'organize-run-conflict'],
+    [{ planId: 'other' }, 'organize-run-conflict'],
+  ]) {
+    const mismatch = await applyPreview(host, plan, overrides)
+    assert.equal(mismatch.res.statusCode, 409)
+    assert.equal(mismatch.json.code, code)
+    assert.equal('applyOutcome' in mismatch.json, false)
+    assert.equal('docRevision' in mismatch.json, false)
+  }
+  const rejected = await applyPreview(host, plan, { baseRevision: 0 })
+  assert.deepEqual(rejected.json, { ok: false, code: 'organize-stale', message: 'organize-stale', draftRevision: 0,
+    applyOutcome: 'rejected', attemptId: 'apply-one', applyRevision: 1 })
+  assert.deepEqual((await applyPreview(host, plan, { baseRevision: 0 })).json, rejected.json)
+  assert.equal((await applyPreview(host, plan)).json.code, 'organize-run-conflict')
+  assert.deepEqual(host.commits, { count: 0, organize: 0 })
 })
 
 test('a document revision that moved after planning makes the plan stale', async (t) => {
   const host = await makeMounted()
   t.after(host.cleanup)
-  const plan = await planQuick(host)
+  const { json: plan } = await planQuick(host)
   await host.store.commit(1, { version: 1, groups: [], ungrouped: [] })
-  const { res, json } = await post(host.mounted, ORGANIZE_APPLY_PATH, applyBody(plan.json.planId))
+  const { res, json } = await applyPreview(host, plan)
   assert.equal(res.statusCode, 409)
   assert.equal(json.code, 'organize-stale')
   assert.equal(json.docRevision, 2)
+  assert.equal(json.applyOutcome, 'rejected')
+  assert.deepEqual(host.commits, { count: 1, organize: 0 })
 })
 
-test('a plan older than 15 minutes answers organize-plan-expired', async (t) => {
-  const host = await makeMounted()
-  t.after(host.cleanup)
-  const plan = await planQuick(host)
-  host.world.clock.value += 15 * 60 * 1000 + 1
-  const { res, json } = await post(host.mounted, ORGANIZE_APPLY_PATH, applyBody(plan.json.planId))
-  assert.equal(res.statusCode, 409)
-  assert.equal(json.code, 'organize-plan-expired')
+test('missing registry and document authorize a read-only default without healing; bad registries fail closed', async (t) => {
+  const home = await makeTempProfileHome()
+  const manager = createTestProfileManager(home)
+  manager.activeId = () => { throw new Error('the organizer must use a read-only registry peek') }
+  const world = makeWorld()
+  const mounted = await mountRoutes({ profileManager: manager, connection: openConnection(),
+    services: makeServices(world, makeFakeLlm(world)), organizeEnabled: true })
+  t.after(async () => { await mounted.cleanup(); await home.cleanup() })
+  const price = await estimateOrganizeRun(mounted)
+  assert.equal(price.res.statusCode, 200)
+  assert.equal(world.counters.streams, 0)
+  const { json: plan } = await planQuick({ mounted })
+  assert.equal(plan.snapshot.docRevision, 0)
+  assert.equal(plan.editable, true)
+  for (const path of [manager.defaultFilePath, manager.registryFilePath]) await assert.rejects(fs.readFile(path), { code: 'ENOENT' })
+  for (const bytes of ['{corrupt', '{"version":99,"revision":100,"activeId":"default","profiles":[]}']) {
+    await fs.writeFile(manager.registryFilePath, bytes)
+    const result = await getOrganizeRun(mounted, organizePaths.result, { profileId: 'default', runId: plan.runId })
+    assert.equal(result.res.statusCode, 409)
+    assert.equal(result.json.reason, 'profile-unavailable')
+    assert.equal('items' in result.json, false)
+    const blocked = await applyPreview({ mounted }, plan)
+    assert.equal(blocked.json.reason, 'profile-unavailable')
+    assert.equal('attemptId' in blocked.json, false)
+    assert.equal(await fs.readFile(manager.registryFilePath, 'utf8'), bytes)
+    await assert.rejects(fs.readFile(manager.defaultFilePath), { code: 'ENOENT' })
+  }
+  assert.equal(world.counters.streams, 1)
 })
 
-test('an unknown planId answers organize-plan-expired', async (t) => {
-  const host = await makeMounted()
-  t.after(host.cleanup)
-  const { res, json } = await post(host.mounted, ORGANIZE_APPLY_PATH, applyBody('org-plan-404'))
-  assert.equal(res.statusCode, 409)
-  assert.equal(json.code, 'organize-plan-expired')
+test('foreign active profile cannot see a durable preview or its later receipt', async (t) => {
+  const home = await makeTempProfileHome()
+  const manager = createTestProfileManager(home)
+  const world = makeWorld()
+  const mounted = await mountRoutes({ profileManager: manager, connection: openConnection(),
+    services: makeServices(world, makeFakeLlm(world)), organizeEnabled: true })
+  t.after(async () => { await mounted.cleanup(); await home.cleanup() })
+  const { json: plan } = await planQuick({ mounted })
+  assert.equal(plan.editable, true)
+  assert.equal((await manager.registry.createProfile({ baseRevision: 0, id: PROFILE_ID, name: 'Other' })).kind, 'ok')
+  const unopened = await getOrganizeRun(mounted, organizePaths.status, { profileId: PROFILE_ID })
+  assert.equal(unopened.json.reason, 'profile-unavailable')
+  assert.equal((await manager.peekFor(PROFILE_ID)).kind, 'missing')
+  await manager.storeFor(PROFILE_ID).commit(0, { version: 1, groups: [], ungrouped: [] })
+  const busy = await getOrganizeRun(mounted, organizePaths.status, { profileId: PROFILE_ID })
+  assert.deepEqual(busy.json, { ok: false, code: 'organize-run-busy', message: 'organize-run-busy' })
+  const foreign = { profileId: PROFILE_ID, runId: plan.runId }
+  const hidden = await getOrganizeRun(mounted, organizePaths.result, foreign)
+  assert.equal(hidden.json.code, 'organize-run-not-found')
+  const inactive = await getOrganizeRun(mounted, organizePaths.result, { ...foreign, profileId: 'default' })
+  assert.equal(inactive.json.code, 'organize-stale')
+  assert.equal('items' in inactive.json, false)
+  const price = await estimateOrganizeRun(mounted, { profileId: PROFILE_ID, runId: 'foreign-run' })
+  assert.equal(price.res.statusCode, 200)
+  const blocked = await postOrganize(mounted, organizePaths.start, {
+    profileId: PROFILE_ID, runId: 'foreign-run', ticket: price.json.admission.token,
+    confirmDeep: false, allowOverLimit: false,
+  })
+  assert.equal(blocked.json.code, 'organize-run-busy')
+  assert.equal('run' in blocked.json, false)
+
+  assert.equal((await manager.registry.activateProfile({ id: 'default', expectedRegistryRevision: 1 })).kind, 'ok')
+  const applied = await applyPreview({ mounted }, plan)
+  assert.equal(applied.res.statusCode, 200)
+  assert.equal(applied.json.receipt.afterRevision, 1)
+  assert.equal((await manager.registry.activateProfile({ id: PROFILE_ID, expectedRegistryRevision: 2 })).kind, 'ok')
+  assert.equal((await getOrganizeRun(mounted, organizePaths.result, foreign)).json.code, 'organize-run-not-found')
+  const discover = await getOrganizeRun(mounted, organizePaths.status, { profileId: PROFILE_ID })
+  assert.equal(discover.json.run, null)
+  assert.equal((await manager.peekFor(PROFILE_ID)).revision, 1)
+  assert.equal(world.counters.streams, 1)
 })
 
-test('legacy cancel cannot drop a ready plan; release revokes application', async (t) => {
+test('v1 cancellation cannot drop a ready plan; explicit v2 release revokes it', async (t) => {
   const host = await makeMounted()
   t.after(host.cleanup)
-  const plan = await planQuick(host)
-  const cancelled = await post(host.mounted, ORGANIZE_CANCEL_PATH, { planId: plan.json.planId })
-  assert.deepEqual(cancelled.json, { ok: true })
-  assert.equal((await post(host.mounted, ORGANIZE_APPLY_PATH, applyBody(plan.json.planId))).res.statusCode, 200)
-  const released = await post(host.mounted, ORGANIZE_CANCEL_PATH, { profileId: 'default', runId: plan.json.runId, action: 'release' })
+  const { json: plan } = await planQuick(host)
+  const cancelled = await post(host.mounted, ORGANIZE_CANCEL_PATH, { planId: plan.planId })
+  assert.equal(cancelled.json.code, 'organize-client-refresh-required')
+  const query = { profileId: 'default', runId: plan.runId }
+  assert.equal((await getOrganizeRun(host.mounted, organizePaths.result, query)).json.editable, true)
+  const released = await postOrganize(host.mounted, ORGANIZE_CANCEL_PATH, releaseOrganizePreview(plan))
   assert.equal(released.json.run.state, 'closed')
-  const { res, json } = await post(host.mounted, ORGANIZE_APPLY_PATH, applyBody(plan.json.planId))
-  assert.equal(res.statusCode, 409)
-  assert.equal(json.code, 'organize-plan-expired')
+  assert.equal((await applyPreview(host, plan)).json.code, 'organize-run-conflict')
+  assert.deepEqual(host.commits, { count: 0, organize: 0 })
 })
 
 for (const firstRead of ['apply', 'result']) {
-  test(`${firstRead} latches observed expiry even if the wall clock rolls back`, async (t) => {
+  test(`time jump and rollback leave ${firstRead} available for a durable preview`, async (t) => {
     const host = await makeMounted()
     t.after(host.cleanup)
-    const plan = await planQuick(host)
-    const query = { profileId: 'default', runId: plan.json.runId }
-    const apply = () => post(host.mounted, ORGANIZE_APPLY_PATH, applyBody(plan.json.planId))
-    const result = () => getOrganizeRun(host.mounted, organizePaths.result, query)
-    const status = await getOrganizeRun(host.mounted, organizePaths.status, query)
-    assert.equal(status.json.run.expiresAt, NOW + 15 * 60 * 1000)
-    host.world.clock.value = status.json.run.expiresAt
-    assert.equal((await (firstRead === 'apply' ? apply() : result())).json.code, 'organize-plan-expired')
+    const { json: plan } = await planQuick(host)
+    const query = { profileId: 'default', runId: plan.runId }
+    assert.equal(plan.run.expiresAt, null)
+    host.world.clock.value += 10 * 60 * 60 * 1000
+    if (firstRead === 'result') {
+      const restored = await getOrganizeRun(host.mounted, organizePaths.result, query)
+      assert.deepEqual(restored.json.items, plan.items)
+      assert.equal(restored.json.editable, true)
+    }
+    const success = await applyPreview(host, plan)
+    assert.equal(success.res.statusCode, 200)
     host.world.clock.value = NOW
-    assert.equal((await result()).json.code, 'organize-plan-expired')
-    assert.equal((await apply()).json.code, 'organize-plan-expired')
-    assert.equal(host.commits.count, 0)
+    assert.deepEqual((await getOrganizeRun(host.mounted, organizePaths.result, query)).json, success.json)
+    assert.deepEqual((await applyPreview(host, plan)).json, success.json)
+    assert.deepEqual(host.commits, { count: 0, organize: 1 })
   })
 }
 
@@ -824,7 +1160,7 @@ for (const { gate, alias } of [
   { gate: 'final active profile check' },
   { gate: 'document peek after capture', alias: true },
 ]) {
-  test(`managed commit ${alias ? 'through a directory alias ' : ''}during ${gate} prevents a stale candidate replay`, async (t) => {
+  test(`managed commit ${alias ? 'through a directory alias ' : ''}during ${gate} blocks stale Apply`, async (t) => {
     const home = await makeTempProfileHome()
     const manager = createTestProfileManager(home)
     const aliasDir = join(home.dir, 'storage-alias')
@@ -840,10 +1176,9 @@ for (const { gate, alias } of [
     const base = { version: 1, groups: [], ungrouped: [] }
     assert.equal((await commit(0, base)).res.statusCode, 200)
     const plan = await planQuick({ mounted })
-    const apply = () => post(mounted, ORGANIZE_APPLY_PATH, applyBody(plan.json.planId))
-    const warm = await apply()
-    assert.equal(warm.res.statusCode, 200)
-    assert.equal((await manager.peekFor('default')).revision, 1)
+    assert.equal(plan.res.statusCode, 200)
+    const issuedBeforeUpgrade = (await manager.peekFor('default')).doc
+    assert.equal(issuedBeforeUpgrade.revision, 1)
 
     const captured = Promise.withResolvers()
     const released = Promise.withResolvers()
@@ -856,15 +1191,15 @@ for (const { gate, alias } of [
         return snapshot
       }
     } else {
-      const active = manager.activeId
+      const peekRegistry = manager.peekRegistry
       let reads = 0
-      manager.activeId = async () => {
-        const id = await active()
+      manager.peekRegistry = async () => {
+        const snapshot = await peekRegistry()
         if (++reads === 2) { captured.resolve(); await released.promise }
-        return id
+        return snapshot
       }
     }
-    const replay = apply()
+    const replay = applyPreview({ mounted }, plan.json)
     try {
       // Don't leave a blocked fixture if the handler failed before the barrier.
       assert.equal(await Promise.race([captured.promise.then(() => true), replay.then(() => false)]), true)
@@ -875,7 +1210,7 @@ for (const { gate, alias } of [
       released.resolve()
     }
     const stale = await replay
-    const rejected = await commit(warm.json.baseRevision, warm.json.doc)
+    const rejected = await commit(issuedBeforeUpgrade.revision, issuedBeforeUpgrade)
     assert.equal(rejected.res.statusCode, 409, 'existing CAS rejects the already issued candidate')
     assert.equal(rejected.json.code, 'conflict')
     assert.deepEqual((await writer.peekFor('default')).doc.ungrouped, ['managed'])
@@ -886,7 +1221,7 @@ for (const { gate, alias } of [
 }
 
 for (const phase of ['initial document read', 'model metadata read']) {
-  test(`legacy estimate rejects a profile switch during the ${phase} without issuing admission`, async (t) => {
+  test(`v2 estimate rejects a profile switch during the ${phase} without issuing admission`, async (t) => {
     const home = await makeTempProfileHome()
     const manager = createTestProfileManager(home)
     const writer = createTestProfileManager(home)
@@ -900,11 +1235,11 @@ for (const phase of ['initial document read', 'model metadata read']) {
     const mounted = await mountRoutes({ profileManager: manager, connection: openConnection(),
       services: makeServices(world, llm), organizeEnabled: true })
     t.after(async () => { await mounted.cleanup(); await home.cleanup() })
-    const estimate = () => post(mounted, organizePaths.estimate, { profileId: 'default', mode: 'quick' })
+    const estimate = () => estimateOrganizeRun(mounted)
     const control = await estimate()
     assert.equal(control.res.statusCode, 200)
     assert.equal(control.json.counts.groups, 0)
-    assert.equal('admission' in control.json, false)
+    assert.equal(typeof control.json.admission.token, 'string')
     const captured = Promise.withResolvers()
     const unblock = Promise.withResolvers()
     const deferRead = (read) => async (...args) => {
@@ -924,7 +1259,7 @@ for (const phase of ['initial document read', 'model metadata read']) {
     }
     const rejected = await pending
     assert.equal(world.counters.streams, 0)
-    assert.equal((await fs.readdir(home.storageDir)).some((name) => name.startsWith('organize-run-claim-')), false)
+    assert.equal((await fs.readdir(home.storageDir)).filter((name) => name.startsWith('organize-run-claim-')).length, 1)
     assert.equal(rejected.res.statusCode, 409)
     assert.equal(rejected.json.code, 'organize-stale')
     assert.equal('admission' in rejected.json || 'counts' in rejected.json, false)
@@ -989,12 +1324,12 @@ test('result rejects an overlapping managed profile switch even after the same p
   assert.equal(plan.res.statusCode, 200)
   const captured = Promise.withResolvers()
   const unblock = Promise.withResolvers()
-  const activeId = manager.activeId
-  manager.activeId = async () => {
-    const id = await activeId()
+  const peekRegistry = manager.peekRegistry
+  manager.peekRegistry = async () => {
+    const snapshot = await peekRegistry()
     captured.resolve()
     await unblock.promise
-    return id
+    return snapshot
   }
   const result = getOrganizeRun(mounted, organizePaths.result, { profileId: 'default', runId: plan.json.runId })
   try {
@@ -1029,9 +1364,10 @@ test('result fails closed while a managed CAS is still in flight and has not cha
     assert.equal(await Promise.race([entered.promise.then(() => true), writing.then(() => false)]), true)
     assert.equal((await host.store.peek()).revision, 1)
     const response = await getOrganizeRun(host.mounted, organizePaths.result, { profileId: 'default', runId: plan.json.runId })
-    assert.equal(response.res.statusCode, 409)
+    assert.equal(response.res.statusCode, 200)
     assert.equal(response.json.code, 'organize-stale')
-    assert.equal('planId' in response.json, false)
+    assert.equal(response.json.editable, false)
+    assert.equal(response.json.planId, plan.json.planId)
   } finally {
     unblock.resolve()
     assert.equal((await writing).res.statusCode, 200)
@@ -1079,115 +1415,72 @@ test('a managed commit during the final baseline prevents ready activation', asy
 
 /* --------------------------------------------------- forged-body guard (R8) */
 
-test('a session that was never in the plan is skipped and cannot reach the document', async (t) => {
+test('draft refuses invented and duplicate candidates before document application', async (t) => {
   const host = await makeMounted()
   t.after(host.cleanup)
-  const plan = await planQuick(host)
-  const { res, json } = await post(
-    host.mounted,
-    ORGANIZE_APPLY_PATH,
-    applyBody(plan.json.planId, {
-      groups: [],
-      assignments: [
-        { sessionId: 's-1', target: { kind: 'existing', id: 'g-1' } },
-        { sessionId: 's-ghost', target: { kind: 'existing', id: 'g-1' } },
-        { sessionId: 's-ghost', target: { kind: 'new', ref: 'n-forged' } },
-      ],
-    }),
-  )
-  assert.equal(res.statusCode, 200)
-  assert.deepEqual(json.applied, [{ sessionId: 's-1', groupId: 'g-1' }])
-  assert.deepEqual(json.skipped, [{ sessionId: 's-ghost', reason: 'removed' }])
-  assert.equal(JSON.stringify(json.doc).includes('s-ghost'), false)
-  assert.deepEqual(json.doc.groups.find((group) => group.id === 'g-1').sessionIds, ['s-1'])
+  const { json: plan } = await planQuick(host)
+  const item = editItem(plan.items[0], { target: { kind: 'existing', id: 'g-1' } })
+  for (const items of [[item, { ...item, sessionId: 's-ghost' }], [item, item]]) {
+    const saved = await saveEdits(host, plan, { groups: null, items })
+    assert.equal(saved.res.statusCode, 422)
+    assert.equal(saved.json.reason, 'edits')
+  }
+  const result = await getOrganizeRun(host.mounted, organizePaths.result, { profileId: 'default', runId: plan.runId })
+  assert.deepEqual(result.json.edits, { groups: null, items: [] })
+  assert.equal((await host.store.peek()).revision, 1)
+  assert.deepEqual(host.commits, { count: 0, organize: 0 })
 })
 
-test('unknown existing targets are skipped as invalid-target and no group is written', async (t) => {
+test('unknown existing targets and undeclared new targets cannot enter an acknowledged draft', async (t) => {
   const host = await makeMounted()
   t.after(host.cleanup)
-  const plan = await planQuick(host)
-  const { res, json } = await post(
-    host.mounted,
-    ORGANIZE_APPLY_PATH,
-    applyBody(plan.json.planId, {
-      assignments: [{ sessionId: 's-1', target: { kind: 'existing', id: 'g-404' } }],
-    }),
-  )
-  assert.equal(res.statusCode, 200)
-  assert.deepEqual(json.applied, [])
-  assert.deepEqual(json.skipped, [{ sessionId: 's-1', reason: 'invalid-target' }])
-  assert.deepEqual(json.groups, [])
-  assert.equal(newGroupOf(json.doc), undefined)
-  assert.equal(json.warnings.some((warning) => warning.code === 'empty-group-dropped'), true)
+  const { json: plan } = await planQuick(host)
+  for (const target of [{ kind: 'existing', id: 'g-404' }, { kind: 'new', ref: 'n-missing' }]) {
+    const edited = await saveEdits(host, plan, { groups: null, items: [editItem(plan.items[0], { target })] })
+    assert.equal(edited.res.statusCode, 422)
+    assert.equal(edited.json.reason, 'edits')
+  }
+  assert.equal(newGroupOf((await host.store.peek()).doc), undefined)
+  assert.deepEqual(host.commits, { count: 0, organize: 0 })
 })
 
-/* --------------------------------------------------- reconciliation matrix */
+for (const [mode, reason, change] of [
+  ['quick', 'titleChanged', (entry) => { entry.title = '改过的标题' }],
+  ['deep', 'contentChanged', (entry) => { entry.sizeBytes += 400 }],
+]) {
+  for (const allow of [false, true]) {
+    test(`${mode} Apply ${allow ? 'honors explicitly allowed' : 'skips'} ${reason}`, async (t) => {
+      const host = await makeMounted()
+      t.after(host.cleanup)
+      let { json: plan } = await (mode === 'quick' ? planQuick(host) : planDeep(host))
+      change(host.world.sessions[1])
+      if (allow) {
+        const saved = await saveEdits(host, plan, { groups: null, items: [editItem(plan.items[1], { allowed: true })] })
+        assert.equal(saved.res.statusCode, 200)
+        plan = { ...plan, ...saved.json }
+      }
+      const { res, json } = await applyPreview(host, plan)
+      assert.equal(res.statusCode, 200)
+      assert.deepEqual(json.receipt.applied.map(({ sessionId }) => sessionId), allow ? ['s-1', 's-2'] : ['s-1'])
+      assert.deepEqual(json.receipt.skipped, allow ? [] : [{ sessionId: 's-2', reason, title: '标题-s-2' }])
+      assert.equal(host.commits.organize, 1)
+    })
+  }
+}
 
-test('a changed title is skipped unless the preview allows it', async (t) => {
-  const skippedHost = await makeMounted()
-  t.after(skippedHost.cleanup)
-  const skippedPlan = await planQuick(skippedHost)
-  skippedHost.world.sessions.find((entry) => entry.id === 's-2').title = '改过的标题'
-  const skipped = await post(skippedHost.mounted, ORGANIZE_APPLY_PATH, applyBody(skippedPlan.json.planId))
-  assert.equal(skipped.res.statusCode, 200)
-  assert.deepEqual(skipped.json.applied.map((entry) => entry.sessionId), ['s-1'])
-  assert.deepEqual(skipped.json.skipped, [{ sessionId: 's-2', reason: 'titleChanged' }])
-  assert.deepEqual(newGroupOf(skipped.json.doc).sessionIds, ['s-1'])
-
-  const allowedHost = await makeMounted()
-  t.after(allowedHost.cleanup)
-  const allowedPlan = await planQuick(allowedHost)
-  allowedHost.world.sessions.find((entry) => entry.id === 's-2').title = '改过的标题'
-  const allowed = await post(
-    allowedHost.mounted,
-    ORGANIZE_APPLY_PATH,
-    applyBody(allowedPlan.json.planId, { allowChanged: ['s-2'] }),
-  )
-  assert.equal(allowed.res.statusCode, 200)
-  assert.deepEqual(allowed.json.applied.map((entry) => entry.sessionId), ['s-1', 's-2'])
-  assert.deepEqual(allowed.json.skipped, [])
-})
-
-test('a changed content fingerprint is skipped in deep mode unless allowed', async (t) => {
-  const host = await makeMounted()
-  t.after(host.cleanup)
-  const plan = await planDeep(host)
-  assert.equal(plan.res.statusCode, 200)
-  host.world.sessions.find((entry) => entry.id === 's-2').sizeBytes += 400
-  const skipped = await post(host.mounted, ORGANIZE_APPLY_PATH, applyBody(plan.json.planId))
-  assert.equal(skipped.res.statusCode, 200)
-  assert.deepEqual(skipped.json.skipped, [{ sessionId: 's-2', reason: 'contentChanged' }])
-
-  const allowedHost = await makeMounted()
-  t.after(allowedHost.cleanup)
-  const allowedPlan = await planDeep(allowedHost)
-  allowedHost.world.sessions.find((entry) => entry.id === 's-2').sizeBytes += 400
-  const allowed = await post(
-    allowedHost.mounted,
-    ORGANIZE_APPLY_PATH,
-    applyBody(allowedPlan.json.planId, { allowChanged: ['s-2'] }),
-  )
-  assert.deepEqual(allowed.json.skipped, [])
-  assert.deepEqual(allowed.json.applied.map((entry) => entry.sessionId), ['s-1', 's-2'])
-})
-
-test('a session removed after planning is skipped, and a newly archived one as well', async (t) => {
-  const removedHost = await makeMounted()
-  t.after(removedHost.cleanup)
-  const removedPlan = await planQuick(removedHost)
-  removedHost.world.sessions = removedHost.world.sessions.filter((entry) => entry.id !== 's-2')
-  const removed = await post(removedHost.mounted, ORGANIZE_APPLY_PATH, applyBody(removedPlan.json.planId))
-  assert.equal(removed.res.statusCode, 200)
-  assert.deepEqual(removed.json.skipped, [{ sessionId: 's-2', reason: 'removed' }])
-
-  const archivedHost = await makeMounted()
-  t.after(archivedHost.cleanup)
-  const archivedPlan = await planQuick(archivedHost)
-  archivedHost.world.archived.add('s-2')
-  const archived = await post(archivedHost.mounted, ORGANIZE_APPLY_PATH, applyBody(archivedPlan.json.planId))
-  assert.equal(archived.res.statusCode, 200)
-  assert.deepEqual(archived.json.skipped, [{ sessionId: 's-2', reason: 'archived' }])
-})
+for (const reason of ['removed', 'archived']) {
+  test(`a newly ${reason} session is skipped at Apply`, async (t) => {
+    const host = await makeMounted()
+    t.after(host.cleanup)
+    const { json: plan } = await planQuick(host)
+    if (reason === 'removed') host.world.sessions = host.world.sessions.filter(({ id }) => id !== 's-2')
+    else host.world.archived.add('s-2')
+    const { res, json } = await applyPreview(host, plan)
+    assert.equal(res.statusCode, 200)
+    assert.deepEqual(json.receipt.skipped, [{ sessionId: 's-2', reason, title: '标题-s-2' }])
+    assert.deepEqual(json.receipt.applied.map(({ sessionId }) => sessionId), ['s-1'])
+  })
+}
 
 test('pure Apply keeps a persisted ID distinct from an equally spelled fresh ref', () => {
   const storedName = 'a'.repeat(79)
@@ -1269,103 +1562,84 @@ test('current and running badges never affect apply', async (t) => {
   assert.equal(plan.json.items.find((item) => item.sessionId === 's-1').current, true)
   // Both badges move after planning: neither is part of reconciliation.
   world.running.delete('s-1')
-  const { res, json } = await post(host.mounted, ORGANIZE_APPLY_PATH, applyBody(plan.json.planId))
+  const { res, json } = await applyPreview(host, plan.json)
   assert.equal(res.statusCode, 200)
-  assert.deepEqual(json.skipped, [])
-  assert.deepEqual(json.applied.map((entry) => entry.sessionId), ['s-1', 's-2'])
+  assert.deepEqual(json.receipt.skipped, [])
+  assert.deepEqual(json.receipt.applied.map((entry) => entry.sessionId), ['s-1', 's-2'])
 })
 
 /* --------------------------------------------------------- archive corner */
 
-test('an archived existing target is skipped and the run still succeeds', async (t) => {
+test('archived existing targets cannot become draft destinations', async (t) => {
   const host = await makeMounted({ archivedGroup: true })
   t.after(host.cleanup)
-  const plan = await planQuick(host)
-  const { res, json } = await post(
-    host.mounted,
-    ORGANIZE_APPLY_PATH,
-    applyBody(plan.json.planId, {
-      groups: [],
-      assignments: [
-        { sessionId: 's-1', target: { kind: 'existing', id: 'g-arch' } },
-        { sessionId: 's-2', target: { kind: 'existing', id: 'g-1' } },
-      ],
-    }),
-  )
-  assert.equal(res.statusCode, 200)
-  assert.deepEqual(json.applied, [{ sessionId: 's-2', groupId: 'g-1' }])
-  assert.deepEqual(json.skipped, [{ sessionId: 's-1', reason: 'archived-target' }])
-  assert.equal(validateDoc(json.doc).ok, true)
+  const { json: plan } = await planQuick(host)
+  const blocked = await saveEdits(host, plan, { groups: null,
+    items: [editItem(plan.items[0], { target: { kind: 'existing', id: 'g-arch' } })] })
+  assert.equal(blocked.res.statusCode, 422)
+  assert.equal(blocked.json.reason, 'edits')
+  const saved = await saveEdits(host, plan, { groups: [], items: [
+    editItem(plan.items[0], { selected: false, target: null }),
+    editItem(plan.items[1], { target: { kind: 'existing', id: 'g-1' } }),
+  ] })
+  assert.equal(saved.res.statusCode, 200)
+  assert.deepEqual(saved.json.edits.groups, [])
+  const applied = await applyPreview(host, { ...plan, ...saved.json })
+  assert.equal(applied.res.statusCode, 200)
+  assert.deepEqual(applied.json.receipt.applied, [{ sessionId: 's-2', groupId: 'g-1', title: '标题-s-2' }])
+  const { doc } = await host.store.peek()
+  assert.deepEqual(doc.groups.find(({ id }) => id === 'g-arch').sessionIds, [])
+  assert.equal(validateDoc(doc).ok, true)
 })
 
-test('an archived parent falls back to root with an archived-skip warning', async (t) => {
-  const host = await makeMounted({ archivedGroup: true })
+test('model-proposed archived parent is repaired; a draft cannot move it back', async (t) => {
+  const host = await makeMounted({ archivedGroup: true, clusterReply: ({ sessions }) => ({ value: {
+    version: 1, groups: [{ ref: 'model-parent-ref', name: '整理组', parentId: 'g-arch' }],
+    assignments: sessions.map(({ id }) => ({ sessionId: id, target: 'model-parent-ref', confidence: 'high' })),
+    unassigned: [],
+  } }) })
   t.after(host.cleanup)
-  const plan = await planQuick(host)
-  const { res, json } = await post(
-    host.mounted,
-    ORGANIZE_APPLY_PATH,
-    applyBody(plan.json.planId, {
-      groups: [{ ref: 'n1', name: '整理组', parentId: 'g-arch' }],
-    }),
-  )
-  assert.equal(res.statusCode, 200)
-  assert.equal(json.applied.length, 2)
-  const newGroup = newGroupOf(json.doc)
-  assert.equal(newGroup.parentId, null)
-  assert.equal(json.groups[0].parentId, null)
-  assert.equal(json.warnings.some((warning) => warning.code === 'archived-skip'), true)
+  const { json: plan } = await planQuick(host)
+  assert.equal(plan.groups[0].parentId, null)
+  assert.equal(plan.warnings.some(({ code }) => code === 'archived-skip'), true)
+  const blocked = await saveEdits(host, plan, { groups: [{ ...plan.groups[0], parentId: 'g-arch' }], items: [] })
+  assert.equal(blocked.res.statusCode, 422)
+  const result = await applyPreview(host, plan)
+  assert.equal(result.res.statusCode, 200)
+  assert.equal(result.json.receipt.applied.length, 2)
+  assert.equal(newGroupOf((await host.store.peek()).doc).parentId, null)
 })
 
-/* ------------------------------------------------------------- empty groups */
-
-test('new groups that end up empty are dropped from the document and the response', async (t) => {
+test('new groups with no assigned sessions are omitted from the committed document', async (t) => {
   const host = await makeMounted()
   t.after(host.cleanup)
-  const plan = await planQuick(host)
-  const { res, json } = await post(
-    host.mounted,
-    ORGANIZE_APPLY_PATH,
-    applyBody(plan.json.planId, {
-      groups: [
-        { ref: 'n1', name: '整理组', parentId: null },
-        { ref: 'n2', name: '空组', parentId: null },
-      ],
-      assignments: [
-        { sessionId: 's-1', target: { kind: 'existing', id: 'g-1' } },
-        { sessionId: 's-2', target: { kind: 'existing', id: 'g-1' } },
-      ],
-    }),
-  )
-  assert.equal(res.statusCode, 200)
-  assert.deepEqual(json.groups, [])
-  assert.equal(json.doc.groups.length, 1, 'no empty group reaches the document')
-  assert.equal(json.warnings.some((warning) => warning.code === 'empty-group-dropped'), true)
+  const { json: plan } = await planQuick(host)
+  const saved = await saveEdits(host, plan, {
+    groups: [...plan.groups, { ref: 'unused', name: '空组', parentId: null }],
+    items: plan.items.map((item) => editItem(item, { target: { kind: 'existing', id: 'g-1' } })),
+  })
+  assert.equal(saved.res.statusCode, 200)
+  const applied = await applyPreview(host, { ...plan, ...saved.json })
+  assert.equal(applied.res.statusCode, 200)
+  assert.deepEqual(applied.json.receipt.applied.map(({ groupId }) => groupId), ['g-1', 'g-1'])
+  assert.equal((await host.store.peek()).doc.groups.length, 1)
 })
 
-test('duplicate new-group names merge into one group', async (t) => {
+test('duplicate draft group names merge into one committed group', async (t) => {
   const host = await makeMounted()
   t.after(host.cleanup)
-  const plan = await planQuick(host)
-  const { res, json } = await post(
-    host.mounted,
-    ORGANIZE_APPLY_PATH,
-    applyBody(plan.json.planId, {
-      groups: [
-        { ref: 'a', name: '同名组', parentId: null, sessionIds: ['s-1'] },
-        { ref: 'b', name: '同名组', parentId: null },
-      ],
-      assignments: [
-        { sessionId: 's-1', target: { kind: 'new', ref: 'a' } },
-        { sessionId: 's-2', target: { kind: 'new', ref: 'b' } },
-      ],
-    }),
-  )
-  assert.equal(res.statusCode, 200)
-  assert.equal(json.groups.length, 1)
-  assert.deepEqual(json.groups[0].sessionIds, ['s-1', 's-2'])
-  assert.equal(json.doc.groups.length, 2)
-  assert.equal(json.warnings.some((warning) => warning.code === 'merged-duplicate'), true)
+  const { json: plan } = await planQuick(host)
+  const groups = ['a', 'b'].map((ref) => ({ ref, name: '同名组', parentId: null }))
+  const saved = await saveEdits(host, plan, {
+    groups, items: plan.items.map((item, i) => editItem(item, { target: { kind: 'new', ref: groups[i].ref } })),
+  })
+  assert.equal(saved.res.statusCode, 200)
+  const applied = await applyPreview(host, { ...plan, ...saved.json })
+  assert.equal(applied.res.statusCode, 200)
+  const { doc } = await host.store.peek()
+  assert.equal(doc.groups.length, 2)
+  assert.deepEqual(newGroupOf(doc).sessionIds, ['s-1', 's-2'])
+  assert.equal(new Set(applied.json.receipt.applied.map(({ groupId }) => groupId)).size, 1)
 })
 
 /* ------------------------------------------------------- candidate doc guard */

@@ -18,6 +18,8 @@ const marker = (hostEpoch, state = 'running') => ({
   runId: `run-${hostEpoch}`, profileId: 'profile-a', hostEpoch, state, updatedAt: 123,
 })
 
+const versioned = (active) => ({ version: 1, active, lastReceipt: null })
+
 const fixture = async (t) => {
   const storageDir = await mkdtemp(join(tmpdir(), 'dsg-run-recovery-'))
   const cleanups = []
@@ -51,7 +53,7 @@ const processCode = `
     process.disconnect();
   }
   if (recovery) {
-    await recovery.write(marker);
+    await recovery.write({ version: 1, active: marker, lastReceipt: null }, await recovery.load());
     const command = once(process, 'message');
     process.send({ acquired: true });
     if ((await command)[0] === 'dispose') await recovery.dispose();
@@ -86,12 +88,12 @@ const contender = ({ storageDir, cleanups }, hostEpoch) => {
 
 const withTimeout = { timeout: 10_000 }
 
-test('restores only metadata after boot', async (t) => {
+test('reads an old ready marker as metadata without rewriting it', async (t) => {
   const { open, markerPath } = await fixture(t)
   const first = await open('first')
   assert.equal(await first.load(), null)
   const original = marker('first', 'ready')
-  await first.write({ ...original, ticket: 'TEST_SECRET', preview: { output: 'TEST_MODEL_OUTPUT' } })
+  await writeFile(markerPath, JSON.stringify(original))
   assert.deepEqual(await first.load(), original)
   await first.dispose()
 
@@ -102,19 +104,19 @@ test('restores only metadata after boot', async (t) => {
 
   const restarted = await open('second')
   const restored = await restarted.load()
-  assert.equal(restored.state, 'interrupted')
+  assert.equal(restored.state, 'ready')
   assert.deepEqual(Object.keys(restored).sort(), fields)
-  assert.deepEqual(restored, { ...original, state: 'interrupted' })
+  assert.deepEqual(restored, original)
   assert.equal(await readFile(markerPath, 'utf8'), beforeBoot)
   await restarted.dispose()
 })
 
 test('preserves old terminal markers after boot', async (t) => {
-  const { open } = await fixture(t)
+  const { open, markerPath } = await fixture(t)
   for (const state of ['empty', 'failed', 'cancelled', 'closed', 'expired', 'interrupted']) {
     const first = await open('first')
     const finished = marker('first', state)
-    await first.write(finished)
+    await writeFile(markerPath, JSON.stringify(finished))
     await first.dispose()
 
     const restarted = await open('second')
@@ -126,7 +128,7 @@ test('preserves old terminal markers after boot', async (t) => {
 test('refuses a live owner despite old mtime', withTimeout, async (t) => {
   const env = await fixture(t)
   const owner = await env.open('first')
-  await owner.write(marker('first'))
+  await owner.write(versioned(marker('first')), await owner.load())
   const [claim] = await env.claimNames()
   const old = new Date('2000-01-01T00:00:00Z')
   await utimes(join(env.storageDir, claim), old, old)
@@ -137,8 +139,8 @@ test('refuses a live owner despite old mtime', withTimeout, async (t) => {
   await other.finish()
   assert.equal(await readFile(env.markerPath, 'utf8'), before)
   assert.deepEqual(await env.claimNames(), [claim])
-  await owner.write(marker('first', 'closed'))
-  assert.equal((await owner.load()).state, 'closed')
+  await owner.write(versioned(marker('first', 'closed')), await owner.load())
+  assert.equal((await owner.load()).active.state, 'closed')
   await owner.dispose()
 })
 
@@ -155,7 +157,7 @@ test('dead owner is reclaimable', withTimeout, async (t) => {
   const activeClaims = await env.claimNames()
   assert.equal(activeClaims.length, 1)
   assert.notEqual(activeClaims[0], deadClaim)
-  assert.deepEqual(await current.load(), marker('crashed', 'interrupted'))
+  assert.deepEqual(await current.load(), versioned(marker('crashed')))
   assert.equal(await readFile(groupPath, 'utf8'), 'unchanged group fixture')
   await current.dispose()
   assert.deepEqual(await env.claimNames(), [])
@@ -164,7 +166,7 @@ test('dead owner is reclaimable', withTimeout, async (t) => {
 test('never gives two live processes ownership', withTimeout, async (t) => {
   const env = await fixture(t)
   const original = await env.open('original')
-  await original.write(marker('original', 'closed'))
+  await original.write(versioned(marker('original', 'closed')), null)
   await original.dispose()
   const before = await readFile(env.markerPath, 'utf8')
   const candidates = [contender(env, 'a'), contender(env, 'b')]
@@ -176,7 +178,7 @@ test('never gives two live processes ownership', withTimeout, async (t) => {
   if (winners.length === 0) {
     assert.equal(await readFile(env.markerPath, 'utf8'), before)
   } else {
-    assert.deepEqual(JSON.parse(await readFile(env.markerPath, 'utf8')), marker(winners[0] === 0 ? 'a' : 'b'))
+    assert.deepEqual(JSON.parse(await readFile(env.markerPath, 'utf8')), versioned(marker(winners[0] === 0 ? 'a' : 'b')))
   }
   await Promise.all(candidates.map((entry, index) => entry.finish(outcomes[index].acquired ? 'dispose' : undefined)))
   assert.deepEqual(await env.claimNames(), [])
@@ -186,7 +188,7 @@ test('uncertain liveness fails closed without deleting the claim or changing the
   const env = await fixture(t)
   const owner = await env.open('first', { pid: process.pid === 1 ? 2 : 1 })
   const [originalClaim] = await env.claimNames()
-  await owner.write(marker('first'))
+  await owner.write(versioned(marker('first')), await owner.load())
   const before = await readFile(env.markerPath, 'utf8')
 
   for (const isAlive of [() => undefined, async () => null, () => 0, () => { throw new Error('unknown') }]) {
@@ -213,18 +215,20 @@ test('dispose fences the old handle and waits for its pending writes', async (t)
   const env = await fixture(t)
   const owner = await env.open('first')
   await assert.rejects(env.open('first', { isAlive: () => false }), busy)
-  const writes = [owner.write(marker('first', 'queued')), owner.write(marker('first', 'running'))]
+  const queued = versioned(marker('first', 'queued'))
+  const running = versioned(marker('first', 'running'))
+  const writes = [owner.write(queued, null), owner.write(running, queued)]
   const dispose = owner.dispose()
   await dispose
   const current = await env.open('second')
   const [currentClaim] = await env.claimNames()
-  assert.equal(JSON.parse(await readFile(env.markerPath, 'utf8')).state, 'running')
+  assert.equal(JSON.parse(await readFile(env.markerPath, 'utf8')).active.state, 'running')
   await Promise.all(writes)
-  await assert.rejects(owner.write(marker('first', 'closed')))
+  await assert.rejects(owner.write(versioned(marker('first', 'closed')), null))
   await assert.rejects(owner.load())
   await owner.dispose()
   assert.deepEqual(await env.claimNames(), [currentClaim])
-  assert.deepEqual(await current.load(), marker('first', 'interrupted'))
+  assert.deepEqual(await current.load(), versioned(marker('first', 'running')))
   await current.dispose()
 })
 
@@ -247,7 +251,7 @@ const injectUnlinkBusy = (t, isBlocked) => {
 test('dispose coalesces retries without reopening admission after an unlink failure', async (t) => {
   const env = await fixture(t)
   const owner = await env.open('first')
-  await owner.write(marker('first'))
+  await owner.write(versioned(marker('first')), await owner.load())
   const before = await readFile(env.markerPath, 'utf8')
   const [claim] = await env.claimNames()
   let stillBlocked = true
@@ -262,7 +266,7 @@ test('dispose coalesces retries without reopening admission after an unlink fail
   assert.equal(owner.dispose(), firstRelease)
   await assert.rejects(firstRelease, (error) => error === failure)
   await assert.rejects(owner.load())
-  await assert.rejects(owner.write(marker('first', 'closed')))
+  await assert.rejects(owner.write(versioned(marker('first', 'closed')), null))
   await assert.rejects(env.open('second'), busy)
   assert.deepEqual(await env.claimNames(), [claim])
   assert.equal(await readFile(env.markerPath, 'utf8'), before)
@@ -273,7 +277,7 @@ test('dispose coalesces retries without reopening admission after an unlink fail
   await secondRelease
   assert.equal(attempts, 5, 'four bounded attempts, then one successful later attempt')
   const current = await env.open('second')
-  assert.deepEqual(await current.load(), marker('first', 'interrupted'))
+  assert.deepEqual(await current.load(), versioned(marker('first')))
   await current.dispose()
 })
 
@@ -321,17 +325,16 @@ test('a rejected contender surfaces exhausted claim cleanup without deleting the
 
 test('writes bounded scalar metadata and never replaces a valid marker on bad input', async (t) => {
   const env = await fixture(t)
-  const owner = await env.open('first', { now: () => 777 })
-  await owner.write({ runId: 'minimal', profileId: 'profile-a', state: 'queued' })
-  assert.deepEqual(await owner.load(), {
-    runId: 'minimal', profileId: 'profile-a', hostEpoch: 'first', state: 'queued', updatedAt: 777,
-  })
+  const owner = await env.open('first')
+  const valid = versioned(marker('first', 'queued'))
+  assert.equal(await owner.write(valid, null), 'written')
+  assert.deepEqual(await owner.load(), valid)
   const before = await readFile(env.markerPath, 'utf8')
   for (const overrides of [
     { hostEpoch: 'someone-else' }, { runId: '' }, { runId: { text: 'not an identifier' } },
     { profileId: '界'.repeat(8_000) }, { state: 'preview' }, { updatedAt: null },
   ]) {
-    await assert.rejects(owner.write({ ...marker('first'), ...overrides }), invalid)
+    await assert.rejects(owner.write(versioned({ ...marker('first'), ...overrides }), valid), invalid)
     assert.equal(await readFile(env.markerPath, 'utf8'), before)
   }
   await owner.dispose()
@@ -345,6 +348,10 @@ test('oversized and corrupt marker files are rejected without repair', async (t)
     await assert.rejects(owner.load(), invalid)
     assert.equal(await readFile(env.markerPath, 'utf8'), text)
   }
+  const oversize = Buffer.alloc(16 * 1024 * 1024 + 1, 0x20)
+  await writeFile(env.markerPath, oversize)
+  await assert.rejects(owner.load(), invalid)
+  assert.deepEqual(await readFile(env.markerPath), oversize)
   await owner.dispose()
 })
 
@@ -355,5 +362,54 @@ test('load projects only metadata even from an on-disk file with unknown keys', 
   await writeFile(env.markerPath, before)
   assert.deepEqual(await owner.load(), marker('first'))
   assert.equal(await readFile(env.markerPath, 'utf8'), before)
+  await owner.dispose()
+})
+
+test('an old reader rejects the new format even below its byte limit', async (t) => {
+  const env = await fixture(t)
+  const owner = await env.open('first')
+  const next = versioned(marker('first', 'queued'))
+  assert.equal(await owner.write(next, null), 'written')
+  await owner.dispose()
+  const bytes = await readFile(env.markerPath)
+  assert.ok(bytes.length < 4096)
+  const oldReader = (input) => {
+    const projected = JSON.parse(input.toString('utf8'))
+    for (const key of ['hostEpoch', 'runId', 'profileId']) {
+      if (typeof projected[key] !== 'string' || projected[key].length === 0) throw new Error('invalid legacy marker')
+    }
+    assert.equal(typeof projected.state, 'string')
+    assert.equal(Number.isFinite(projected.updatedAt), true)
+    return projected
+  }
+  assert.deepEqual(oldReader(Buffer.from(JSON.stringify(marker('first', 'queued')))), marker('first', 'queued'))
+  assert.throws(() => oldReader(bytes), /invalid legacy marker/)
+  assert.deepEqual(await readFile(env.markerPath), bytes)
+})
+
+test('atomic rename failures reconcile under the current claim and preserve malformed authority', async (t) => {
+  const env = await fixture(t)
+  const owner = await env.open('first')
+  const previous = versioned(marker('first', 'queued'))
+  const next = versioned(marker('first', 'cancelled'))
+  assert.equal(await owner.write(previous, null), 'written')
+  let disposition = 'before'
+  const rename = fs.rename
+  t.mock.method(fs, 'rename', async (from, to) => {
+    if (to !== env.markerPath) return rename(from, to)
+    if (disposition === 'after') await rename(from, to)
+    throw Object.assign(new Error('injected rename error'), { code: 'EIO' })
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  assert.equal(await owner.write(next, previous), 'unchanged')
+  assert.deepEqual(await owner.load(), previous)
+  disposition = 'after'
+  assert.equal(await owner.write(next, previous), 'written')
+  assert.deepEqual(await owner.load(), next)
+  const malformed = '{"version":1,"active":null,"lastReceipt":{"unexpected":true}}'
+  await writeFile(env.markerPath, malformed)
+  await assert.rejects(owner.write(previous, next), invalid)
+  assert.equal(await readFile(env.markerPath, 'utf8'), malformed)
   await owner.dispose()
 })
