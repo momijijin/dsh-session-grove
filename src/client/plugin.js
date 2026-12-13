@@ -306,6 +306,7 @@ export const createPlugin = () => {
       store,
       commit: documentSync.commitDoc,
       flush: documentSync.flushOptimistic,
+      refreshDocument: () => documentSync.refresh({ force: true }),
       t: (key, params) => t(key, params),
       notify,
       now: () => Date.now(),

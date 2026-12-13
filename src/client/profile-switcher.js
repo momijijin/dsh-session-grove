@@ -362,6 +362,10 @@ const ProfilePopover = ({ store, handlers, onClose, triggerRef }) => {
         'span',
         { class: 'dsg-profile-item-text' },
         h('span', { class: 'dsg-profile-item-label' }, t('organize.entry')),
+        organizeDisabled ? h('span', {
+          class: 'dsg-profile-item-sub dsg-profile-organize-reason',
+          'data-testid': 'session-groups-organize-entry-reason',
+        }, organizeTitle) : null,
       ),
     ),
   )

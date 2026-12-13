@@ -332,6 +332,8 @@ export const createOptimisticQueue = ({ store, commit, notify = () => {}, t = (k
         result.activeId !== profileId && Object.hasOwn(result, 'revision') &&
         (validRevision(result.revision) || (result.revision === null && result.activeId !== DEFAULT_PROFILE_ID)) &&
         (!Object.hasOwn(result, 'registryRevision') || validRevision(result.registryRevision))
+      const preCommitRejection = rejectConflict && ['registry-unhealthy', 'fence-unavailable'].includes(result?.commitEnvelope)
+        ? result.commitEnvelope : null
       const rejected = (code) => Object.assign(asReported(new Error(code), code), { definitive: true })
       const unknown = () => asReported(new Error('organize-commit-unknown'), 'organize-commit-unknown')
       if (!contextMatches(context) || (rejectConflict && disposed)) {
@@ -341,11 +343,13 @@ export const createOptimisticQueue = ({ store, commit, notify = () => {}, t = (k
         if (rejectConflict && definitivelyCommitted()) return result.doc
         if (rejectConflict && definiteConflict) throw rejected('conflict')
         if (rejectConflict && definiteProfileChange) throw rejected('profile-changed')
+        if (preCommitRejection) throw rejected(preCommitRejection)
         if (rejectConflict) throw unknown()
         throw asReported(new Error(result?.message ?? 'profile-changed'), 'profile-changed')
       }
       if (rejectConflict && ((result?.code === 'conflict' && !definiteConflict) ||
-        (result?.code === 'profile-changed' && !definiteProfileChange))) throw unknown()
+        (result?.code === 'profile-changed' && !definiteProfileChange) ||
+        (result?.code === 'registry-unhealthy' && !preCommitRejection))) throw unknown()
       if (result?.ok === true) {
         if (rejectConflict && !definitivelyCommitted()) throw unknown()
         trace('queue.strict.end', { ok: true, revision: result.revision })
@@ -371,6 +375,7 @@ export const createOptimisticQueue = ({ store, commit, notify = () => {}, t = (k
       }
       trace('queue.strict.end', { ok: false, code: result?.code ?? null })
       store.dispatch('commit-error', { code: result?.code === 'fence-unavailable' ? 'route-unavailable' : result?.code })
+      if (preCommitRejection) throw rejected(preCommitRejection)
       const error = new Error(result?.message ?? result?.code ?? 'commit-failed')
       error.code = result?.code
       // 0.4.0-beta.62 §6.4: the dialog confirm guard localizes the structured

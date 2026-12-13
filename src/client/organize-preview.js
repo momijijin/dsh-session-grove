@@ -8,7 +8,7 @@
  * UI runtime tests and the browser e2e can assert selection without parsing
  * localized text.
  */
-import { createElement } from 'react'
+import { createElement, useCallback } from 'react'
 import { effectiveArchived } from '../shared/archive.js'
 import { groupPath } from '../core/tree.js'
 
@@ -41,7 +41,7 @@ const targetOptions = (store, preview, t) => {
   for (const group of preview?.groups ?? []) {
     options.push({
       value: `new:${group.ref}`,
-      label: `${t?.('organize.preview.newGroup') ?? 'New group'} · ${group.name}`,
+      label: t('organize.preview.newGroupName', { name: group.name }),
     })
   }
   return options
@@ -177,8 +177,15 @@ const PreviewItem = ({ item, singleSession, targets, t, handlers }) => {
 }
 
 const GroupSection = ({ group, kind, targets, parentOptions, mergeOptions, t, handlers }) => {
+  // Keep uncommitted typing across other renders. A changed snapshot name
+  // can come from a confirmed rename or a restored saved version.
+  const syncRenameInput = useCallback((input) => {
+    if (input && input.value !== group.name) input.value = group.name
+  }, [group.name])
   const toggleKey = kind === 'new' ? `new:${group.ref}` : `existing:${group.id}`
-  const allSelected = group.items.length > 0 && group.items.every((item) => item.selected === true)
+  const selectableItems = group.items.filter((item) => item.selectable === true)
+  const allSelected = selectableItems.length > 0 && selectableItems.every((item) => item.selected === true)
+  const partiallySelected = !allSelected && selectableItems.some((item) => item.selected === true)
   return h(
     'section',
     {
@@ -187,6 +194,7 @@ const GroupSection = ({ group, kind, targets, parentOptions, mergeOptions, t, ha
       'data-kind': kind,
       'data-ref': group.ref ?? group.id ?? '',
       'data-selected': allSelected ? 'true' : 'false',
+      'data-partial': partiallySelected ? 'true' : 'false',
       'data-single-session': group.singleSession ? 'true' : 'false',
     },
     h(
@@ -198,7 +206,10 @@ const GroupSection = ({ group, kind, targets, parentOptions, mergeOptions, t, ha
         h('input', {
           type: 'checkbox',
           checked: allSelected,
+          disabled: selectableItems.length === 0,
+          'aria-checked': partiallySelected ? 'mixed' : allSelected,
           'aria-label': group.name,
+          ref: (input) => { if (input) input.indeterminate = partiallySelected },
           onChange: () => handlers?.toggleGroup?.(toggleKey),
         }),
       ),
@@ -209,13 +220,15 @@ const GroupSection = ({ group, kind, targets, parentOptions, mergeOptions, t, ha
         t(kind === 'new' ? 'organize.preview.newGroup' : 'organize.preview.existingGroup'),
       ),
       group.singleSession ? h('span', { class: 'dsg-organize-group-single' }, t('organize.preview.singleSession')) : null,
-      kind === 'new'
+    ),
+    kind === 'new'
         ? h(
-            'span',
+            'div',
             { class: 'dsg-organize-group-tools' },
-            h('input', {
+            h('label', null, t('organize.preview.rename'), h('input', {
               class: 'dsg-organize-rename',
               defaultValue: group.name,
+              ref: syncRenameInput,
               'aria-label': t('organize.preview.rename'),
               placeholder: t('organize.preview.rename'),
               'data-testid': 'session-groups-organize-rename',
@@ -224,24 +237,22 @@ const GroupSection = ({ group, kind, targets, parentOptions, mergeOptions, t, ha
                 if (event.key !== 'Enter') return
                 handlers?.renameGroup?.(group.ref, event.target.value)
               },
-            }),
-            h(
+            })),
+            h('label', null, t('organize.preview.parent'), h(
               'select',
               {
                 class: 'dsg-organize-parent',
-                'aria-label': t('organize.preview.changeTarget'),
                 'data-testid': 'session-groups-organize-parent',
                 value: group.parentId ?? '',
                 onChange: (event) => handlers?.setParent?.(group.ref, event.target.value === '' ? null : event.target.value),
               },
-              h('option', { value: '' }, '—'),
+              h('option', { value: '' }, t('dialog.rootDestination')),
               ...(parentOptions ?? []).map((option) => h('option', { key: option.value, value: option.value }, option.label)),
-            ),
-            h(
+            )),
+            h('label', null, t('organize.preview.merge'), h(
               'select',
               {
                 class: 'dsg-organize-merge',
-                'aria-label': t('organize.preview.merge'),
                 'data-testid': 'session-groups-organize-merge',
                 value: '',
                 onChange: (event) => {
@@ -249,12 +260,11 @@ const GroupSection = ({ group, kind, targets, parentOptions, mergeOptions, t, ha
                   if (target) handlers?.mergeGroup?.(group.ref, target)
                 },
               },
-              h('option', { value: '' }, t('organize.preview.merge')),
+              h('option', { value: '' }, '—'),
               ...(mergeOptions ?? []).map((option) => h('option', { key: option.value, value: option.value }, option.label)),
-            ),
+            )),
           )
         : null,
-    ),
     ...group.items.map((item) =>
       h(PreviewItem, {
         key: item.sessionId,
@@ -288,32 +298,6 @@ const OrganizePreview = ({ store, t, snapshot, handlers }) => {
     ...targets.filter((option) => option.value.startsWith('existing:')),
   ]
   const nodes = []
-  nodes.push(
-    h(
-      'div',
-      { class: 'dsg-organize-logic', 'data-testid': 'session-groups-organize-logic' },
-      t('organize.preview.logicUsed', { logic: preview.logicUsed ?? '' }),
-    ),
-  )
-  if (preview.warnings.length > 0) {
-    nodes.push(
-      h(
-        'div',
-        {
-          class: 'dsg-organize-warnings',
-          role: 'note',
-          'data-testid': 'session-groups-organize-warnings',
-        },
-        ...preview.warnings.map((warning, index) =>
-          h(
-            'div',
-            { key: `${warning.key}-${warning.sessionId ?? index}`, class: 'dsg-organize-warning' },
-            t(warning.key, warning.params ?? undefined),
-          ),
-        ),
-      ),
-    )
-  }
   if (preview.empty) {
     nodes.push(
       h(
@@ -360,6 +344,34 @@ const OrganizePreview = ({ store, t, snapshot, handlers }) => {
         h('header', { class: 'dsg-organize-group-head' }, h('span', { class: 'dsg-organize-group-name' }, t('organize.preview.pending'))),
         ...preview.pending.map((item) =>
           h(PreviewItem, { key: `pending-${item.sessionId}`, item, singleSession: false, targets, t, handlers }),
+        ),
+      ),
+    )
+  }
+  if (preview.skipped?.length > 0) {
+    nodes.push(
+      h('section', { key: 'skipped', class: 'dsg-organize-group', 'data-testid': 'session-groups-organize-skipped' },
+        h('header', { class: 'dsg-organize-group-head' },
+          h('span', { class: 'dsg-organize-group-name' }, t('organize.preview.skipped'))),
+        ...preview.skipped.map((item) => h('div', {
+          key: item.sessionId, class: 'dsg-organize-item', 'data-session-id': item.sessionId,
+        },
+          h('span', { class: 'dsg-organize-item-text', dir: 'auto' }, item.title || item.sessionId),
+          h('button', {
+            type: 'button', class: 'dsg-organize-link', 'data-testid': 'session-groups-organize-restore',
+            onClick: () => handlers?.skipItem?.(item.sessionId),
+          }, t('organize.preview.restore')),
+        )),
+      ),
+    )
+  }
+  const warnings = preview.warnings.filter(({ key }) => key !== 'organize.warning.revision')
+  if (warnings.length > 0) {
+    nodes.push(
+      h('div', { key: 'warnings', class: 'dsg-organize-warnings', role: 'note', 'data-testid': 'session-groups-organize-warnings' },
+        ...warnings.map((warning, index) =>
+          h('div', { key: `${warning.key}-${warning.sessionId ?? index}`, class: 'dsg-organize-warning' },
+            t(warning.key, warning.params ?? undefined)),
         ),
       ),
     )

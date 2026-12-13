@@ -7,10 +7,8 @@
  * committed apply revision and a ready document — because undo rewrites the
  * whole doc instead of reversing single operations.
  *
- * The commit chain repeats the apply post-check: `commitStrict`'s updater guard
- * only covers the pre-submit local state (a server CAS conflict returns the
- * server doc instead of throwing), so the result must also be `afterRevision+1`
- * and structurally equal to `beforeDoc` ignoring only `revision`.
+ * Undo uses the strict CAS envelope and verifies that the confirmed document
+ * equals the saved baseline apart from its new revision.
  */
 import { docEqualsIgnoringRevision } from '../core/organize-apply.js'
 
@@ -30,6 +28,7 @@ const isRevision = (value) => Number.isInteger(value) && value >= 0
 const createUndoStore = ({ now = () => Date.now() } = {}) => {
   /** @type {{profileId: string, beforeDoc: object, beforeRevision: number, afterRevision: number, runId: string|null, createdAt: number} | null} */
   let entry = null
+  let inFlight = false
 
   /**
    * Capture the pre-apply baseline. Callers must pass the doc/revision read
@@ -61,6 +60,8 @@ const createUndoStore = ({ now = () => Date.now() } = {}) => {
    */
   const available = ({ profileId, optimistic, revision, docState } = {}) => {
     if (entry === null) return { available: false, reason: 'empty' }
+    if (inFlight) return { available: false, reason: 'pending' }
+    if (entry.unknown) return { available: false, reason: 'unknown' }
     if (entry.profileId !== profileId) return { available: false, reason: 'profile' }
     if (optimistic === true) return { available: false, reason: 'optimistic' }
     if (revision !== entry.afterRevision) return { available: false, reason: 'revision' }
@@ -74,35 +75,40 @@ const createUndoStore = ({ now = () => Date.now() } = {}) => {
    * @param {{
    *   commit: (updater: (doc: object) => object) => Promise<object>,
    *   profileId: string,
+   *   profileStamp?: () => string,
    *   snapshot: {revision: number, optimistic: boolean, docState: string},
    * }} deps
    * @returns {Promise<{ok: boolean, code?: string, reason?: string, doc?: object, revision?: number}>}
    */
-  const undo = async ({ commit, profileId, snapshot } = {}) => {
+  const undo = async ({ commit, profileId, profileStamp = () => profileId, snapshot } = {}) => {
     const state = available({ profileId, optimistic: snapshot?.optimistic === true, revision: snapshot?.revision, docState: snapshot?.docState })
     if (!state.available) return { ok: false, code: 'organize-undo-unavailable', reason: state.reason }
     if (typeof commit !== 'function') return { ok: false, code: 'organize-undo-failed' }
     const target = entry
-    let committed
+    const stamp = profileStamp()
+    let attempted = false
+    const unknown = () => {
+      target.unknown = true
+      return { ok: false, code: 'organize-undo-unknown' }
+    }
+    inFlight = true
     try {
-      committed = await commit((latest) => {
-        if (!latest || latest.revision !== target.afterRevision) throw coded('organize-stale')
+      const committed = await commit((latest) => {
+        if (entry !== target || target.profileId !== profileId || profileStamp() !== stamp ||
+            !latest || latest.revision !== target.afterRevision) throw coded('organize-stale')
+        attempted = true
         return target.beforeDoc
-      })
+      }, { rejectConflict: true })
+      if (!attempted || !committed || committed.revision !== target.afterRevision + 1 ||
+          !docEqualsIgnoringRevision(committed, target.beforeDoc)) return unknown()
+      if (entry === target) entry = null
+      return { ok: true, doc: committed, revision: committed.revision }
     } catch (error) {
+      if (attempted && error?.definitive !== true) return unknown()
       return { ok: false, code: error?.code === 'organize-stale' ? 'organize-stale' : 'organize-undo-failed' }
+    } finally {
+      inFlight = false
     }
-    if (
-      !committed ||
-      committed.revision !== target.afterRevision + 1 ||
-      !docEqualsIgnoringRevision(committed, target.beforeDoc)
-    ) {
-      // A 409 conflict returns the server doc without throwing; the revision
-      // and content checks are what keep a stale snapshot from "succeeding".
-      return { ok: false, code: 'organize-undo-failed' }
-    }
-    if (entry === target) entry = null
-    return { ok: true, doc: committed, revision: committed.revision }
   }
 
   /** Drop the snapshot (next organize run starts, profile epoch, dispose). */
