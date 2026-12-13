@@ -9,8 +9,11 @@
 Use these for the current `0.4.0-beta.67` codebase (the auto-organize batch:
 smart organize is **default off** and calls only the host `ctx.llm`; the host
 enumerates ungrouped, non-archived and non-subagent sessions without reading a
-session log, and the client previews, applies through **one** `commitStrict`,
-and can undo the last apply; five `/dsh-session-grove/organize/*` routes, no
+session log, runs the `background-v2` lifecycle with durable drafts and
+receipts, applies through a single host guarded CAS, and supports strict Undo
+when the page holds the matching before snapshot; **9**
+`/dsh-session-grove/organize/*` routes — `status`, `estimate`, `plan`, `apply`,
+`cancel`, `run/start`, `run/status`, `run/result`, `run/draft` — with no
 `/organize/signal`; `DOC_VERSION` stays 1 and `docs/CONTRACTS.md` is untouched).
 `.66` was the sidebar performance batch: the observation layer now ships
 **off** behind a two-end opt-in, and the batch lands the plugin-side work it
@@ -67,7 +70,7 @@ request, not a user run:
 - [I18N.md](I18N.md) — localized resources, resolution, aliases and language limits
 - [TEST-MATRIX.md](TEST-MATRIX.md) — **single source of truth** for tested surfaces, languages and evidence levels
 - [RELEASE.md](RELEASE.md) — release, install, update and verification
-- [TEST-RESULTS.md](TEST-RESULTS.md) — `.65` local run plus the dated `.63` historical round and `0.4.0-beta.13` snapshot (TEST-MATRIX is current status)
+- [TEST-RESULTS.md](TEST-RESULTS.md) — `.67` local batch (2026-12-14) plus historical `.65` / `.63` / `0.4.0-beta.13` snapshots (TEST-MATRIX is current status)
 - [MIGRATION-0.4.md](MIGRATION-0.4.md) — manual old-identity migration
 - [BACKLOG.md](BACKLOG.md) — deferred render/performance work
 

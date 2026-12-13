@@ -6,6 +6,51 @@ and calls only the host `ctx.llm`; the host enumerates ungrouped, non-archived
 and non-subagent sessions without reading a session log, and the client
 previews the proposed changes before a single host CAS. An authoritative Apply receipt can enable strict Undo when the current page has the matching before document.
 
+## Organizer teardown, audit & coverage stabilization evidence (2026-12-14)
+
+- Verified code HEAD `2e5e870` (`feature/organize-batch-selection`, version
+  `0.4.0-beta.67`, local unpublished batch; latest published release remains
+  `v0.4.0-beta.66`, 2026-11-16). The code-evidence tarball was
+  **1,339,824 bytes**, **282 files**, SHA-256
+  `40DDE3D45FBFE57911962756BD3248F4F3C75D28635077EE51596C2810A73D08`. This
+  documentation record was added after packaging.
+- Local gates (all PASS on `2e5e870`): `check:style` (**292 files**),
+  `npm test` (**2181/2181**, 0 fail, 0 skip), `check:ui` (**96/96**),
+  `check:coverage` (**94.56% lines / 89.61% branches / 91.40% functions**
+  against 92/80/85 thresholds; `src/host/routes.js` restored to
+  `91.36% / 85.91% / 100.00%`, `src/host/organize-run-host.js`
+  `90.82% / 78.05% / 93.75%`), `npm run build` (reproducible), `check:lib`
+  (`835c3ffef355`, `lib/client.js` **1,056,815 B**), `node --check lib/client.js`,
+  `check:release` (**26/26** packaged paths), `check-bundled-audit.mjs`
+  (`react-dom`, threshold `high`) PASS, `npm pack --dry-run` (**282 files**),
+  and `git diff --check 6341d87..HEAD`.
+- Loopback Chromium `npm run test:organize-lifecycle`: **47/47 PASS**
+  (**509.3 s** total, `browserClosed: true`). The long case reached preview in
+  **322.991 s** (`47` serial summaries + `3` cluster batches `[16, 16, 15]`,
+  `50` synthetic calls / `600` synthetic tokens, **0 real provider calls**).
+- Official DeepSeek Harness 0.2.2.0 (`@deepseek-ai/dsh` 0.2.2-rc.1, agent runs
+  in separate disposable homes — **not** user desktop acceptance, **0 real
+  provider calls**):
+  - `npm run test:isolated` — **PASS** (port 4461, home
+    `dsh-sg-e2e-20261214-014556`): narrow matrix **30/30** (0 skip, 0 failure);
+    preview geometry `560×560` / narrow sidebar `256px` / body scroll
+    `3659>466` / row gaps `[0,0,0]`; organizer at `320×180` → `288×153` at
+    `(24, 19)`, `stubbedGET: true`, `organizerPosts: 0`.
+  - `npm run test:ui-browser` — **PASS** (port 4462, home
+    `dsh-sg-e2e-20261214-014836`): `executedRatio: 1` (**3,597,560 B**).
+- Community & locale boundaries (truthful gaps):
+  - Community Desktop was not installed on this machine during this run, so
+    community A+ and community locale sweeps were **not** re-run on this tarball.
+  - On Official DeepSeek Harness 0.2.2.0, `test:locale-pack` and
+    `test:all-locales` were blocked by the official host's initial welcome
+    overlay (`_mask_14mp3_18` / `"Get started"` modal, which those two legacy
+    Community-targeted specs do not yet dismiss).
+  - `lib/client*.js` (`835c3ffef355`) and `locale/*.json` (**596 keys × 19**)
+    are byte-identical to the 2026-11-28 `05:31` build that passed Community
+    `test:isolated` (30/30), `test:ui-browser`, `test:locale-pack`, and
+    `test:all-locales` (**23/23**). A fresh locale runtime sweep (and user
+    desktop acceptance) remains required before any release tag.
+
 ## Organizer workflow acceptance (2026-11-28)
 
 - The same **1,334,715-byte** code-evidence tarball was installed in both

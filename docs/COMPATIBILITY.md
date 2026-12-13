@@ -79,13 +79,23 @@ PASS 与 `test:all-locales` 23/23 PASS，均在带 `e2e/fixtures/ja-locale-pack`
 |---|---|---|---|
 | community DSH Desktop Stable 2.0.18（anywhere-labs） | 支持；已验证 | `@deepseek-ai/dsh` 0.2.1-rc.2 | 是 |
 | 本机当前 DSH Desktop 0.14.0（`dsh-desktop`，`resources/app.asar`，profile `dsh-profile-web`） | 支持；已验证（agent A+ 2026-11-17，0.14.0 / 0.2.2-rc.1；8px host inset） | `@deepseek-ai/dsh` 0.2.2-rc.1 | 待正式 release 决策 |
-| official DeepSeek Harness desktop 0.2.2.0 | 支持；已验证（隔离 A+；`.60` 的 0.2.1.0 另含桌面窗口验收） | `@deepseek-ai/dsh` 0.2.2-rc.1 | 是 |
+| official DeepSeek Harness desktop 0.2.2.0 | 支持；已验证（隔离 A+：`.67` 2026-12-14 agent 跑 `test:isolated` 30/30 + `test:ui-browser` PASS；`.61` 为早期基线，`.60` 的 0.2.1.0 另含桌面窗口验收） | `@deepseek-ai/dsh` 0.2.2-rc.1 | 是 |
 | community DSH Desktop Beta (`DSH Desktop Beta`, `.dsh-beta`) | **不支持；不承诺兼容** | 可能不同 | 否 |
 | community DSH NEXT (`DSH NEXT`, `-next`) | **不支持；不承诺兼容** | 可能不同 | 否 |
 
 2026-11-17 的 0.14.0 复跑是本机 agent debug run：`test:isolated`（fresh home `dsh-sg-e2e-20261117-154142`，port 4431；narrow matrix 30/0/0、71 截图）与 `test:ui-browser`（fresh home `dsh-sg-e2e-20261117-154430`，port 4432；`pageErrors []`）PASS。0.14.0 的 host inset 是 **8px**（community 2.0.18 是 12px）；e2e 改为测量 inset，因此 300px Tier D 的标题在 42–50px hysteresis 带内保持展开，而旧宿主仍在 300px 折叠。这个差异是宿主布局宽度造成的，不是插件崩溃；旧宿主证据仍保留。
 
+2026-12-14 的 `.67` 稳定化验证（代码 HEAD `2e5e870`，code-evidence 包 **1,339,824 B** / 282 files / SHA-256 `40DDE3D4…`）在 official DeepSeek Harness 0.2.2.0（`@deepseek-ai/dsh` 0.2.2-rc.1）的两个独立一次性临时 home 中以 agent 运行通过 `test:isolated`（port 4461，narrow matrix **30/30**、preview geometry `560×560` / 256px / `3659>466` / `[0,0,0]`、organizer `320×180` → `288×153` at `(24, 19)`、`stubbedGET: true`、`organizerPosts: 0`）与 `test:ui-browser`（port 4462，`executedRatio: 1`，3,597,560 B）。本次运行不是用户桌面验收；同机未安装 Community Desktop，且 official 0.2.2.0 上 `test:locale-pack` 与 `test:all-locales` 受限于宿主初始欢迎遮罩（`_mask_14mp3_18` / `"Get started"`，两个旧 Community 口径脚本尚未关闭该遮罩），发版前仍需补跑新鲜的 locale 运行时扫描（详情见 `docs/TEST-MATRIX.md`）。
+
 官方 A+ O 验证覆盖官方 bundle 的 DSH host/core 隔离 A+（`0.4.0-beta.60` 在 official 0.2.1.0 / DSH `0.2.1-rc.5` 上完成 `test:isolated` + `test:ui-browser` 的 profile 全量路径 PASS，2026-11-10；`0.4.0-beta.61` 又在 official 0.2.2.0 / DSH `0.2.2-rc.1` 隔离宿主复跑 `test:isolated` + `test:ui-browser` PASS）；`.60` 另在已安装桌面 profile 完成维护者验收；不代表官方桌面 profile 内所有第三方插件组合都已认证。`.60` 的 rc.5 宿主启动时可能记录一次 client `sessions service` 能力警告，但会话创建、分组与 A+ 全量路径均已通过；插件优先使用 `sessions.create`，并保留 rc.2 的 `startSession`/快照差分/`connectWorkspace` fallback。A+ 与 all-locales 都是手工本地证据：`.62` 的 community A+ C 四项（`test:isolated`、`test:ui-browser`、`test:locale-pack`、`test:all-locales` 23/23，385 locale keys）已于 2026-11-11 在 community 隔离宿主 PASS，与 official A+ O 的 `.61` 隔离运行相互独立；`.62` 的 official A+ O **未重跑**，不得写成 official `.62` 已通过。
+
+## 客户端 `react-dom` 打包与 React 19 耦合
+
+整理弹窗通过 React portal 挂到 `document.body`（使侧栏折叠时窗口仍可交互）。`scripts/build-client.mjs` 将 `react-dom`（当前 `19.2.8`）的轻量 `createPortal` production 入口（约 6.5 KB）直接打包进 `lib/client.js`，同时保持 `react` 与 `react/jsx-runtime` 为 external、由宿主提供：
+
+- **依赖与许可边界**：`react-dom` 保留在 `devDependencies`，宿主安装插件时不额外拉取；MIT 许可声明随包附在 `THIRD-PARTY-NOTICES.txt`。
+- **安全审计门禁**：由于常规 `npm audit --omit=dev` 不覆盖 `devDependencies`，CI（`.github/workflows/ci.yml`，`ubuntu-24.04`）与发布流（`.github/workflows/release.yml`）显式运行 `node scripts/qa/check-bundled-audit.mjs`，仅对打包进客户端的依赖（`BUNDLED_CLIENT_PACKAGES = ['react-dom']`）执行 `high`/`critical` 门禁（fail-closed），不因未打包的纯开发工具误阻断。
+- **React 19 peer 耦合**：打包进 `lib/client.js` 的 `react-dom` production 入口依赖宿主提供的 `react` 19 内部接口（`__CLIENT_INTERNALS`）。若未来宿主升级或更换 React 主版本，必须将 `devDependencies` 中的 `react` / `react-dom` 同步升级并重新构建 `lib/client.js`、补跑真实宿主回归，不能假定跨 React 主版本二进制兼容。
 
 ## 分组归档字段兼容（0.4.0-beta.62）
 
@@ -233,11 +243,11 @@ coverage gate
 npm pack --dry-run
 ```
 
-CI **上一次**运行的是 `0.4.0-beta.63` 树：**914** 项单元/契约测试 + **42** UI runtime cases（`0.4.0-beta.62` 为 **907** 项 + **41** cases）。`.65` 的**本地**树是 **1031** 项单元/契约测试 + **45** UI runtime cases，但 `.65` **尚未在 CI 运行**，其 CI 结果以 PR 为准。历史数字保留：`0.4.0-beta.61` dev 树 726、`v0.4.0-beta.60` 发布基线 699、`v0.4.0-beta.59` 发布时 529（均为当时的单元/契约数）。
+CI **上一次**运行记录详见工作流历史；当前 `.67` **本地**树（2026-12-14，代码 HEAD `2e5e870`）为 **2181** 项单元/契约测试 + **96** UI runtime cases（coverage 94.56 / 89.61 / 91.40，外加 `scripts/qa/check-bundled-audit.mjs`），`.67` 尚未在 GitHub Actions CI 运行，其 CI 结果以 PR 为准。历史本地/CI 基线保留：`.65` 1031 + 45、`.63` 914 + 42、`.62` 907 + 41、`0.4.0-beta.61` 726、`v0.4.0-beta.60` 699、`v0.4.0-beta.59` 529。
 
 它**不能**证明真实 DSH UI、真实 fence、sidebar slot、dshmarket 安装/更新在三个平台都可用。Linux/macOS 的真实 UI 在完成真实宿主回归前属于 experimental。
 
-发布侧另有 `.github/workflows/release.yml`，只在版本 tag push 时运行 `npm run check:style`、`npm run check:lib`、`npm run check:coverage`、`npm run check:ui` 与 `npm run check:release`（版本一致 / tag 匹配 / release note / 客户端版本戳 / 打包路径），并生成 `SHA256SUMS` 随 tgz 上传。A+（`npm run test:isolated`）与 all-locales 是维护者本地手工证据，不在 CI / release workflow 中自动执行。
+发布侧另有 `.github/workflows/release.yml`，只在版本 tag push 时运行 `npm run check:style`、`npm run check:lib`、`npm run check:coverage`、`npm run check:ui`、`npm run check:release`（版本一致 / tag 匹配 / release note / 客户端版本戳 / 打包路径）与 `node scripts/qa/check-bundled-audit.mjs`（打包依赖 `react-dom` 的 `high`/`critical` 审计），并生成 `SHA256SUMS` 随 tgz 上传。A+（`npm run test:isolated`）与 all-locales 是维护者本地手工证据，不在 CI / release workflow 中自动执行。
 
 ## 分发与更新
 

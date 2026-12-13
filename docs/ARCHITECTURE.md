@@ -1,11 +1,11 @@
 # 架构：纯函数核心 + DSH 适配器
 
 当前实现：**0.4.0-beta.67**（**本地批次，无 tag/Release**；最近发布 `0.4.0-beta.66`，2026-11-16，GitHub Release + npm latest）<br>
-支持宿主：`@deepseek-ai/dsh` 0.2.1-rc.2 / 0.2.1-rc.5  
-壳验证范围：`.67` 的 2026-11-17 与 2026-11-19 隔离宿主证据均来自社区版 DSH Desktop（各次用包见测试矩阵）；社区 **Stable** 2.0.18（rc.2）为早期记录。官方 DeepSeek Harness 桌面版 0.2.2.0（rc.1）隔离 A+ 为 `.61` 历史证据，0.2.1.0（rc.5）为 `.60` 历史证据；均不是 `.67` 官方宿主或用户桌面验收。<br>
+支持宿主：`@deepseek-ai/dsh` 0.2.1-rc.2 / 0.2.1-rc.5 / 0.2.2-rc.1<br>
+壳验证范围：2026-12-14 稳定化验证（代码 HEAD `2e5e870`，code-evidence 包 1,339,824 B / 282 files / SHA-256 `40DDE3D4…`）在官方 DeepSeek Harness 桌面版 0.2.2.0（`0.2.2-rc.1`，一次性隔离 home，agent 运行，非用户桌面验收）通过 `test:isolated`（narrow matrix 30/30）与 `test:ui-browser`；社区版 DSH Desktop 在本轮机器未安装，official 0.2.2.0 的 `test:locale-pack` / `test:all-locales` 受限于初始 `"Get started"` 欢迎遮罩，发版前仍需补跑新鲜的 locale 运行时扫描与用户桌面验收。更早的 `.67` 社区版隔离宿主记录（2026-11-17 / 2026-11-19 / 2026-11-28）及 `.65` / `.66` 历史证据见 [TEST-MATRIX.md](TEST-MATRIX.md)。<br>
 明确不支持：社区版 DSH Desktop Beta、社区版 DSH NEXT（`-next`）  
-分发状态：`.60` 已上架 dshmarket；GitHub Release 附件与本地 beta tarball 仅维护者/调试路径。`.62` 是更早的发布版本（分组归档 + 双三态 + 结构锁）；`.63` 已发布（2026-11-12，首次引导漏斗 + 就地提示 + 文档站点入口），README 已瘦身为入口页；`.64` 已发布（2026-11-12，浮层统一策略）；`.65` 已发布（2026-11-13，对话框键盘时序修复 + 菜单滚动稳定性（S7）+ 架构债清理）。  
-测试基线（`.67` T6）：1595/1595 unit/contract、58/58 UI runtime、542 keys × 19 dictionaries，coverage 95.73–95.74/87.52/93.08（阈值 92/80/85）。2026-11-19 生命周期浏览器 9/9，测试 harness 实测合成模型长跑 317.472 秒（非产品计时器）；同包临时宿主 A+ 与语言验收另列，见 [TEST-MATRIX.md](TEST-MATRIX.md#background-organize-lifecycle-t6--2026-11-19)。2026-11-17 `.67` 宿主通过结果是历史包证据，并非 T6，也都不是用户桌面验收。**历史真实宿主证据（`.65`/`.66`，不是 `.67`）**：`.65` **PASS**（agent debug run at the user's explicit request，2026-11-13）：S1–S6 用 **835,756 bytes** / sha256 `AE0DE4AC…` 证据包（两个 fresh home：isolated `024652`；ui-browser `025209`，首跑与 02:57 重试是**同一个 home**；`test:isolated` 的 71 张截图 = 69 个 narrow-matrix cell + `narrow-264.png` + `dark-264.png`（2 张 baseline）；`test:ui-browser` 首跑只有 12s 可见性超时、**无失败截图**，宿主 "Get started" 对话框遮挡视图是从该超时与脚本 3.5s overlay 探测顺序**推断**的，属测试脚本时序竞态，重试 PASS；PASS 依据 = exit 0 + `UI_RUNTIME` 行 + 无 FAIL + coverage JSON `pageErrors []`）；S7 代码用 **842,325 bytes** / sha256 `F868…` 证据包（build `a24a414`，`lib/client.js` 662,743 B），在 fresh home `160323`（port 4493）全量 `test:isolated` **PASS**（narrow matrix 30/0/0、71 截图、新菜单用例通过，宿主仍 community 2.0.18 / DSH 0.2.1-rc.2）；菜单 5 条手工验收 **2026-11-13 用户桌面 PASS**（profile `desktop`，plugin `.65`，`lib/client.js` 662,743 B / `01F2B5B6…`；e2e probe 不针对真实右侧容器）；上述 e2e 仍是 agent debug run at the user's explicit request、**不是**用户桌面验收；official A+ O 最新仍为 `.61`。
+分发状态：`.60` 已上架 dshmarket；GitHub Release 附件与本地 beta tarball 仅维护者/调试路径。`.62` 是更早的发布版本（分组归档 + 双三态 + 结构锁）；`.63` 已发布（2026-11-12，首次引导漏斗 + 就地提示 + 文档站点入口），README 已瘦身为入口页；`.64` 已发布（2026-11-12，浮层统一策略）；`.65` 已发布（2026-11-13，对话框键盘时序修复 + 菜单滚动稳定性（S7）+ 架构债清理）；`.66` 已发布（2026-11-16，侧栏性能批次）。<br>
+测试基线（`.67`，2026-12-14）：**2181/2181** unit/contract、**96/96** UI runtime、**596 keys × 19** dictionaries，coverage **94.56% lines / 89.61% branches / 91.40% functions**（阈值 92/80/85；`src/host/routes.js` 91.36/85.91/100.00，`src/host/organize-run-host.js` 90.82/78.05/93.75）；`check:style`（292 files）、`check:lib`（`835c3ffef355`）、`check:release`（26/26 paths）与 `check-bundled-audit.mjs`（`react-dom`，threshold `high`）全绿；loopback Chromium `test:organize-lifecycle` **47/47 PASS**（509.3 s，长跑 322.991 s，0 次真实模型调用）；official 0.2.2.0 隔离宿主与历史社区宿主实录详见 [TEST-MATRIX.md](TEST-MATRIX.md#organizer-teardown-audit--coverage-stabilization-evidence-2026-12-14)。
 
 插件按洋葱圈分层，宿主升级时只改外圈。
 
@@ -102,12 +102,14 @@ Host（`src/host/organize-*`）：
 - 草稿查询确认还是上个版本时，页面上的「重试保存」可以重放本页保留的原请求。完成核对前，预览继续只读。运行终态落盘遇到临时故障时，宿主在原有占用下按退避重试，确认终态后释放任务槽。
 - 应用重新对账候选并核对文档基线。宿主在保存应用意图后进入一次分组文档 CAS，确认成功后保留可查询的回执。明确未写的拒绝可按新版本调整后重试，结果未知的预览保持只读。通用分组提交及其文档格式维持原约定。
 - 事前候选用 `GET .../status?candidates=1&profileId=…` 读取当前 profile 的候选 ID、标题和工作区。候选读取、显式选择的估算/执行和 Apply 对账按宿主顺序取每个有效 ID 的第一条记录。`estimate` 将所选 ID 和每批上限（1–16，默认 16）绑定到票据。估算和执行重新核对候选，任一所选不再符合资格时返回 `organize-stale`。快速调用和深度聚类按上限及模型预算装箱，深度摘要仍每次一条。新请求的时间桶按模型批次裁剪。`estimate` 的请求体上限为 256 KiB，`run/draft` 为 2 MiB，`run/start`、`apply` 和 `cancel` 为 64 KiB。启动和应用先严格校验 UTF-8，用原始请求字节的 SHA-256 校验精确重放。
+- 诊断日志与优雅卸载排空（`src/host/routes.js` + `src/host/organize-routes.js`）：`routes.js` 通过跨重载注册表 `organizeLogWrites`（`Symbol.for('dsh-session-grove.organize-log-writes.v1')`）串行写 2 MiB 上限的 `dsh-session-grove.organize.ndjson`，保留 R3 `403 organize-disabled` 能力记录与 `pendingOrganizeLogWrite()` 可观测性，并向 `registerOrganizeRoutes` 注入有界排空回调 `flushLog`（`drainOrganizeLog(key, timeoutMs = 2000)`，单一定时器 `timer.unref?.()` 兜底、不阻断事件循环、永不 reject）。`organize-routes.js` 的 Cordis `effect` 卸载器在 `lifecycle.dispose()` 落定之后（无论 resolve——如 owner-claim 重试耗尽记 `dispose` `io` 日志后 resolve `false`——还是 reject）调用 `await flushLog()`，排空在途及卸载期间入队的日志写操作，同时原样透传 `lifecycle.dispose()` 的返回值或异常。
 
 Client（`src/client/organize-*`）：
 
 - 控制器从权威预览或回执恢复同一项任务。它在关闭待处理窗口和应用之前等待编辑保存，用草稿版本处理多窗口冲突。明确确认前不执行模型，断线不会自动重发启动或应用。查到成功回执后强制刷新当前分组文档。
 - 步骤条和进度正文使用同一阶段判断。等待首个状态时四步均待处理。宿主报告 Apply 已开始或结果不明时，预览标为已完成，Apply 为当前阶段。结果读取错误通过状态提示呈现。
 - 整理窗口使用 DialogHost 的移动、缩放、键盘和焦点管理。遮罩和窗口通过 React portal 挂到所属文档的 `body`，继承原侧栏的字号、字体和文字方向，侧栏折叠时仍可操作。首开以 560×600 CSS px 为基线，视口临时缩小时保留用户选择的尺寸。首次说明单独显示，准备页可按标题和工作区筛选会话。筛选下的全选保留其它已选会话，清空影响全部选择。预览里的已跳过会话可恢复。X 和 Escape 的明确停止或放弃确认绑定所见任务、宿主代际和对应版本。
+- `react-dom` portal 打包边界：`scripts/build-client.mjs` 将 `react-dom`（`19.2.8`）的轻量 `createPortal` production 入口（约 6.5 KB）直接打入 `lib/client.js`，`react` / `react/jsx-runtime` 保持 external 由宿主提供；`react-dom` 留在 `devDependencies`（宿主安装插件时不额外安装），MIT 声明附在 `THIRD-PARTY-NOTICES.txt`，并由 CI / release 工作流运行 `scripts/qa/check-bundled-audit.mjs` 做 `high`/`critical` 安全审计。因打包入口与宿主 React 19 内部接口（`__CLIENT_INTERNALS`）存在主版本耦合，未来宿主变更 React 主版本时需同步重建客户端 bundle（详见 [COMPATIBILITY.md](COMPATIBILITY.md)）。
 - `organize-run-observer.js` 用只读短轮询发现或跟踪任务。启动回包丢失时，宿主确认原票据未消费后，持有完整原请求的页面可手动重试。放弃回包不明时，页面在收到新的具名状态、确认方案身份和版本仍匹配后，才提示重试原放弃请求。重试按钮绑定所见方案的授权。已确认的其它方案终态可解除旧等待。轮询和重连只读。有本地指针时可按 `runId` 查询，首次浏览器访问只能发现宿主已登记且当前 profile 可见的任务。
 - 窗口失焦或隐藏时暂停轮询，重新聚焦后发起新的状态读取。宿主任务继续运行。
 - `organize-preview.js`：预览支持勾选/待决定、改目标/改名/换父/合并/跳过；另一个窗口可只读观察。
