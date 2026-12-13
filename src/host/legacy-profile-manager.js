@@ -34,6 +34,7 @@ export const createLegacyProfileManager = (store) => {
     storageDir: typeof store?.path === 'string' && store.path.length > 0 ? dirname(store.path) : null,
     defaultFilePath: store?.path,
     activeId: async () => DEFAULT_PROFILE_ID,
+    peekRegistry: async () => ({ kind: 'missing', exists: false }),
     activeStore: async () => store,
     storeFor: (id) => {
       assertDefault(id)

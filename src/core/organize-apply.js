@@ -46,6 +46,7 @@ const buildApplyPlan = ({
   allowChanged,
   reconcile,
   allocateGroupId,
+  sameParentOnly = false,
 } = {}) => {
   const baseDoc = asDoc(doc)
   const reconciliation = reconcile && typeof reconcile === 'object' ? reconcile : {}
@@ -61,20 +62,28 @@ const buildApplyPlan = ({
   const warnings = []
 
   // Rules 3/9/10: names, duplicate merging and leaf-parent legalization.
+  if (sameParentOnly) {
+    const legalized = legalizeParents(groups, baseDoc)
+    warnings.push(...legalized.warnings)
+    groups = legalized.groups
+  }
   const remap = new Map()
-  const merged = mergeDuplicateGroups(groups, baseDoc, (ref, target) => remap.set(ref, target))
+  const merged = mergeDuplicateGroups(groups, baseDoc, (ref, target) => remap.set(ref, target), sameParentOnly)
   warnings.push(...merged.warnings)
-  const usable = merged.groups.filter((group) => group.name !== '')
+  let usable = merged.groups.filter((group) => group.name !== '')
   for (const group of merged.groups) {
     if (group.name === '') warnings.push({ code: 'empty-group-dropped', ref: group.ref })
   }
-  const legalized = legalizeParents(usable, baseDoc)
-  warnings.push(...legalized.warnings)
+  if (!sameParentOnly) {
+    const legalized = legalizeParents(usable, baseDoc)
+    warnings.push(...legalized.warnings)
+    usable = legalized.groups
+  }
   // The length cap can leave a trailing space that createGroup would trim.
   // Only this new spelling can pick up a stored sibling the legacy merge missed.
   const survivors = []
   const firstByTarget = new Map()
-  for (const group of legalized.groups) {
+  for (const group of usable) {
     const name = group.name.trimEnd()
     const sibling = name === group.name ? undefined : baseDoc.groups.find((existing) =>
       existing.name === name && (existing.parentId ?? null) === group.parentId && !effectiveArchived(baseDoc, existing.id))

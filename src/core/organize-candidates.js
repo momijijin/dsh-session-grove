@@ -7,7 +7,22 @@
  * (candidate / empty / unverified with a stable reason), the fixed time
  * buckets and the live-600 / preview-50 first-text tiers.
  */
-import { FIRST_TEXT_LIMIT, OUTLINE_PROMPT_LIMIT } from './organize-limits.js'
+import { hasControlChars } from '../shared/model.js'
+import { FIRST_TEXT_LIMIT, OUTLINE_PROMPT_LIMIT, QUICK_BATCH_SIZE } from './organize-limits.js'
+
+const isOrganizeSessionId = (id) =>
+  typeof id === 'string' && id.length <= 128 && id.trim().length > 0 && !hasControlChars(id)
+
+const selectionError = ({ selectedIds, batchSize }) => {
+  if (selectedIds !== undefined && (!Array.isArray(selectedIds) || selectedIds.length === 0 ||
+      !Array.from(selectedIds).every(isOrganizeSessionId) || new Set(selectedIds).size !== selectedIds.length)) {
+    return { reason: 'selectedIds', message: 'selectedIds must be a non-empty array of unique session IDs' }
+  }
+  if (batchSize !== undefined && (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > QUICK_BATCH_SIZE)) {
+    return { reason: 'batchSize', message: `batchSize must be an integer from 1 to ${QUICK_BATCH_SIZE}` }
+  }
+  return null
+}
 
 const asString = (value) => (typeof value === 'string' ? value : '')
 
@@ -71,12 +86,8 @@ const timeBucketOf = (updatedAt, now) => {
 
 /** Build `logic.timeBuckets` for every session id in the client map. */
 const buildTimeBuckets = (updatedAtById, now) => {
-  const buckets = {}
-  if (!updatedAtById || typeof updatedAtById !== 'object' || Array.isArray(updatedAtById)) return buckets
-  for (const [sessionId, updatedAt] of Object.entries(updatedAtById)) {
-    buckets[sessionId] = timeBucketOf(updatedAt, now)
-  }
-  return buckets
+  if (!updatedAtById || typeof updatedAtById !== 'object' || Array.isArray(updatedAtById)) return {}
+  return Object.fromEntries(Object.entries(updatedAtById).map(([sessionId, updatedAt]) => [sessionId, timeBucketOf(updatedAt, now)]))
 }
 
 /**
@@ -164,6 +175,8 @@ export {
   foldWhitespace,
   deriveUpdatedAt,
   isEligibleCandidate,
+  isOrganizeSessionId,
+  selectionError,
   timeBucketOf,
   buildTimeBuckets,
   classifyCandidate,

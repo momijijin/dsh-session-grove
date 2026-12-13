@@ -117,15 +117,21 @@ const legalizeParents = (groups, doc) => {
  * Rule 9: merge new groups by normalized name, then into existing
  * non-archived groups (same parent first, otherwise the first in doc order).
  * A name that exists only on archived groups stays a new group with an
- * `archived-skip` warning. Returns the survivors and the legacy string remap.
+ * `archived-skip` warning. Scoped deep plans restrict both merges to siblings
+ * after parent legalization. Returns the survivors and the legacy string remap.
  * Apply uses `onRemap` to distinguish persisted IDs from draft ref edges.
  */
-const mergeDuplicateGroups = (groups, doc, onRemap) => {
+const mergeDuplicateGroups = (groups, doc, onRemap, sameParentOnly = false) => {
   const source = asDoc(doc)
   const existingGroups = source.groups
   const promptIds = new Set(promptGroups(source).map((group) => group.id))
+  // Match the spelling persisted by createGroup even when the name cap cuts at a space.
+  const normalizeName = (value) => {
+    const name = normalizeGroupName(value)
+    return sameParentOnly ? name.trimEnd() : name
+  }
   const warnings = []
-  const byName = new Map()
+  const byTarget = new Map()
   const seenRefs = new Set()
   const remap = {}
   const surviving = []
@@ -138,24 +144,26 @@ const mergeDuplicateGroups = (groups, doc, onRemap) => {
       continue
     }
     seenRefs.add(ref)
-    const name = normalizeGroupName(entry.name)
+    const name = normalizeName(entry.name)
+    const parentId = entry.parentId ?? null
     // Empty names are invalid, not mergeable: the apply half drops them.
     if (name === '') {
-      surviving.push({ ...entry, name, parentId: entry.parentId ?? null })
+      surviving.push({ ...entry, name, parentId })
       continue
     }
-    const firstRef = byName.get(name)
+    const key = sameParentOnly ? JSON.stringify([name, parentId]) : name
+    const firstRef = byTarget.get(key)
     if (firstRef !== undefined) {
       remap[ref] = firstRef
       onRemap?.(ref, { kind: 'new', ref: firstRef })
       warnings.push({ code: 'merged-duplicate', ref })
       continue
     }
-    byName.set(name, ref)
-    const sameName = existingGroups.filter((group) => group && normalizeGroupName(group.name) === name)
+    byTarget.set(key, ref)
+    const sameName = existingGroups.filter((group) => group && normalizeName(group.name) === name &&
+      (!sameParentOnly || (group.parentId ?? null) === parentId))
     const nonArchived = sameName.filter((group) => promptIds.has(group.id))
     if (nonArchived.length > 0) {
-      const parentId = entry.parentId ?? null
       const sameParent = nonArchived.find((group) => (group.parentId ?? null) === parentId)
       const target = sameParent ?? nonArchived[0]
       remap[ref] = target.id
@@ -164,7 +172,7 @@ const mergeDuplicateGroups = (groups, doc, onRemap) => {
       continue
     }
     if (sameName.length > 0) warnings.push({ code: 'archived-skip', ref })
-    surviving.push({ ...entry, name, parentId: entry.parentId ?? null })
+    surviving.push({ ...entry, name, parentId })
   }
   return { groups: surviving, remap, warnings }
 }
@@ -338,6 +346,7 @@ const normalizeOrganizeOutput = (raw, input = {}) => {
   // Step 8: existing-only forbids every new group; its sessions are
   // unassigned instead of silently creating folders.
   let groups = declarations.filter((declaration) => declaration.usable)
+  const sameParentOnly = input.sameParentOnly === true
   let remap = {}
   if (preset === 'existing-only') {
     for (const declaration of groups) warn('invalid-target', { ref: declaration.ref })
@@ -348,8 +357,13 @@ const normalizeOrganizeOutput = (raw, input = {}) => {
     }
     groups = []
   } else {
+    if (sameParentOnly) {
+      const legalized = legalizeParents(groups, doc)
+      warnings.push(...legalized.warnings)
+      groups = legalized.groups
+    }
     // Step 9: duplicate names (new-to-new, then new-to-existing).
-    const merged = mergeDuplicateGroups(groups, doc)
+    const merged = mergeDuplicateGroups(groups, doc, undefined, sameParentOnly)
     warnings.push(...merged.warnings)
     groups = merged.groups
     remap = merged.remap
@@ -371,9 +385,11 @@ const normalizeOrganizeOutput = (raw, input = {}) => {
   }
 
   // Step 10: archived / too-deep parents fall back to root.
-  const legalized = legalizeParents(groups, doc)
-  warnings.push(...legalized.warnings)
-  groups = legalized.groups
+  if (!sameParentOnly) {
+    const legalized = legalizeParents(groups, doc)
+    warnings.push(...legalized.warnings)
+    groups = legalized.groups
+  }
 
   // Step 11: only new groups with at least one assigned session survive.
   const sessionIdsByRef = new Map()

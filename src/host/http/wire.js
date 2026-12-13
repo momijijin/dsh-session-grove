@@ -38,8 +38,11 @@ export const contentTypeOf = (req) => {
 
 export const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 
-/** Read a bounded request body; drains past the ceiling so the socket settles. */
-export const readBoundedBody = async (req, limit = MAX_BODY_BYTES) => {
+/**
+ * Read a bounded request body, draining past the ceiling so the socket settles.
+ * Raw mode returns the original bytes for callers that bind request identity.
+ */
+export const readBoundedBody = async (req, limit = MAX_BODY_BYTES, { raw = false } = {}) => {
   const declaredLength = Number(req?.headers?.['content-length'])
   if (Number.isFinite(declaredLength) && declaredLength > limit) {
     req.resume?.()
@@ -55,7 +58,8 @@ export const readBoundedBody = async (req, limit = MAX_BODY_BYTES) => {
     }
     chunks.push(chunk)
   }
-  return { text: Buffer.concat(chunks, size).toString('utf8') }
+  const bytes = Buffer.concat(chunks, size)
+  return raw ? { bytes } : { text: bytes.toString('utf8') }
 }
 
 export const unexpectedControlField = (body, allowed) => {
