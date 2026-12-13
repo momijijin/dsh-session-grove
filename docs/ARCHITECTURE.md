@@ -93,19 +93,26 @@ Host（`src/host/organize-*`）：
 
 - `organize-enumerator.js`：能力探测 + 候选枚举。只做一次 `sessionQuery.listSessions()` 加内存/projection 读取（live：`sessionProjections.snapshot`/`stateOf`、`sessionTitle.get`、`session.seq`；冷：`sessionProjectionCache.cachedSnapshot`/`cachedPredecessorTitle`、`sessionPersistence.stat`），**零日志 I/O**——不调用 `readTitleSnapshots`/`readSession`/`open().read()`。`llm` 四层探测（`get('llm')` → `listProviders()` → `agentDefaultModel.currentSelection()` → `listModels(provider)`）与 `sessionQuery`/`sessionProjectionCache`/`sessionProjections`/`agents`/`workspaceRegistry` 缺失时 fail-closed（`no-llm`/`no-query`/`no-cache`/`no-projections`/`no-agent`/`no-registry`），不把归档会话当候选，也不把“能力缺失”显示成“0 个候选”。
 - `organize-models.js`：借用宿主原生模型目录，只返回可路由模型和各自的思考档位；整理选项不写回会话或全局设置。
-- `organize-llm.js` / `organize-budget.js`：唯一的模型调用边界，只走宿主 `ctx.llm.prepareCall` → `stream`。估算、发送和格式修复复用宿主 `tokenMeter.estimateMessage` 与所选模型的原生窗口和回复保留量；`defaultMaxTokens` 是默认基线，不是硬上限。缺少可校验元数据或最小请求仍超限时不发送，不静默换模型或档位。快速批和聚类按完整请求装箱，深度摘要只缩短本次发送的摘录；不压缩真实会话、不丢候选。计量是估算，不是供应商实际计费。首条消息与摘要只进宿主提示词，不发给浏览器。
-- `organize-run-host.js` / `organize-run-coordinator.js`：宿主每个存储身份只有一个执行/就绪槽；`estimate` 签发固定请求票据，`start` 先持久化最小恢复元数据再回 `202`，同一身份重放只读同一任务。进度和预览在内存；新宿主 epoch 读取旧标记，只报告 `interrupted`，不恢复请求正文、票据或预览。就绪起算 15 分钟；显式取消让当前调用结算迟到用量而不发布结果。
-- `organize-service.js`：能力 status 有 30 秒枚举缓存；实际执行重新获取基线并产生预览。`apply` 重新枚举、逐条对账并返回**下一份 doc**，自身从不 `store.commit`；生成 doc 先过 `validateDoc` 与归档不变量。
-- `organize-routes.js`：`GET .../status`，`POST .../estimate`、`.../run/start`，`GET .../run/status`、`.../run/result`，`POST .../apply`、`.../cancel`；旧 `POST .../plan` 已退休，不再调用模型。`status`（能力）与 `run/status`（命名查询或发现）不同；没有 `/organize/signal`。请求 fence 仍先于方法/配置/请求体检查。
+- `organize-llm.js` / `organize-budget.js`：唯一的模型调用边界，只走宿主 `ctx.llm.prepareCall` → `stream`。估算、发送和格式修复复用宿主 `tokenMeter.estimateMessage` 与所选模型的原生窗口和回复保留量；`defaultMaxTokens` 是默认基线，不是硬上限。缺少可校验元数据或最小请求仍超限时不发送，不静默换模型或档位。快速批和聚类按完整请求装箱，深度摘要只缩短本次发送的摘录；不压缩真实会话、不丢候选。深度聚类还按有效输出预算限制每批候选数。聚类批串行执行，全部完成后合成一份预览。计量是估算，不是供应商实际计费。首条消息与摘要只进宿主提示词，不发给浏览器。
+- 宿主每个存储身份只有一个执行或待处理槽。快速和深度均在估算后由用户确认。估算票据有效期 15 分钟，启动先保存最小接纳记录再返回 202。同一票据不会重复调用模型。关闭或取消时，已经派发的调用用量仍可结算。
+- 新任务落盘接纳后，宿主在状态快照中附同一次接纳的 `acceptedAt`。运行界面据此显示接纳后的耗时，刷新或在另一窗口观察同一任务时沿用相同起点。宿主报告运行失败时，界面以失败快照上的更新时间冻结该次耗时。
+- 生成完成后，宿主通过原子替换保存结构化建议、草稿版本和应用所需的候选基线。预览可跨宿主重启恢复，完整退出时未确认保存的编辑可能尚未落盘。应用成功或用户确认放弃后，宿主释放待处理槽。记录仅含恢复需要的字段，不含会话正文、提示词、模型摘要或自由文本理由。恢复中的任务需显式重启，已经完成的预览直接打开。
+- 整理生命周期使用 `background-v2`。能力查询之外的估算、启动、状态、预览、保存、应用和停止均校验协议及所属分组配置。状态快照在能核实预览身份时携带 `planId`，用于区分复用同一 `runId` 的不同方案。预览保存校验草稿版本，放弃还校验应用版本。草稿路由为 `POST /organize/run/draft`，旧 `POST /organize/plan` 已停用。
+- 草稿保存回执丢失时，状态或结果查询可在原有占用和配置授权下核对落盘记录。确认记录与待核实草稿一致后，宿主在内存中同步草稿、版本和状态序号。查询过程只读盘。
+- 草稿查询确认还是上个版本时，页面上的「重试保存」可以重放本页保留的原请求。完成核对前，预览继续只读。运行终态落盘遇到临时故障时，宿主在原有占用下按退避重试，确认终态后释放任务槽。
+- 应用重新对账候选并核对文档基线。宿主在保存应用意图后进入一次分组文档 CAS，确认成功后保留可查询的回执。明确未写的拒绝可按新版本调整后重试，结果未知的预览保持只读。通用分组提交及其文档格式维持原约定。
+- 事前候选用 `GET .../status?candidates=1&profileId=…` 读取当前 profile 的候选 ID、标题和工作区。候选读取、显式选择的估算/执行和 Apply 对账按宿主顺序取每个有效 ID 的第一条记录。`estimate` 将所选 ID 和每批上限（1–16，默认 16）绑定到票据。估算和执行重新核对候选，任一所选不再符合资格时返回 `organize-stale`。快速调用和深度聚类按上限及模型预算装箱，深度摘要仍每次一条。新请求的时间桶按模型批次裁剪。`estimate` 的请求体上限为 256 KiB，`run/draft` 为 2 MiB，`run/start`、`apply` 和 `cancel` 为 64 KiB。启动和应用先严格校验 UTF-8，用原始请求字节的 SHA-256 校验精确重放。
 
 Client（`src/client/organize-*`）：
 
-- `organize-run.js`：React-free 状态机与 apply/undo 编排；apply 先 flush 乐观队列、以 `baseRevision` 作为 plan/commit 基数，只调用一次 `commitStrict`，并在提交后同时校验 `revision === baseRevision + 1` 与内容；服务端 409 返回的冲突 doc 由该校验识别，不写撤销快照、不清计划/锁。
-- `organize-dialog.js`：全屏模态；显示已确认的宿主阶段、计数、用量完整性、重连和终态。关闭/刷新只是停止观察；主动取消运行或丢弃预览需明确确认。
-- `organize-run-observer.js`：只读短轮询发现或跟踪现有任务。丢失 ACK 后，仍持有身份时按 `runId` 查找；只有宿主确认原票据未消费、且当前页面仍持有完整原请求时，才提供原样手动重试。不因轮询或断线自动发 POST。无本地指针时，只能发现宿主已登记、且当前 profile 可发现的任务；若全新浏览器，或存储已清空/不可用，而宿主尚未登记这次开始，也就无法关联其未知 `runId`。
+- 控制器从权威预览或回执恢复同一项任务。它在关闭待处理窗口和应用之前等待编辑保存，用草稿版本处理多窗口冲突。明确确认前不执行模型，断线不会自动重发启动或应用。查到成功回执后强制刷新当前分组文档。
+- 步骤条和进度正文使用同一阶段判断。等待首个状态时四步均待处理。宿主报告 Apply 已开始或结果不明时，预览标为已完成，Apply 为当前阶段。结果读取错误通过状态提示呈现。
+- 整理窗口使用 DialogHost 的移动、缩放、键盘和焦点管理。遮罩和窗口通过 React portal 挂到所属文档的 `body`，继承原侧栏的字号、字体和文字方向，侧栏折叠时仍可操作。首开以 560×600 CSS px 为基线，视口临时缩小时保留用户选择的尺寸。首次说明单独显示，准备页可按标题和工作区筛选会话。筛选下的全选保留其它已选会话，清空影响全部选择。预览里的已跳过会话可恢复。X 和 Escape 的明确停止或放弃确认绑定所见任务、宿主代际和对应版本。
+- `organize-run-observer.js` 用只读短轮询发现或跟踪任务。启动回包丢失时，宿主确认原票据未消费后，持有完整原请求的页面可手动重试。放弃回包不明时，页面在收到新的具名状态、确认方案身份和版本仍匹配后，才提示重试原放弃请求。重试按钮绑定所见方案的授权。已确认的其它方案终态可解除旧等待。轮询和重连只读。有本地指针时可按 `runId` 查询，首次浏览器访问只能发现宿主已登记且当前 profile 可见的任务。
+- 窗口失焦或隐藏时暂停轮询，重新聚焦后发起新的状态读取。宿主任务继续运行。
 - `organize-preview.js`：预览支持勾选/待决定、改目标/改名/换父/合并/跳过；另一个窗口可只读观察。
 - `organize-lock.js`：`localStorage` 编辑锁，5 秒心跳、60 秒过期、token 匹配释放；它不是宿主执行锁，不决定任务是否继续。
-- `organize-undo.js`：只保留一个内存快照（`beforeDoc/beforeRevision/afterRevision`），严格可用条件（同 profile、无乐观写、revision 与 ready 匹配）；撤销是整份 doc 回滚，经 `commitStrict` 且同样做 revision + 内容后置校验。
+- `organize-undo.js`：只保留一个内存快照（`beforeDoc/beforeRevision/afterRevision`），严格可用条件（同 profile、无乐观写、revision 与 ready 匹配）；结果页和菜单共享单飞撤销，经同一严格提交入口恢复整份 doc。准备新任务时仍保留上一轮撤销。页面能凭应用回执匹配自身保存的前置快照时才提供撤销。updater 在排队结束后重验快照身份、profile ID 和 epoch。仅权威成功且通过 revision 与内容校验才显示已撤销，回复不明时提醒检查分组并锁住该快照的再次提交。
 - 入口：`profile-switcher.js` 在 profile 列表之后、footer 之前插入分割线与「智能整理…/撤销上次整理」两行；图标用现有 `bulb`/`restore` 16px 字形；设置卡在 `skill-repair.js` 的 `CONFIG_FIELDS` 新增 `organize` 一行。
 
 纯逻辑在 `src/core/organize-plan.js`、`organize-candidates.js`、`organize-estimate.js`、`organize-reconcile.js`、`organize-apply.js`、`organize-lock.js`、`organize-limits.js`，不依赖 React/DSH/DOM。

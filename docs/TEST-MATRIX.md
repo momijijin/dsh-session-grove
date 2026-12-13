@@ -4,11 +4,157 @@ Status: `0.4.0-beta.67`<br>
 `.67` is the auto-organize (range A) batch: smart organize is **default off**
 and calls only the host `ctx.llm`; the host enumerates ungrouped, non-archived
 and non-subagent sessions without reading a session log, and the client
-previews, applies through **one** `commitStrict`, and can undo the last apply.
+previews the proposed changes before a single host CAS. An authoritative Apply receipt can enable strict Undo when the current page has the matching before document.
+
+## Organizer workflow acceptance (2026-11-28)
+
+- The same **1,334,715-byte** code-evidence tarball was installed in both
+  hosts. It contained 282 files and had SHA-256
+  `F33704DE2C9E73E275055E5BE4C90CF7958C983660D59B82C54E464317D5F0E3`.
+  Build, bundle freshness and syntax, style, release structure, and packaging
+  checks passed. The source, test, and generated file set matched all 348
+  pre-run SHA-256 values after validation. This record was added after packaging.
+- The independent integration reviews passed. Unit and contract tests passed
+  **2112/2112**, and UI runtime tests passed **96/96**. Coverage was
+  **94.54% lines / 89.33% branches / 91.02% functions**. The controller and
+  UI checks covered Apply rejection and separate Result read or compatibility
+  notices. A matching success receipt kept Done, Finish, and eligible Undo
+  available while the next Status was pending or returned 403.
+- The loopback Chromium lifecycle suite passed **47/47**. The long case
+  reached preview in **320.071 s**, retained the run across disconnect and
+  reload, and recorded zero real model calls. All four steps stayed pending
+  during the first run lookup. A named scanning status activated Scan. After
+  restart with a persisted Apply intent, Model output showed Preview as
+  complete and Apply as current.
+- The old-window close tests preserved the mounted rename input and text when
+  the user canceled confirmation. A restart required the matching Ready Result
+  before the protected window could close. Closing and reopening caused zero
+  additional POSTs or group CAS operations, kept the recovery record
+  byte-identical, and restored the saved preview with Apply still protected.
+- Community Desktop and official DeepSeek Harness 0.2.2.0 each passed full
+  `test:isolated` with a narrow matrix of **30/30** and passed `test:ui-browser`
+  in separate disposable homes. At 320 × 180 the installed organizer measured
+  **288 × 153** at **(24, 19)** with pointer, focus, scroll, and close verified.
+  The host menu trigger was obscured at that size. The installed test reopened
+  at 1280 × 900, and the loopback fixture reopened at 320 × 180. The installed
+  organizer smoke sent zero organizer POSTs. The community Japanese locale-pack
+  test and all **23/23** locale and alias switch cases passed in a disposable home.
+
+## Organizer workflow integration evidence (2026-11-28)
+
+This snapshot precedes two review fixes for a draft-version change during
+Apply settlement and a Result notice that persisted into a newer draft.
+
+- The installed code-evidence tarball was **1,333,699 bytes** with 282 files
+  and SHA-256 `566B6B1BA69264FA99DD325404E2BD6969F2F1B45D4436EC0944F655C69EC89B`.
+  Build, bundle freshness and syntax, style, release structure, and packaging
+  checks passed. All 348 source, test, and generated file hashes matched before
+  and after the validation lanes. This record was added after packaging.
+- Unit and contract tests passed **2098/2098**, and UI runtime tests passed
+  **96/96**. Coverage was **94.41% lines / 89.28% branches / 90.89% functions**.
+  The controller and UI tests covered confirmed Apply rejection alongside a
+  Result 403, ongoing Apply alongside a compatibility 409, and late replies
+  from a prior attempt. The settlement snapshots kept actions unavailable
+  until the matching Ready Status and Result made the preview available.
+- The complete loopback Chromium lifecycle suite passed **47/47**. The long
+  case reached preview in **320.578 s**, retained the run across disconnect
+  and reload, and recorded zero real model calls.
+- Community Desktop and official DeepSeek Harness 0.2.2.0 each passed full
+  `test:isolated` with a narrow matrix of **30/30** and passed `test:ui-browser`
+  in separate disposable homes. At 320 × 180, the installed organizer measured
+  **288 × 153** at **(24, 19)** with pointer, focus, scroll, and close verified.
+  The host menu trigger was obscured at that size. The installed test reopened
+  at 1280 × 900, and the loopback Chromium fixture also reopened at 320 × 180.
+  The installed organizer smoke sent zero organizer POSTs.
+- The community Japanese locale-pack test and all **23/23** locale and alias
+  switch cases passed in a disposable home. The switch sweep covered the host
+  header, group dialog and menu, profile controls, and settings.
+
+## Organizer elapsed and focus integration evidence (2026-11-28)
+
+This snapshot includes elapsed time across reload and focus-aware observation.
+The final Draft Retry and anonymous cancellation corrections came later.
+
+- Unit and contract **1976/1976**, UI runtime **81/81**, coverage
+  **93.94% lines / 88.60% branches / 90.49% functions**, and complete
+  loopback Chromium **42/42** passed. The long case reached preview in
+  **321.055 s**. Elapsed time rose from **2 to 10 s** offline, then showed
+  **13 s** after reload and **14 s** in an independent view on the same run.
+  The two views received the same preview. Real model calls were zero.
+- The **1,319,335-byte** code-evidence package SHA-256 was
+  `B2469E88565980419B529199C1CBEB860534C7C2F3731882A6D1BBCCAB115DC3`.
+  Build, freshness, syntax, style, release structure, and pack checks passed.
+  Both isolated host matrices passed **30/30**, and both browser UI tests passed.
+  Community Japanese locale-pack and all locale switches passed **23/23**.
+  Community A+ and the locale sweep passed in fresh homes on retry after a
+  detached confirmation button and an incorrect profile-popover language
+  in their respective first runs.
+
+## Organizer follow-up integration evidence (2026-11-28)
+
+This snapshot precedes the final fixes for draft conflict confirmation,
+run identity handoff, running time, and focus-aware observation.
+
+- Unit and contract tests passed **1939/1939**, and UI runtime tests passed
+  **79/79**. Coverage was **96.02% lines / 89.42% branches / 93.91% functions**.
+  Build, bundle freshness and syntax, style, release structure, and pack dry
+  run passed. The loopback Chromium suite passed **42/42**. The long case took
+  **321.534 s**, kept one run through disconnect and reload, and recorded zero
+  real model calls.
+- Both Community Desktop 0.14.0 and official DeepSeek Harness 0.2.2.0 passed
+  full `test:isolated` in disposable homes using the same **1,314,681-byte**
+  code-evidence pack, SHA-256
+  `E2300623508A7A4C9E2FCDE048265170F20FAB77C8F70A3CCB57E4DACB441A1A`.
+  Each narrow matrix passed **30/30**. At 320 × 180 the organizer measured
+  **288 × 153** at **(24, 19)**, with pointer, focus, scroll, and close verified.
+  The installed host covered the profile trigger at that size. The installed
+  test reopened at 1280 × 900, and the separate Chromium fixture reopened at
+  320 × 180. The installed organizer smoke used GET fixtures and sent zero
+  organizer POSTs.
+- Community browser UI, the Japanese locale pack, and all **23/23** locale
+  switch cases passed. Official browser UI passed on a second fresh home
+  after a groups-view visibility timeout on the first run. These browser
+  runs used the same pack and disposable profiles.
+
+## Organizer recovery and flow stage evidence (2026-11-27)
+
+- The integration run passed **1806/1806** unit and contract tests and
+  **72/72** UI runtime tests. Coverage was **95.98% lines / 89.18% branches /
+  93.80% functions**. Build, bundle freshness and syntax, style, and release
+  structure checks passed. Later changes require another integrated run.
+- The loopback Chromium lifecycle run passed **34/34** with synthetic models.
+  Its long case took **320.760 s** from confirmation to preview, retained the
+  same run across disconnection and reload, and recorded zero real provider
+  calls. The suite also covered cross-process draft recovery, Apply and Undo,
+  and candidate selection across 250 sessions.
+- The community isolated host used a 1,300,625-byte stage pack with SHA-256
+  `4B7BD32A62077ECD5A2FEA6886C1F3B3242150880F1CB1E384EE9F01263BE855`.
+  `test:ui-browser`, `test:locale-pack`, and `test:all-locales` (**23/23**)
+  passed. `test:isolated` failed two fractional-width assertions and one RTL
+  profile-popover placement assertion. The host ran with a disposable profile.
+
+## Earlier organize dialog flow and geometry (.67)
+
+- The earlier dialog-flow build passed **1688/1688** unit and contract tests and **58/58**
+  UI runtime tests. The full Chromium lifecycle suite passed **20/20** on
+  loopback routes with a synthetic provider, including a 321.062 s run that
+  reconnected and retained all 47 candidates. It also checked selection with
+  the candidate scrollbar, background detachment, confirmed discard,
+  strict undo, and frame position across dialog stages.
+- Browser geometry checks covered a fixed footer in RTL, a German completion
+  page resized to 180 px tall, and keyboard and pointer access to the footer
+  when a 350 × 120 viewport requires the dialog to scroll. The preview and
+  model output scroll independently of the footer when the dialog has room.
+- The community DSH `test:isolated` lane passed with the code-evidence tarball
+  `F967AA71104B7A9DA11DAEC5D594CADA521F9693A856729431D82A8D7568BB6D`
+  before this documentation update. The narrow matrix passed 30/30. The
+  installed dialog opened from the profile menu and passed pointer movement,
+  pointer and keyboard resizing, Home, and Escape. The smoke page stubbed
+  organizer GETs and observed zero organizer POSTs.
 
 ## Background organize lifecycle (T6 / 2026-11-19)
 
-Current `.67` gates: **1595** unit/contract, **58** UI runtime, coverage
+T6 evidence-package gates: **1595** unit/contract, **58** UI runtime, coverage
 **95.73–95.74% lines / 87.52% branches / 93.08% functions** (thresholds 92/80/85),
 **542 keys × 19**. Build, bundle freshness/syntax, style, release structure and
 pack dry run pass; `DOC_VERSION` is still 1. Browser lifecycle tests are an
