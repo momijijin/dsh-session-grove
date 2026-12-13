@@ -16,6 +16,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { setTimeout as delay } from 'node:timers/promises'
 import {
   COMMIT_PATH,
   MAX_BODY_BYTES, MAX_ORGANIZE_BODY_BYTES, MAX_ORGANIZE_LOG_FILE_BYTES,
@@ -30,6 +31,7 @@ import {
 import { withManagedStorageWrite } from '../../src/host/managed-storage-fence.js'
 import { createOrganizeEnumerator } from '../../src/host/organize-enumerator.js'
 import { QUICK_SYSTEM_PROMPT } from '../../src/host/organize-llm.js'
+import { registerOrganizeRoutes } from '../../src/host/organize-routes.js'
 import { createOrganizeService } from '../../src/host/organize-service.js'
 import {
   createTestProfileManager, estimateOrganizeRun, getOrganizeRun, makeRequest, makeResponse, makeTempProfileHome,
@@ -334,6 +336,7 @@ const makeMounted = async (options = {}) => {
     connection: Object.hasOwn(options, 'connection') ? options.connection : openConnection(),
     services: host.services,
     organizeEnabled: options.organizeEnabled ?? true,
+    organizeLogDrainTimeoutMs: options.organizeLogDrainTimeoutMs,
     now: () => clock.value,
   })
   return {
@@ -3807,4 +3810,338 @@ test('plan rejects a profileId that is not the active profile', async (t) => {
   assert.equal(res.statusCode, 409)
   assert.equal(json.code, 'organize-stale')
   assert.equal('docRevision' in json, false)
+})
+
+/* ------------------------------------------- teardown organize log drain */
+
+test('graceful disposeAll drains pending organize log writes and writes enqueued during lifecycle dispose', { timeout: 10_000 }, async (t) => {
+  const pullEntered = Promise.withResolvers()
+  const releaseStream = Promise.withResolvers()
+  const dispatchWriteEntered = Promise.withResolvers()
+  const releaseDispatchWrite = Promise.withResolvers()
+  const teardownWriteEntered = Promise.withResolvers()
+  const releaseTeardownWrite = Promise.withResolvers()
+  let disposeStarted = false
+  let heldTeardownWrite = false
+  let heldDispatchWrite = false
+  const host = await makeMounted({
+    sessions: [session()],
+    hostOptions: {
+      llmOptions: {
+        beforeReply: async (streamOptions) => {
+          pullEntered.resolve()
+          await releaseStream.promise
+          if (streamOptions.signal?.aborted) {
+            throw Object.assign(new Error('aborted during dispose'), { name: 'AbortError' })
+          }
+        },
+      },
+    },
+  })
+  const logPath = join(host.temp.storages, ORGANIZE_LOG_FILE_NAME)
+  const asyncAppend = fs.appendFile
+  const appendMock = t.mock.method(fs, 'appendFile', async (path, line, ...args) => {
+    if (path === logPath) {
+      const row = JSON.parse(line)
+      if (row.event === 'dispatch' && !heldDispatchWrite) {
+        heldDispatchWrite = true
+        dispatchWriteEntered.resolve()
+        await releaseDispatchWrite.promise
+      } else if (disposeStarted && row.event === 'attempt-error' && !heldTeardownWrite) {
+        heldTeardownWrite = true
+        teardownWriteEntered.resolve()
+        await releaseTeardownWrite.promise
+      }
+    }
+    return asyncAppend(path, line, ...args)
+  })
+  syncBuiltinESMExports()
+  t.after(async () => {
+    releaseStream.resolve()
+    releaseDispatchWrite.resolve()
+    releaseTeardownWrite.resolve()
+    try {
+      await host.cleanup()
+    } finally {
+      appendMock.mock.restore()
+      syncBuiltinESMExports()
+    }
+  })
+
+  const { input } = await admit(host.mounted, 'dispose-drains-log')
+  assert.equal((await postOrganize(host.mounted, organizePaths.start, input)).res.statusCode, 202)
+  await pullEntered.promise
+  await dispatchWriteEntered.promise
+
+  let disposed = false
+  disposeStarted = true
+  const disposePromise = host.mounted.disposeAll().then((results) => {
+    disposed = true
+    return results
+  })
+  releaseStream.resolve()
+  await delay(40)
+  assert.equal(disposed, false, 'disposeAll must wait for pre-existing pending organize log writes')
+
+  releaseDispatchWrite.resolve()
+  await teardownWriteEntered.promise
+  await delay(40)
+  assert.equal(disposed, false, 'disposeAll must also drain log writes enqueued during lifecycle.dispose')
+
+  releaseTeardownWrite.resolve()
+  await disposePromise
+  assert.equal(host.mounted.mounted.pendingOrganizeLogWrite(), undefined)
+  const rows = (await readFile(logPath, 'utf8')).trim().split('\n').map(JSON.parse)
+  assert.equal(rows.some(({ event, runId }) => event === 'dispatch' && runId === input.runId), true)
+  assert.equal(rows.some(({ event, runId }) => event === 'attempt-error' && runId === input.runId), true)
+})
+
+test('disposeAll preserves false on owner-claim EBUSY exhaustion while draining the dispose io log', { timeout: 10_000 }, async (t) => {
+  const disposeLogEntered = Promise.withResolvers()
+  const releaseDisposeLog = Promise.withResolvers()
+  let blockUnlink = true
+  let cleanupMount
+  const host = await makeMounted({ sessions: [session()] })
+  const logPath = join(host.temp.storages, ORGANIZE_LOG_FILE_NAME)
+  const plan = await runOrganize(host.mounted, { runId: 'dispose-ebusy-drain' })
+  assert.equal(plan.res.statusCode, 200)
+  const [claim] = await claimNames(host)
+  assert.ok(claim)
+  await waitForOrganizeLogIdle(host.mounted.mounted)
+
+  const origUnlink = fs.unlink
+  const unlinkMock = t.mock.method(fs, 'unlink', async (path) => {
+    if (path === join(host.temp.storages, claim) && blockUnlink) {
+      throw Object.assign(new Error('claim locked'), { code: 'EBUSY' })
+    }
+    return origUnlink(path)
+  })
+  const origAppend = fs.appendFile
+  let heldDisposeLog = false
+  const appendMock = t.mock.method(fs, 'appendFile', async (path, line, ...args) => {
+    if (path === logPath) {
+      const row = JSON.parse(line)
+      if (row.event === 'io' && row.operation === 'dispose' && !heldDisposeLog) {
+        heldDisposeLog = true
+        disposeLogEntered.resolve()
+        await releaseDisposeLog.promise
+      }
+    }
+    return origAppend(path, line, ...args)
+  })
+  syncBuiltinESMExports()
+  t.after(async () => {
+    blockUnlink = false
+    releaseDisposeLog.resolve()
+    unlinkMock.mock.restore()
+    appendMock.mock.restore()
+    syncBuiltinESMExports()
+    try {
+      cleanupMount = await remount(host)
+      await getOrganizeRun(cleanupMount, organizePaths.status, { profileId: 'default' })
+      await cleanupMount.cleanup()
+    } finally {
+      await host.cleanup()
+    }
+  })
+
+  let settled = false
+  const disposePromise = host.mounted.disposeAll().then((results) => {
+    settled = true
+    return results
+  })
+  await disposeLogEntered.promise
+  await delay(40)
+  assert.equal(settled, false, 'disposeAll must wait for the dispose io diagnostic log before settling')
+
+  releaseDisposeLog.resolve()
+  const results = await disposePromise
+  assert.equal(results.includes(false), true, 'EBUSY claim retry exhaustion must still resolve to false without throwing')
+  assert.equal(host.mounted.mounted.pendingOrganizeLogWrite(), undefined)
+  const rows = (await readFile(logPath, 'utf8')).trim().split('\n').map(JSON.parse)
+  assert.equal(
+    rows.some(({ event, operation, code }) => event === 'io' && operation === 'dispose' && code === 'organize-run-io'),
+    true,
+    'dispose io diagnostic row must already be flushed on disk when disposeAll resolves',
+  )
+})
+
+test('registerOrganizeRoutes awaits flushLog and propagates a lifecycle.dispose rejection unchanged', { timeout: 10_000 }, async (t) => {
+  const home = await makeTempProfileHome()
+  const profileManager = createTestProfileManager(home)
+  await profileManager.storeFor('default').commit(0, { version: 1, groups: [], ungrouped: [] })
+  const { services } = makeServices({ sessions: [session()] })
+  const routes = new Map()
+  const effectDisposers = []
+  const expectedError = new Error('forced dispose rejection')
+  let throwOnDisposeLog = true
+  let blockUnlink = true
+  let flushCalls = 0
+  const flushEntered = Promise.withResolvers()
+  const releaseFlush = Promise.withResolvers()
+
+  registerOrganizeRoutes({
+    register: (path, handler) => {
+      routes.set(path, handler)
+      return path
+    },
+    profileManager,
+    storageDir: home.storageDir,
+    getService: (name) => services[name] ?? null,
+    organizeEnabled: true,
+    fenceDenied: () => false,
+    effect: (body) => {
+      const disposer = body()
+      effectDisposers.push(disposer)
+      return disposer
+    },
+    now: () => NOW,
+    log: (event) => {
+      if (throwOnDisposeLog && event?.event === 'io' && event?.operation === 'dispose') {
+        throw expectedError
+      }
+    },
+    flushLog: async () => {
+      flushCalls += 1
+      flushEntered.resolve()
+      await releaseFlush.promise
+    },
+  })
+
+  const statusHandler = routes.get(organizePaths.status)
+  const statusRes = makeResponse()
+  await statusHandler(
+    makeRequest({ url: `${organizePaths.status}?protocol=background-v2&profileId=default` }),
+    statusRes,
+  )
+  assert.equal(statusRes.statusCode, 200)
+  const [claim] = (await readdir(home.storageDir)).filter((name) => name.startsWith('organize-run-claim-'))
+  assert.ok(claim)
+
+  const origUnlink = fs.unlink
+  const unlinkMock = t.mock.method(fs, 'unlink', async (path) => {
+    if (path === join(home.storageDir, claim) && blockUnlink) {
+      throw Object.assign(new Error('claim locked'), { code: 'EBUSY' })
+    }
+    return origUnlink(path)
+  })
+  syncBuiltinESMExports()
+  t.after(async () => {
+    blockUnlink = false
+    throwOnDisposeLog = false
+    releaseFlush.resolve()
+    unlinkMock.mock.restore()
+    syncBuiltinESMExports()
+    try {
+      await effectDisposers[0]?.()
+    } finally {
+      await home.cleanup()
+    }
+  })
+
+  let settled = false
+  const pending = effectDisposers[0]()
+  const settledPromise = pending.then(
+    () => { settled = true },
+    () => { settled = true },
+  )
+  await Promise.race([flushEntered.promise, settledPromise])
+  assert.equal(flushCalls, 1, 'flushLog must run even when lifecycle.dispose rejects')
+  await delay(30)
+  assert.equal(settled, false, 'disposer must await flushLog before rejecting')
+  releaseFlush.resolve()
+  await assert.rejects(() => pending, (error) => error === expectedError)
+  assert.equal(flushCalls, 1)
+})
+
+test('wedged appendFile during teardown respects organizeLogDrainTimeoutMs and releases cleanly later', { timeout: 10_000 }, async (t) => {
+  const writeEntered = Promise.withResolvers()
+  const releaseWrite = Promise.withResolvers()
+  const unhandled = []
+  const onUnhandled = (reason) => unhandled.push(reason)
+  process.on('unhandledRejection', onUnhandled)
+
+  const host = await mountRoutes({
+    connection: openConnection(),
+    organizeEnabled: false,
+    organizeLogDrainTimeoutMs: 60,
+  })
+  const logPath = join(host.storages, ORGANIZE_LOG_FILE_NAME)
+  const origAppend = fs.appendFile
+  let held = false
+  const appendMock = t.mock.method(fs, 'appendFile', async (path, line, ...args) => {
+    if (path === logPath && !held) {
+      held = true
+      writeEntered.resolve()
+      await releaseWrite.promise
+    }
+    return origAppend(path, line, ...args)
+  })
+  syncBuiltinESMExports()
+  t.after(async () => {
+    releaseWrite.resolve()
+    process.off('unhandledRejection', onUnhandled)
+    try {
+      await host.cleanup()
+    } finally {
+      appendMock.mock.restore()
+      syncBuiltinESMExports()
+    }
+  })
+
+  assert.equal((await get(host, ORGANIZE_STATUS_PATH)).res.statusCode, 403)
+  await writeEntered.promise
+
+  const startedAt = performance.now()
+  await host.disposeAll()
+  const elapsedMs = performance.now() - startedAt
+  assert.equal(elapsedMs >= 40, true, `disposeAll should wait for organizeLogDrainTimeoutMs (got ${String(elapsedMs)}ms)`)
+  assert.equal(elapsedMs < 1000, true, `disposeAll must not hang past bounded timeout (got ${String(elapsedMs)}ms)`)
+  assert.ok(host.mounted.pendingOrganizeLogWrite() instanceof Promise, 'wedged write is still tracked until released')
+
+  releaseWrite.resolve()
+  await waitForOrganizeLogIdle(host.mounted)
+  assert.equal(host.mounted.pendingOrganizeLogWrite(), undefined)
+  const rows = (await readFile(logPath, 'utf8')).trim().split('\n').map(JSON.parse)
+  assert.equal(rows.some(({ event, status }) => event === 'capability' && status === 403), true)
+  await delay(20)
+  assert.deepEqual(unhandled, [])
+})
+
+test('organizeStorageDir === null drains as an immediate no-op during disposeAll', { timeout: 10_000 }, async (t) => {
+  const syntheticStore = {
+    load: async () => ({ kind: 'empty', revision: 0, doc: { version: 1, groups: [], ungrouped: [] } }),
+    peek: async () => ({ kind: 'missing' }),
+    commit: async () => ({ kind: 'conflict', revision: 0, doc: { version: 1, groups: [], ungrouped: [] } }),
+  }
+  const origAppend = fs.appendFile
+  let appends = 0
+  const appendMock = t.mock.method(fs, 'appendFile', async (...args) => {
+    appends += 1
+    return origAppend(...args)
+  })
+  syncBuiltinESMExports()
+  const host = await mountRoutes({
+    store: syntheticStore,
+    diagnosticsFilePath: null,
+    connection: openConnection(),
+    organizeEnabled: false,
+    organizeLogDrainTimeoutMs: 5000,
+  })
+  t.after(async () => {
+    try {
+      await host.cleanup()
+    } finally {
+      appendMock.mock.restore()
+      syncBuiltinESMExports()
+    }
+  })
+
+  assert.equal((await get(host, ORGANIZE_STATUS_PATH)).res.statusCode, 403)
+  assert.equal(host.mounted.pendingOrganizeLogWrite(), undefined)
+  const startedAt = performance.now()
+  await host.disposeAll()
+  const elapsedMs = performance.now() - startedAt
+  assert.equal(elapsedMs < 500, true, `null storageDir drain must return immediately (got ${String(elapsedMs)}ms)`)
+  assert.equal(appends, 0)
 })

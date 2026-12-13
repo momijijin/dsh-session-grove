@@ -272,6 +272,7 @@ export const mountRoutes = async (options = {}, register = registerRoutes) => {
     controlDestructiveEnabled: options.controlDestructiveEnabled,
     controlSessionsEnabled: options.controlSessionsEnabled,
     organizeEnabled: options.organizeEnabled,
+    organizeLogDrainTimeoutMs: options.organizeLogDrainTimeoutMs,
     now: options.now,
     controlToken: options.controlToken,
     skillDshHome: options.skillDshHome,

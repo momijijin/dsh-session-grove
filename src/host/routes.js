@@ -77,6 +77,35 @@ const parsePerfBody = (body) => {
 // Keep per-file write tails across route mounts and module re-evaluations.
 const organizeLogWriteRegistry = Symbol.for('dsh-session-grove.organize-log-writes.v1')
 const organizeLogWrites = (globalThis[organizeLogWriteRegistry] ??= new Map())
+const DEFAULT_ORGANIZE_LOG_DRAIN_TIMEOUT_MS = 2000
+
+const normalizeOrganizeLogDrainTimeout = (timeoutMs) =>
+  typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? timeoutMs
+    : DEFAULT_ORGANIZE_LOG_DRAIN_TIMEOUT_MS
+
+const drainOrganizeLog = async (key, timeoutMs = DEFAULT_ORGANIZE_LOG_DRAIN_TIMEOUT_MS) => {
+  if (key === null || organizeLogWrites.get(key) === undefined) return
+  const boundMs = normalizeOrganizeLogDrainTimeout(timeoutMs)
+  const timedOut = Symbol('timeout')
+  let timer
+  const timeoutPromise = new Promise((resolveTimeout) => {
+    timer = setTimeout(() => resolveTimeout(timedOut), boundMs)
+    timer.unref?.()
+  })
+  try {
+    while (true) {
+      const pending = organizeLogWrites.get(key)
+      if (pending === undefined) break
+      const outcome = await Promise.race([pending, timeoutPromise])
+      if (outcome === timedOut) break
+    }
+  } catch {
+    /* local logging drain must never reject teardown */
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 const organizeLogKeyFor = (filePath) => {
   if (filePath === null) return null
@@ -140,6 +169,7 @@ export const registerRoutes = (ctx, store, options = {}) => {
   const organizeStorageDir = profileManager.storageDir ?? (diagnosticsFilePath === null ? null : dirname(diagnosticsFilePath))
   const organizeLogFilePath = organizeStorageDir === null ? null : resolve(organizeStorageDir, ORGANIZE_LOG_FILE_NAME)
   const organizeLogKey = organizeLogKeyFor(organizeLogFilePath)
+  const organizeLogDrainTimeoutMs = normalizeOrganizeLogDrainTimeout(options.organizeLogDrainTimeoutMs)
   const appendOrganizeLog = (event) => {
     if (organizeLogFilePath === null) return
     try {
@@ -691,6 +721,7 @@ export const registerRoutes = (ctx, store, options = {}) => {
     effect: (body, label) => ctx.effect(body, label),
     now,
     log: appendOrganizeLog,
+    flushLog: () => drainOrganizeLog(organizeLogKey, organizeLogDrainTimeoutMs),
     publishChange,
   })
 

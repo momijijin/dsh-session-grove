@@ -265,6 +265,7 @@ export const registerOrganizeRoutes = ({
   now,
   publishChange,
   log = () => {},
+  flushLog = () => {},
 } = {}) => {
   const enabled = () =>
     typeof organizeEnabled === 'function' ? organizeEnabled() === true : organizeEnabled === true
@@ -325,7 +326,10 @@ export const registerOrganizeRoutes = ({
   effect?.(() => () => {
     const stopped = lifecycle.dispose()
     service.dispose()
-    return stopped
+    return Promise.resolve(stopped).then(
+      async (value) => { await flushLog(); return value },
+      async (error) => { await flushLog(); throw error },
+    )
   }, 'dsh-session-grove: dispose organize lifecycle')
 
   const sendDisabled = (res) => {
