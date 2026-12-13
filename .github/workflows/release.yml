@@ -43,6 +43,7 @@ jobs:
       - name: Verify release
         run: |
           npm audit --omit=dev --audit-level=high
+          node scripts/qa/check-bundled-audit.mjs
           npm run check:style
           npm test
           npm run build

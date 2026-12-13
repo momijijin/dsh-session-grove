@@ -38,11 +38,17 @@ jobs:
 
       # Runtime dependencies are audited explicitly: `npm ci` keeps
       # `--no-audit` above so install stays offline-friendly and the audit is a
-      # visible, separate gate (high/critical only). Dev dependencies are out of
-      # scope because they never ship with the plugin bundle.
+      # visible, separate gate (high/critical only). `react-dom` stays in
+      # `devDependencies` (not installed at host plugin install time), while its
+      # lightweight `createPortal` production entry is bundled into `lib/client.js`
+      # and audited separately by `scripts/qa/check-bundled-audit.mjs`.
       - name: Production dependency audit
         if: matrix.os == 'ubuntu-24.04'
         run: npm audit --omit=dev --audit-level=high
+
+      - name: Bundled client dependency audit
+        if: matrix.os == 'ubuntu-24.04'
+        run: node scripts/qa/check-bundled-audit.mjs
 
       - name: Style check
         run: npm run check:style
