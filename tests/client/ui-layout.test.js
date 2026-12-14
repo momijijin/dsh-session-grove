@@ -366,7 +366,7 @@ test('0.4.0-beta.62 view options expose both archive tri-states and keep the pop
 test('0.4.0-beta.62 archived group rows expose structure state, lock drag and the plus', () => {
   assert.match(componentRows, /const effectiveArchived = node\.effectiveArchived === true/)
   assert.match(componentRows, /const pathOnly = node\.pathOnly === true/)
-  assert.match(componentRows, /const containsArchived = !effectiveArchived && hasArchivedDescendant\(store\.doc, group\.id\)/)
+  assert.match(componentRows, /const containsArchived =\s*!effectiveArchived &&[\s\S]*hasArchivedDescendant\(store\.doc, group\.id\)/)
   // Both the container wrapper and the group header row carry the triple state.
   assert.equal((componentRows.match(/'data-archived': effectiveArchived/g) ?? []).length, 2)
   assert.equal((componentRows.match(/'data-path-only': pathOnly/g) ?? []).length, 2)

@@ -360,12 +360,14 @@ const sessionVisible = (row, id, archivedSet, filter, currentSessionId) => {
   return true
 }
 
-const sessionNode = (row, archivedSet, statuses, workspaces, subagentCounts) => {
+const EMPTY_GROUPS = Object.freeze([])
+
+const sessionNode = (row, archivedSet, statuses, workspaceBySessionId, subagentCounts) => {
   const projected = typeof subagentCounts?.get === 'function' ? subagentCounts.get(row.id) : 0
   return {
     kind: 'session',
     session: row,
-    workspace: workspaceOfSession(workspaces, row.id),
+    workspace: workspaceBySessionId.get(row.id) ?? null,
     archived: archivedSet.has(row.id),
     status: typeof statuses?.get === 'function' ? statuses.get(row.id) ?? null : null,
     runningSubagentCount: Number.isInteger(projected) && projected > 0 ? projected : 0,
@@ -382,7 +384,15 @@ export const buildRenderTree = (doc, sessionsById = {}, workspaces = [], options
   const sessions = isObject(sessionsById) ? sessionsById : {}
   const sessionOf = (id) => (Object.hasOwn(sessions, id) ? sessions[id] : undefined)
   const visible = (id) => sessionVisible(sessionOf(id), id, archivedSet, filter, currentSessionId)
-  const makeSession = (id) => sessionNode(sessionOf(id), archivedSet, statuses, workspaces, subagentCounts)
+
+  const workspaceBySessionId = new Map()
+  for (const workspace of Array.isArray(workspaces) ? workspaces : []) {
+    if (!Array.isArray(workspace?.sessionIds)) continue
+    for (const sessionId of workspace.sessionIds) {
+      if (!workspaceBySessionId.has(sessionId)) workspaceBySessionId.set(sessionId, workspace)
+    }
+  }
+  const makeSession = (id) => sessionNode(sessionOf(id), archivedSet, statuses, workspaceBySessionId, subagentCounts)
 
   // Group filtering owns the tree shape; the session tri-state only applies
   // inside groups that survive it (spec §4.2/§4.3). One shared projection feeds
@@ -392,18 +402,52 @@ export const buildRenderTree = (doc, sessionsById = {}, workspaces = [], options
 
   // `assigned` must come from the complete doc, before any pruning: a session
   // owned by a hidden group must never surface as derived ungrouped.
+  // Pre-index parent -> children in the same O(N + G) pass.
   const assigned = new Set()
-  for (const group of doc.groups) for (const id of group.sessionIds) assigned.add(id)
+  const childrenByParentId = new Map()
+  for (const group of doc.groups) {
+    let siblings = childrenByParentId.get(group.parentId)
+    if (siblings === undefined) {
+      siblings = []
+      childrenByParentId.set(group.parentId, siblings)
+    }
+    siblings.push(group)
+    for (const id of group.sessionIds) assigned.add(id)
+  }
+  const childrenOfParent = (parentId) => childrenByParentId.get(parentId) ?? EMPTY_GROUPS
 
-  // Derived archive state is computed once on the way down (spec §11): the
-  // nearest own-archived ancestor is inherited, so no node re-walks the doc.
-  const groupNode = (group, inheritedArchivedBy = null) => {
+  // Bottom-up `hasArchivedDescendant` over the complete unpruned doc (O(G)),
+  // so live ancestors under `hidden` still know a frozen subtree sits below.
+  const hasArchivedDescendantMemo = new Map()
+  const visitingArchived = new Set()
+  const computeHasArchivedDescendant = (groupId) => {
+    if (hasArchivedDescendantMemo.has(groupId)) return hasArchivedDescendantMemo.get(groupId)
+    if (visitingArchived.has(groupId)) return false
+    visitingArchived.add(groupId)
+    let found = false
+    for (const child of childrenOfParent(groupId)) {
+      if (visibility.full.has(child.id) || computeHasArchivedDescendant(child.id)) {
+        found = true
+        break
+      }
+    }
+    visitingArchived.delete(groupId)
+    hasArchivedDescendantMemo.set(groupId, found)
+    return found
+  }
+
+  // Derived archive state and group paths are computed once on the way down
+  // (spec §11): the nearest own-archived ancestor is inherited, so no node
+  // re-walks the doc.
+  const groupNode = (group, inheritedArchivedBy = null, parentPath = null) => {
     const ownArchived = isOwnArchived(group)
     const archivedBy = ownArchived ? group.id : inheritedArchivedBy
     const pathOnly = visibility.path.has(group.id)
-    const childGroups = childrenOf(doc, group.id)
+    const nameText = String(group.name ?? '')
+    const path = parentPath === null ? nameText : `${parentPath} / ${nameText}`
+    const childGroups = childrenOfParent(group.id)
       .filter(renderable)
-      .map((child) => groupNode(child, archivedBy))
+      .map((child) => groupNode(child, archivedBy, path))
     const groupSessions = visibility.sessionGroups.has(group.id)
       ? group.sessionIds.filter(visible).map(makeSession)
       : []
@@ -411,17 +455,19 @@ export const buildRenderTree = (doc, sessionsById = {}, workspaces = [], options
     return {
       kind: 'group',
       group,
+      path,
       children: [...childGroups, ...groupSessions],
       effectiveArchived: archivedBy !== null,
       ownArchived,
       archivedBy,
+      hasArchivedDescendant: computeHasArchivedDescendant(group.id),
       pathOnly,
       visibleCount,
       emptyVisible: visibleCount === 0,
     }
   }
 
-  const groups = childrenOf(doc, null).filter(renderable).map((group) => groupNode(group))
+  const groups = childrenOfParent(null).filter(renderable).map((group) => groupNode(group))
   const stored = visibility.ungroupedVisible ? doc.ungrouped.filter((id) => !assigned.has(id) && visible(id)) : []
   const storedSet = new Set(stored)
   const derived = visibility.ungroupedVisible

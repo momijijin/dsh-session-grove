@@ -229,7 +229,7 @@ const GroupDropSlot = ({ parentId, beforeGroupId, store, handlers }) => {
   )
 }
 
-const GroupNode = ({ node, depth, props, handlers, store }) => {
+const GroupNodeImpl = ({ node, depth, props, handlers, store }) => {
   perfRender('GroupNode')
   diagRender('GroupNode')
   const group = node.group
@@ -246,11 +246,16 @@ const GroupNode = ({ node, depth, props, handlers, store }) => {
   const childGroups = node.children.filter((child) => child.kind === 'group')
   // 0.4.0-beta.62 §5.6/N12: `data-archived` is the effective flag, while
   // `data-contains-archived` only marks a live ancestor of an archived subtree.
-  // `hasArchivedDescendant` is needed because the render tree prunes the frozen
-  // descendants under `hidden`; the doc is the only complete source.
+  // `buildRenderTree` precomputes `hasArchivedDescendant` over the complete doc;
+  // synthetic test nodes fall back to `hasArchivedDescendant(store.doc, id)`.
   const effectiveArchived = node.effectiveArchived === true
   const pathOnly = node.pathOnly === true
-  const containsArchived = !effectiveArchived && hasArchivedDescendant(store.doc, group.id)
+  const containsArchived =
+    !effectiveArchived &&
+    (typeof node.hasArchivedDescendant === 'boolean'
+      ? node.hasArchivedDescendant
+      : hasArchivedDescendant(store.doc, group.id))
+  const path = typeof node.path === 'string' ? node.path : groupPath(store.doc, group.id)
   const archiveReason = effectiveArchived
     ? rt()?.t(GROUP_ROW_KEYS.archivedLocked)
     : containsArchived
@@ -432,7 +437,7 @@ const GroupNode = ({ node, depth, props, handlers, store }) => {
         'data-drop-kind': isAppendTarget ? 'group-append' : headerKind ?? '',
         'data-drop-forbidden': isForbidden ? 'true' : 'false',
         'data-dragging': dragging ? 'true' : 'false',
-        title: archiveReason === null ? groupPath(store.doc, group.id) : `${groupPath(store.doc, group.id)} · ${archiveReason}`,
+        title: archiveReason === null ? path : `${path} · ${archiveReason}`,
         onClick: () => handlers.onGroupClick(group.id),
         onContextMenu: (event) => handlers.onGroupContextMenu(event, group, menuMeta),
         onPointerDown: (event) => handlers.onGroupPointerDown(event, group),
@@ -517,6 +522,32 @@ const GroupNode = ({ node, depth, props, handlers, store }) => {
     !expanded && appendPlaceholder ? appendPlaceholder : null
   )
 }
+
+const groupNodePropsEqual = (prev, next) => {
+  if (prev.node !== next.node) return false
+  if (prev.depth !== next.depth) return false
+  const a = prev.store
+  const b = next.store
+  if (a === b) return true
+  if (!a || !b) return false
+  if ((a.localeRevision ?? 0) !== (b.localeRevision ?? 0)) return false
+  if (a.dropTarget !== b.dropTarget) return false
+  if (a.draggedGroupId !== b.draggedGroupId) return false
+  const id = next.node.group.id
+  const prevExpanded = isExpanded(a.collapsed, id)
+  const nextExpanded = isExpanded(b.collapsed, id)
+  if (prevExpanded !== nextExpanded) return false
+  if (nextExpanded) {
+    if (a.collapsed !== b.collapsed) return false
+    if (a.currentSessionId !== b.currentSessionId) return false
+  }
+  if (typeof next.node.path !== 'string' || typeof next.node.hasArchivedDescendant !== 'boolean') {
+    if (a.doc !== b.doc) return false
+  }
+  return true
+}
+
+const GroupNode = memo(GroupNodeImpl, groupNodePropsEqual)
 
 // ---------------------------------------------------------------------------
 

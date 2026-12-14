@@ -4,6 +4,43 @@
  * UI only calls the translator function that wraps this module.
  */
 import { FALLBACK_LANGUAGE, en } from './resources.js'
+import { normalizeLocaleId } from './locale-id.js'
+
+const PLURAL_RULES_CACHE_MAX = 32
+const pluralRulesCache = new Map()
+
+const setBounded = (cache, key, value) => {
+  if (cache.size >= PLURAL_RULES_CACHE_MAX) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  cache.set(key, value)
+}
+
+const pluralRulesFor = (localeId) => {
+  const key = normalizeLocaleId(localeId) || FALLBACK_LANGUAGE
+  const cached = pluralRulesCache.get(key)
+  if (cached !== undefined) return cached
+  try {
+    const rules = new Intl.PluralRules(key)
+    setBounded(pluralRulesCache, key, rules)
+    return rules
+  } catch {
+    const fallbackCached = pluralRulesCache.get(FALLBACK_LANGUAGE)
+    if (fallbackCached !== undefined) {
+      setBounded(pluralRulesCache, key, fallbackCached)
+      return fallbackCached
+    }
+    try {
+      const rules = new Intl.PluralRules(FALLBACK_LANGUAGE)
+      setBounded(pluralRulesCache, FALLBACK_LANGUAGE, rules)
+      if (key !== FALLBACK_LANGUAGE) setBounded(pluralRulesCache, key, rules)
+      return rules
+    } catch {
+      return null
+    }
+  }
+}
 
 /**
  * Resolve a string or plural template for the active locale. Plural templates
@@ -20,16 +57,13 @@ export const selectPluralTemplate = (template, localeId, params) => {
   const count = Number(params?.n)
   const fallback = template.other ?? template.one ?? Object.values(template)[0]
   if (!Number.isFinite(count)) return fallback
+  const rules = pluralRulesFor(localeId)
+  if (!rules) return fallback
   try {
-    const category = new Intl.PluralRules(localeId || FALLBACK_LANGUAGE).select(count)
+    const category = rules.select(count)
     return template[category] ?? fallback
   } catch {
-    try {
-      const category = new Intl.PluralRules(FALLBACK_LANGUAGE).select(count)
-      return template[category] ?? fallback
-    } catch {
-      return fallback
-    }
+    return fallback
   }
 }
 

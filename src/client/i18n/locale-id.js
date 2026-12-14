@@ -29,6 +29,8 @@ export const baseLanguage = (localeId) => {
 }
 
 const REGION_SCRIPTS = Object.freeze({ tw: 'hant', hk: 'hant', mo: 'hant', cn: 'hans', sg: 'hans', my: 'hans' })
+const CANDIDATES_CACHE_MAX = 32
+const candidatesCache = new Map()
 
 /**
  * Ordered dictionary candidates for a locale id: exact id, explicit script,
@@ -41,6 +43,10 @@ const REGION_SCRIPTS = Object.freeze({ tw: 'hant', hk: 'hant', mo: 'hant', cn: '
 export const localeCandidates = (localeId) => {
   const normalized = normalizeLocaleId(localeId)
   if (normalized === '') return []
+  const hasMaximize = typeof Intl?.Locale?.prototype?.maximize === 'function'
+  const cacheKey = `${hasMaximize ? '1' : '0'}:${normalized}`
+  const cached = candidatesCache.get(cacheKey)
+  if (cached !== undefined) return cached
   const parts = normalized.split('-')
   const language = parts[0]
   const candidates = [normalized]
@@ -55,7 +61,13 @@ export const localeCandidates = (localeId) => {
   const region = parts.slice(1).find((part) => /^[a-z]{2}$/.test(part))
   if (region && REGION_SCRIPTS[region]) candidates.push(`${language}-${REGION_SCRIPTS[region]}`)
   candidates.push(language)
-  return [...new Set(candidates)]
+  const resolved = Object.freeze([...new Set(candidates)])
+  if (candidatesCache.size >= CANDIDATES_CACHE_MAX) {
+    const oldest = candidatesCache.keys().next().value
+    if (oldest !== undefined) candidatesCache.delete(oldest)
+  }
+  candidatesCache.set(cacheKey, resolved)
+  return resolved
 }
 
 /**

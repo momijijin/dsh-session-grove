@@ -11,6 +11,7 @@ import {
 } from '../../src/core/organize-limits.js'
 import { isOrganizeRunSnapshot } from '../../src/client/api.js'
 import { createOrganizeLlm, SUMMARY_SYSTEM_PROMPT } from '../../src/host/organize-llm.js'
+import { createOrganizeEnumerator } from '../../src/host/organize-enumerator.js'
 import { createOrganizeRunCoordinator } from '../../src/host/organize-run-coordinator.js'
 import { projectOrganizeEvent } from '../../src/host/organize-run-diagnostics.js'
 import { createOrganizeService } from '../../src/host/organize-service.js'
@@ -1087,4 +1088,127 @@ test('coordinator progressFor preserves inFlight on usage/partial updates, clear
     record: { planId: 'plan-if', profileId: 'p1', docRevision: 1 },
   })
   await workerTask
+})
+
+/* ------------------------------------------- enumerator coldStat concurrency */
+
+test('organize-enumerator runs coldStatOf concurrently (1 < peak <= 16), preserves order, respects archived subtrees and signal abort', async () => {
+  const count = 24
+  const records = [
+    ...Array.from({ length: count }, (_, index) => ({
+      header: { id: `c-${index}`, cwd: `/workspace/p${index % 3}`, origin: 'user', createdAt: NOW - index * 1000 },
+      live: false,
+    })),
+    // Grouped session inside a nested archived child group must be excluded via precomputed effectiveArchivedSet.
+    {
+      header: { id: 'frozen-child-session', cwd: '/workspace/p0', origin: 'user', createdAt: NOW - 99_000 },
+      live: false,
+    },
+  ]
+  const doc = {
+    version: 1,
+    revision: 3,
+    groups: [
+      { id: 'g-arch-root', name: 'Frozen Root', icon: 'folder', color: 'blue', parentId: null, sessionIds: [], archived: true },
+      { id: 'g-arch-child', name: 'Frozen Child', icon: 'folder', color: 'blue', parentId: 'g-arch-root', sessionIds: ['frozen-child-session'] },
+    ],
+    ungrouped: [],
+  }
+
+  let active = 0
+  let peak = 0
+  let released = false
+  const gates = new Map(Array.from({ length: count }, (_, index) => [`c-${index}`, Promise.withResolvers()]))
+
+  const makeServices = (statImpl) => ({
+    sessionQuery: { listSessions: async () => records },
+    sessions: { get: () => null },
+    sessionProjections: {
+      getProjections: () => undefined,
+      getProjectionsFromCache: ({ id }) => ({
+        values: {
+          title: `Cold ${id}`,
+          turnOutline: { turns: [{ turn: 1, seq: 1, prompt: `prompt ${id}`, response: `resp ${id}` }] },
+          sessionStats: { turns: 2, steps: 4 },
+          sessionListMetadata: { blank: false, lastPromptAt: NOW - 500 },
+        },
+      }),
+    },
+    sessionPersistence: { stat: statImpl },
+    workspaceRegistry: { archivedSessionIds: [] },
+    agents: { get: () => null },
+  })
+
+  const profileManager = {
+    activeId: () => 'default',
+    peekFor: async () => ({ kind: 'ok', doc, revision: 3 }),
+  }
+
+  // 1. Concurrency > 1 && <= 16 + out-of-order completion still yields exact input order.
+  const orderedServices = makeServices(async (sessionId) => {
+    active += 1
+    peak = Math.max(peak, active)
+    if (!released && active === 16) {
+      released = true
+      // Release in reverse order so higher indices complete before index 0.
+      for (let i = count - 1; i >= 0; i -= 1) gates.get(`c-${i}`).resolve()
+    }
+    try {
+      await gates.get(sessionId).promise
+      return { revision: 1, sizeBytes: 128 }
+    } finally {
+      active -= 1
+    }
+  })
+  const enumerator = createOrganizeEnumerator({
+    profileManager,
+    getService: (name) => orderedServices[name] ?? null,
+  })
+  const result = await enumerator.enumerate({
+    probe: { available: true, reason: null, model: MODEL },
+    includeGrouped: true,
+  })
+  assert.equal(result.available, true)
+  assert.ok(peak > 1 && peak <= 16, `expected 1 < coldStat peak <= 16, got ${peak}`)
+  assert.equal(peak, 16)
+  assert.equal(active, 0)
+  assert.deepEqual(
+    result.candidates.map((candidate) => candidate.id),
+    Array.from({ length: count }, (_, index) => `c-${index}`),
+    'candidate order must match records order regardless of coldStat completion order',
+  )
+  assert.equal(result.all.get('frozen-child-session')?.sourceGroupArchived, true)
+  assert.equal(result.counts.excluded, 1)
+
+  // 2. External AbortSignal stops queued coldStatOf calls and rejects with the caller abort reason.
+  const controller = new AbortController()
+  const abortError = new DOMException('cancelled-enum', 'AbortError')
+  let startedCalls = 0
+  let receivedAbortedSignal = 0
+  const firstEntered = Promise.withResolvers()
+  const abortServices = makeServices(async (_sessionId, options) => {
+    startedCalls += 1
+    if (startedCalls === 16) firstEntered.resolve()
+    await new Promise((resolve, reject) => {
+      const onAbort = () => {
+        receivedAbortedSignal += 1
+        reject(options?.signal?.reason ?? abortError)
+      }
+      if (options?.signal?.aborted) onAbort()
+      else options?.signal?.addEventListener('abort', onAbort, { once: true })
+    })
+  })
+  const abortEnumerator = createOrganizeEnumerator({
+    profileManager,
+    getService: (name) => abortServices[name] ?? null,
+  })
+  const abortedRun = abortEnumerator.enumerate({
+    probe: { available: true, reason: null, model: MODEL },
+    signal: controller.signal,
+  })
+  await firstEntered.promise
+  controller.abort(abortError)
+  await assert.rejects(abortedRun, (error) => error === abortError)
+  assert.equal(startedCalls, 16, 'queued coldStat jobs beyond concurrency 16 must not start after abort')
+  assert.equal(receivedAbortedSignal, 16, 'all in-flight coldStat workers must observe abort')
 })
