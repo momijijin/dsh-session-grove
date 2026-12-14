@@ -7,22 +7,25 @@
 ## Maintainer documentation
 
 Use these for the current `0.4.0-beta.68` codebase (`feature/fix-68-host-i18n-refactor`
-— host onion hardening, bundled 19-locale single-file `lib/client.js`, and
-core/test refactoring; latest local release boundary: `v0.4.0-beta.67`,
+— Phase 1 host onion hardening & synchronous 19-locale single-file `lib/client.js`
+plus Phase 2 hardening H1–H7; latest local release boundary: `v0.4.0-beta.67`,
 2026-12-14; latest remote published release: `v0.4.0-beta.66`, 2026-11-16).
 Highlights in `.68`: `peerDependencies["@deepseek-ai/dsh-home-paths"]` widened to
 `>=0.2.1-rc.2 <0.4.0` for Official DeepSeek Harness `0.3.0-rc.1`; pure `dsh-0.3`
 fence/projection, same-generation `fence`/`routeAuth` in `dsh-selector.js`,
-shared `serviceOf`/`HOST_DOCTOR_SERVICES`/`session-control.js`; all 19
-dictionaries (**623 keys × 19**) synchronously bundled into `lib/client.js`
-(zero `require.async`, 17 obsolete `lib/client.locale-*.js` removed) with
-adapter-pure `src/adapters/client-locale-port.js`, `ctx.inject(['locale'])`,
-conflict-safe registration, `<html lang>` `MutationObserver`, and live UI
-reactivity across Settings (`SkillRepairCard`/`DocsCard`), Workspace chrome, and
-`FlatFallback`; pure organize core extractions (`organize-prompt.js`,
-`organize-reply.js`, `organize-preview-model.js`, `organize-dialog-state.js`),
-shared `organize-pool.js`, and split client modules (`organize-draft-sync.js`,
-`organize-apply-guard.js`, `organize-dialog-setup.js`). See
+shared `serviceOf`/`HOST_DOCTOR_SERVICES`/`session-control.js`; hardened
+`file-lock.js`, copy-first `.bak` recovery, lock-free `store.load()`, `/commit`
+active-profile fence, `bootToken` recovery claims & prototype guards; collapsed
+the 82-key `sharedCtx` anti-pattern across `organize-run.js`/`organize-draft-sync.js`/`organize-apply-guard.js`
+and extracted `src/shared/doc-utils.js`; $O(N+G)$ tree/search/archive/preview
+algorithms, i18n `Intl` caches, `minify: true` single-file `lib/client.js`
+(**1,502,405 B**, -25.46%, zero `require.async`, 0 `lib/client.locale-*.js`),
+Smart Organize virtualization & on-demand target picker, pinned confirm dock,
+safe merge, sidebar hover overlays, narrow header & RTL polish; **633 UI keys × 19**
+full dictionaries (`meta.{title, description, detail}` stripped at client runtime
+via `stripMeta`) + 3 Traditional Chinese regional pointers (`locale/zh-{TW,HK,MO}.json`)
++ 19 localized READMEs (2 root + 17 `docs/readme/README.<lang>.md`); and test-debt
+cleanup (`ui-layout.test.js` regex migration + 5-file `organize-dialog.test.js` split). See
 [release-notes/v0.4.0-beta.68.md](release-notes/v0.4.0-beta.68.md).
 
 Prior `.67` batch (`v0.4.0-beta.67`, 2026-12-14) delivered smart organize + the
@@ -88,7 +91,9 @@ scroller, that manual PASS is the direct validation of the real right-hand
 pane. The e2e runs above are still an agent debug run at the user's explicit
 request, not a user run:
 
-- [README](../README.md) — short landing page (English); [README.zh.md](../README.zh.md) — Chinese
+- [README](../README.md) — short landing page (English); [README.zh.md](../README.zh.md) — Simplified Chinese
+- Localized READMEs (`docs/readme/` — 17 files wired via `locale/*.json` `meta.detail` for Official DSH `@deepseek-ai/dsh-plugin-detail`, with `zh-TW`/`zh-HK`/`zh-MO` regional pointers targeting `README.zh-Hant.md`):
+  [ar](readme/README.ar.md), [de](readme/README.de.md), [es](readme/README.es.md), [fr](readme/README.fr.md), [hi](readme/README.hi.md), [id](readme/README.id.md), [it](readme/README.it.md), [ja](readme/README.ja.md), [ko](readme/README.ko.md), [nl](readme/README.nl.md), [pl](readme/README.pl.md), [pt](readme/README.pt.md), [ru](readme/README.ru.md), [th](readme/README.th.md), [tr](readme/README.tr.md), [vi](readme/README.vi.md), [zh-Hant](readme/README.zh-Hant.md)
 - [ARCHITECTURE.md](ARCHITECTURE.md) — layering, adapters, host/client boundaries, group archive
 - [COMPATIBILITY.md](COMPATIBILITY.md) — DSH version policy, capability detection, distribution
 - [I18N.md](I18N.md) — localized resources, resolution, aliases and language limits

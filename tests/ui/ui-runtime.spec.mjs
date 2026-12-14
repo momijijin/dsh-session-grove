@@ -4330,3 +4330,354 @@ test('H5: SkillRepairCard places Cancel before danger Confirm, flips Tooltip sid
   assert.equal(diagAfterHost.props['aria-checked'], 'true')
   harness.cleanup()
 })
+
+// ---------------------------------------------------------------------------
+// H7: Migrated rendered DOM/style behavior tests (from ui-layout.test.js)
+// ---------------------------------------------------------------------------
+
+test('H7: hover action overlays render expected classes/order and CSS pins them at 0px flex width', async () => {
+  const { GroupNode, SessionRow } = await import(new URL('../../src/client/components-rows.js', import.meta.url))
+  const { CSS } = await import(new URL('../../src/client/css.js', import.meta.url))
+  installClientRuntime({ t: (key) => `T:${key}`, capabilities: { archive: true, unarchive: true } })
+
+  const group = { id: 'g1', name: 'Alpha', icon: 'folder', color: 'blue', parentId: null, sessionIds: ['s1'] }
+  const session = { id: 's1', title: 'Session 1', workspaceName: 'Repo', updatedAt: Date.now() }
+  const groupTree = expand(GroupNode({
+    node: { group, visibleCount: 1, sessions: [{ sessionId: 's1', archived: false, session }], children: [], path: 'Alpha', hasArchivedDescendant: false },
+    store: { doc: { groups: [group], ungrouped: [] }, collapsed: {}, highlightCurrent: false, currentSessionId: null, dropTarget: null, draggedGroupId: null },
+    handlers: new Proxy({}, { get: () => () => {} }),
+    props: {},
+    sessionsById: { s1: session },
+    depth: 0,
+  }))
+  const groupRow = byTestId(groupTree, 'session-groups-group')
+  const groupClasses = flatten(groupRow).map((n) => n?.props?.class).filter(Boolean)
+  const gNameIdx = groupClasses.findIndex((c) => c.includes('dsg-group-name'))
+  const gActionsIdx = groupClasses.findIndex((c) => c.includes('dsg-group-actions'))
+  const gCountIdx = groupClasses.findIndex((c) => c.includes('dsg-group-count'))
+  assert.ok(gNameIdx !== -1 && gActionsIdx > gNameIdx && gCountIdx > gActionsIdx, 'group row order: name -> actions -> count')
+
+  const sessionTree = expand(SessionRow({
+    sessionNode: { sessionId: 's1', archived: false, session },
+    store: { currentSessionId: null, highlightCurrent: false },
+    handlers: new Proxy({}, { get: () => () => {} }),
+    props: {},
+    sessionsById: { s1: session },
+    status: null,
+    subagentCount: 0,
+    structuralLocked: false,
+  }))
+  const rowClasses = flatten(sessionTree).map((n) => n?.props?.class).filter(Boolean)
+  const sTitleIdx = rowClasses.findIndex((c) => c.includes('dsg-session-title'))
+  const sWsIdx = rowClasses.findIndex((c) => c.includes('dsg-workspace-badge'))
+  const sActIdx = rowClasses.findIndex((c) => c.includes('dsg-session-actions'))
+  const sTimeIdx = rowClasses.findIndex((c) => c.includes('dsg-session-time'))
+  assert.ok(sTitleIdx !== -1 && sWsIdx > sTitleIdx && sActIdx > sWsIdx && sTimeIdx > sActIdx, 'session row order: title -> workspace -> actions -> time')
+
+  assert.match(CSS, /\.dsg-group-actions,\s*\.dsg-session-actions\s*\{[^}]*position:\s*absolute[^}]*inset-inline-end:\s*6px[^}]*opacity:\s*0[^}]*pointer-events:\s*none/s)
+  assert.match(CSS, /\.dsg-session-row:hover \.dsg-session-actions[^}]*opacity:\s*1[^}]*pointer-events:\s*auto/s)
+  assert.match(CSS, /\.dsg-workspace-badge\s*\{[^}]*display:\s*none/s)
+})
+
+test('H7: narrow sidebar header preserves action order and compact/collapsed CSS hooks', async () => {
+  const { Header } = await import(new URL('../../src/client/components-header.js', import.meta.url))
+  const { CSS } = await import(new URL('../../src/client/css.js', import.meta.url))
+  installClientRuntime({ t: (key) => `T:${key}`, profiles: { list: [], activeId: 'default' } })
+
+  const tree = expand(Header({
+    store: { archiveFilter: 'hidden', groupArchiveFilter: 'hidden', viewMode: 'groups', profiles: [{ id: 'default', name: 'Default' }], activeProfileId: 'default' },
+    handlers: {
+      openNewGroup: () => {},
+      setArchiveFilter: () => {},
+      setGroupArchiveFilter: () => {},
+      resetLayout: () => {},
+    },
+    runningCount: 1,
+    runningSections: [],
+    blockedCount: 2,
+    blockedSections: [],
+    unreadCount: 3,
+    unreadSections: [],
+    searchOpen: false,
+    onToggleSearch: () => {},
+    direction: 'ltr',
+  }))
+  const testIds = flatten(tree).map((n) => n?.props?.['data-testid']).filter(Boolean)
+  const expectedOrder = [
+    'session-groups-running-button',
+    'session-groups-blocked-button',
+    'session-groups-unread-button',
+    'session-groups-toggle',
+    'session-groups-search-toggle',
+    'session-groups-view-options',
+    'session-groups-new-group',
+  ]
+  const indices = expectedOrder.map((id) => testIds.indexOf(id))
+  for (let i = 0; i < indices.length; i += 1) {
+    assert.ok(indices[i] !== -1, `header must render ${expectedOrder[i]}`)
+    if (i > 0) assert.ok(indices[i] > indices[i - 1], `${expectedOrder[i]} must follow ${expectedOrder[i - 1]}`)
+  }
+  assert.ok(flatten(tree).some((n) => n?.props?.class === 'dsg-header-title'))
+  assert.ok(flatten(tree).some((n) => n?.props?.class === 'dsg-header-label'))
+  assert.match(CSS, /\.dsg-root\[data-narrow="true"\] \.dsg-header-row\s*\{[^}]*flex-wrap:\s*wrap/s)
+  assert.match(CSS, /\[data-title-collapsed="true"\] \.dsg-header-label\s*\{\s*display:\s*none;\s*\}/)
+})
+
+test('H7: SearchBox renders hidden-matches bar for archived groups and reveals all on click', async () => {
+  const dispatched = []
+  installClientRuntime({
+    t: (key, params) => (params ? `T:${key}:${JSON.stringify(params)}` : `T:${key}`),
+    store: { dispatch: (type, payload) => dispatched.push({ type, payload }) },
+  })
+  const harness = await createStatefulHarness('../../src/client/components-search-box.js', 'ui-h7-search-hidden')
+  const baseProps = {
+    store: {
+      doc: {
+        groups: [{ id: 'g-arch', name: 'Archived Bucket', parentId: null, archived: true, sessionIds: ['s-hidden'] }],
+        ungrouped: [],
+      },
+      groupArchiveFilter: 'hidden',
+    },
+    handlers: { searchSelect: () => {} },
+    sessionsById: { 's-hidden': { id: 's-hidden', title: 'Secret Hidden Alpha' } },
+    workspaces: [],
+    archivedSessionIds: [],
+    onDismiss: () => {},
+  }
+  let tree = harness.render({ type: harness.mod.SearchBox, props: baseProps }, { runEffects: true })
+  byTestId(tree, 'session-groups-search').props.onChange({ target: { value: 'Secret' } })
+  tree = harness.render({ type: harness.mod.SearchBox, props: baseProps }, { runEffects: true })
+
+  const hiddenBar = byTestId(tree, 'session-groups-search-hidden')
+  assert.ok(hiddenBar, 'hidden-matches bar must render when archived groups hide matches')
+  assert.equal(hiddenBar.props.class, 'dsg-search-hidden')
+  assert.equal(hiddenBar.props['data-hidden-count'], '1')
+  const label = flatten(hiddenBar).find((n) => n?.props?.class === 'dsg-search-hidden-label')
+  assert.equal(textOf(label), 'T:search.hiddenInArchived:{"n":1}')
+  const showBtn = byTestId(hiddenBar, 'session-groups-search-show-archived')
+  assert.equal(showBtn.props.class, 'dsg-search-hidden-action')
+  assert.equal(textOf(showBtn), 'T:search.showArchivedGroups')
+  showBtn.props.onClick({ stopPropagation() {} })
+  assert.deepEqual(dispatched, [{ type: 'group-archive-filter', payload: { filter: 'all' } }])
+
+  // When groupArchiveFilter === 'only', hidden live matches show hiddenInOtherGroups/showAll copy.
+  const onlyProps = {
+    ...baseProps,
+    store: {
+      doc: { groups: [{ id: 'g-live', name: 'Live', parentId: null, sessionIds: ['s-live'] }], ungrouped: [] },
+      groupArchiveFilter: 'only',
+    },
+    sessionsById: { 's-live': { id: 's-live', title: 'Secret Live Alpha' } },
+  }
+  tree = harness.render({ type: harness.mod.SearchBox, props: onlyProps }, { runEffects: true })
+  const onlyBar = byTestId(tree, 'session-groups-search-hidden')
+  assert.equal(onlyBar.props['data-hidden-count'], '1')
+  assert.ok(textOf(flatten(onlyBar).find((n) => n?.props?.class === 'dsg-search-hidden-label')).includes('{"n":1}'))
+  assert.ok(textOf(byTestId(onlyBar, 'session-groups-search-show-archived')).startsWith('T:search.'))
+  harness.cleanup()
+})
+
+test('H7: OrganizeDialog pins estimating and confirming docks outside scrollable content directly above footer', async () => {
+  for (const state of ['estimating', 'confirming']) {
+    const snapshot = organizeSnapshot({
+      state,
+      mode: 'deep',
+      overLimit: state === 'confirming',
+      confirm: state === 'confirming' ? { deep: true, overLimit: true } : null,
+      estimate: { calls: 2, inputTokens: 12000, outputTokens: 4000, totalTokens: 16000, timeMs: 8000 },
+    })
+    const { tree } = await renderOrganize(snapshot)
+    const layout = flatten(tree).find((n) => n?.props?.class === 'dsg-organize-layout')
+    assert.ok(layout, `${state}: layout container must render`)
+    const layoutKids = childrenOf(layout).filter(Boolean)
+    const contentIdx = layoutKids.findIndex((n) => String(n?.props?.class ?? '').includes('dsg-organize-content'))
+    const dockIdx = layoutKids.findIndex((n) => n?.props?.['data-testid'] === 'session-groups-organize-dock')
+    const footerIdx = layoutKids.findIndex((n) => String(n?.props?.class ?? '').includes('dsg-organize-footer'))
+    assert.ok(contentIdx !== -1 && dockIdx > contentIdx, `${state}: dock must sit outside and after scrollable content`)
+    if (state === 'confirming' || footerIdx !== -1) {
+      assert.ok(footerIdx > dockIdx, `${state}: dock must sit directly above footer`)
+    }
+    assert.equal(byTestId(layoutKids[contentIdx], 'session-groups-organize-dock'), undefined, `${state}: dock must not live inside scrollable content`)
+    assert.equal(layoutKids[dockIdx].props.class, 'dsg-organize-dock')
+  }
+  // Cancel prompt clears the pinned dock so confirmation cannot overlap the cancel prompt.
+  const { tree: promptTree } = await renderOrganize(organizeSnapshot({ state: 'confirming', cancelPrompt: 'cancel' }))
+  assert.equal(byTestId(promptTree, 'session-groups-organize-dock'), undefined)
+})
+
+test('H7: MenuPopover orders group/session items and disables frozen actions with visible reason toasts', async () => {
+  const { MenuPopover } = await import(new URL('../../src/client/session-menu.js', import.meta.url))
+  const toasts = []
+  installClientRuntime({
+    t: (key) => `T:${key}`,
+    capabilities: { fork: () => true },
+    notify: (payload) => toasts.push(payload),
+  })
+  const doc = {
+    groups: [{ id: 'g-arch', name: 'Frozen', parentId: null, archived: true, sessionIds: ['s1', 's2'] }],
+    ungrouped: [],
+  }
+  const groupMenu = expand(MenuPopover({
+    store: {
+      doc,
+      menu: { kind: 'group', groupId: 'g-arch', x: 10, y: 10, archived: true, containsArchived: false },
+    },
+    handlers: { closeMenu: () => {}, openNewSession: () => {}, openNewGroup: () => {} },
+    sessionsById: {},
+  }))
+  const menuItems = flatten(groupMenu).filter((n) => n?.props?.role === 'menuitem')
+  assert.equal(menuItems[0].props['data-testid'], 'session-groups-group-new-session', 'group menu starts with new-session')
+  const frozenLabels = [
+    'T:group.newSession',
+    'T:group.newSubgroup',
+    'T:group.rename',
+    'T:group.icon',
+    'T:group.color',
+    'T:group.moveTo',
+    'T:group.delete',
+  ]
+  for (const label of frozenLabels) {
+    const item = menuItems.find((n) => textOf(n).includes(label))
+    assert.ok(item, `${label} must be rendered`)
+    assert.equal(item.props['aria-disabled'], 'true', `${label} must be disabled on archived group`)
+    assert.ok(item.props.title, `${label} must carry a visible lock reason`)
+  }
+  const renameGroupItem = menuItems.find((n) => textOf(n).includes('T:group.rename'))
+  renameGroupItem.props.onClick({ stopPropagation() {} })
+  assert.equal(toasts.at(-1)?.kind, 'info')
+  assert.ok(toasts.at(-1)?.message)
+
+  // Session menu inside a structurally locked group disables fork & move while keeping rename/archive/copy-id active, and orders moveUp before moveDown.
+  const sessionMenuTree = expand(MenuPopover({
+    store: {
+      doc,
+      menu: { kind: 'session', sessionId: 's1', x: 10, y: 10, archived: false, blank: false, structuralLocked: true },
+    },
+    handlers: { closeMenu: () => {}, moveSessionStep: () => {} },
+    sessionsById: { s1: { id: 's1', title: 'S1' }, s2: { id: 's2', title: 'S2' } },
+  }))
+  const sessionItems = flatten(sessionMenuTree).filter((n) => n?.props?.role === 'menuitem')
+  const upIdx = sessionItems.findIndex((n) => textOf(n).includes('T:session.moveUp'))
+  const downIdx = sessionItems.findIndex((n) => textOf(n).includes('T:session.moveDown'))
+  assert.ok(upIdx !== -1 && downIdx > upIdx, 'session menu places Move up before Move down')
+  const forkItem = sessionItems.find((n) => textOf(n).includes('T:session.fork'))
+  const moveItem = sessionItems.find((n) => textOf(n).includes('T:session.moveTo'))
+  const renameItem = sessionItems.find((n) => textOf(n).includes('T:session.rename'))
+  const copyIdItem = sessionItems.find((n) => textOf(n).includes('T:session.copyId'))
+  assert.equal(forkItem.props['aria-disabled'], 'true')
+  assert.equal(moveItem.props['aria-disabled'], 'true')
+  assert.equal(renameItem.props['aria-disabled'], undefined)
+  assert.equal(copyIdItem.props['aria-disabled'], undefined)
+})
+
+test('H7: DialogHost renders archive-group dont-ask, delete-group root/danger footer with separators, and color dialog presets', async () => {
+  const confirmed = []
+  installClientRuntime({
+    t: (key) => `T:${key}`,
+    store: { dispatch() {} },
+    confirmDialog: (dialog, payload) => confirmed.push({ dialog, payload }),
+  })
+  const doc = {
+    groups: [
+      { id: 'g1', name: 'G1', parentId: null, sessionIds: ['s1'] },
+      { id: 'g2', name: 'G2', parentId: null, sessionIds: [] },
+      { id: 'g3', name: 'G3', parentId: null, sessionIds: [] },
+    ],
+    ungrouped: [],
+  }
+  const harness = await createStatefulHarness('../../src/client/dialog-host.js', 'ui-h7-dialog-bodies')
+
+  // 1. archive-group: dontAskAgain starts false, toggling and confirming sends { dontAskAgain: true }.
+  const archiveProps = {
+    store: { doc, dialog: { kind: 'archive-group', groupId: 'g1', titleKey: 'dialog.archiveGroup', sessionCount: 1, childCount: 0 } },
+    props: {},
+    sessionsById: {},
+    direction: 'ltr',
+  }
+  let tree = harness.render({ type: harness.mod.DialogHost, props: archiveProps }, { runEffects: true })
+  const dontAsk = byTestId(tree, 'session-groups-dialog-archive-dont-ask')
+  assert.equal(dontAsk.props.checked, false)
+  dontAsk.props.onChange({ target: { checked: true } })
+  tree = harness.render({ type: harness.mod.DialogHost, props: archiveProps })
+  assert.equal(byTestId(tree, 'session-groups-dialog-archive-dont-ask').props.checked, true)
+  byTestId(tree, 'session-groups-dialog-confirm').props.onClick()
+  assert.deepEqual(confirmed.at(-1)?.payload, { dontAskAgain: true })
+
+  // 2. delete-group: shows move-and-delete danger footer, root destination and top-level separators.
+  const deleteProps = {
+    store: { doc, dialog: { kind: 'delete-group', groupId: 'g1', titleKey: 'dialog.deleteGroup', sessionCount: 1, childCount: 0 } },
+    props: {},
+    sessionsById: {},
+    direction: 'ltr',
+  }
+  tree = harness.render({ type: harness.mod.DialogHost, props: deleteProps }, { runEffects: true })
+  assert.ok(byTestId(tree, 'session-groups-dialog-delete-body'))
+  const confirmBtn = byTestId(tree, 'session-groups-dialog-confirm')
+  assert.equal(confirmBtn.props['data-variant'], 'danger')
+  assert.equal(textOf(confirmBtn), 'T:dialog.moveAndDelete')
+  const pickerBox = byTestId(tree, 'session-groups-dialog-delete-options')
+  assert.ok(pickerBox, 'delete destination listbox must render')
+  const pickerOptions = allByTestId(pickerBox, 'session-groups-dialog-group')
+  assert.ok(pickerOptions.length >= 3, 'delete picker must offer root + sibling groups')
+  assert.ok(flatten(pickerBox).some((node) => String(node?.props?.class ?? '').includes('dsg-dialog-group-separator')), 'top-level destinations keep separator node')
+
+  // 3. group-color: 12 presets with always-mounted check slots, native color input and hex input.
+  const colorProps = {
+    store: { doc, dialog: { kind: 'group-color', groupId: 'g1', titleKey: 'dialog.groupColor', currentColor: 'blue' } },
+    props: {},
+    sessionsById: {},
+    direction: 'ltr',
+  }
+  tree = harness.render({ type: harness.mod.DialogHost, props: colorProps }, { runEffects: true })
+  assert.equal(allByTestId(tree, 'session-groups-dialog-color').length, 12)
+  assert.equal(allByTestId(tree, 'session-groups-dialog-color-check').length, 12)
+  assert.ok(byTestId(tree, 'session-groups-dialog-color-native'))
+  assert.ok(byTestId(tree, 'session-groups-dialog-color-hex'))
+  harness.cleanup()
+})
+
+test('H7: Header view-options popover stays open on archive picks and closes on reset-layout', async () => {
+  installClientRuntime({ t: (key) => `T:${key}` })
+  const calls = []
+  const harness = await createStatefulHarness('../../src/client/components-header.js', 'ui-h7-header-popover')
+  const props = {
+    store: { archiveFilter: 'hidden', groupArchiveFilter: 'hidden', viewMode: 'groups' },
+    handlers: {
+      setArchiveFilter: (value) => calls.push(`session:${value}`),
+      setGroupArchiveFilter: (value) => calls.push(`group:${value}`),
+      resetLayout: () => calls.push('reset'),
+      openNewGroup: () => {},
+    },
+    runningCount: 0,
+    runningSections: [],
+    blockedCount: 0,
+    blockedSections: [],
+    unreadCount: 0,
+    unreadSections: [],
+    searchOpen: false,
+    onToggleSearch: () => {},
+    direction: 'ltr',
+  }
+  const clickEvent = { stopPropagation() {} }
+  let tree = harness.render({ type: harness.mod.Header, props }, { runEffects: true })
+  assert.equal(byTestId(tree, 'session-groups-view-options-popover'), undefined)
+  byTestId(tree, 'session-groups-view-options').props.onClick(clickEvent)
+  tree = harness.render({ type: harness.mod.Header, props })
+  assert.ok(byTestId(tree, 'session-groups-view-options-popover'))
+
+  // Picking session & group archive filters keeps the popover open.
+  allByTestId(tree, 'session-groups-archive-filter')[1].props.onClick(clickEvent)
+  tree = harness.render({ type: harness.mod.Header, props })
+  assert.ok(byTestId(tree, 'session-groups-view-options-popover'), 'session archive pick must keep popover open')
+
+  allByTestId(tree, 'session-groups-group-archive-filter')[1].props.onClick(clickEvent)
+  tree = harness.render({ type: harness.mod.Header, props })
+  assert.ok(byTestId(tree, 'session-groups-view-options-popover'), 'group archive pick must keep popover open')
+
+  // Reset layout closes the popover.
+  byTestId(tree, 'session-groups-reset-layout').props.onClick(clickEvent)
+  tree = harness.render({ type: harness.mod.Header, props })
+  assert.equal(byTestId(tree, 'session-groups-view-options-popover'), undefined, 'reset-layout must close popover')
+  assert.deepEqual(calls, ['session:all', 'group:all', 'reset'])
+  harness.cleanup()
+})

@@ -1,6 +1,6 @@
 # 0.4.0-beta.68 本地测试结果（当前轮）
 
-> `docs/TEST-MATRIX.md` 仍是当前可重复验证状态、语言覆盖与测试缺口的**真相源**；本文件记录 2026-12-14 `.68` 本地开发批次（`feature/fix-68-host-i18n-refactor`，洋葱圈适配器加固 + 19 语种全量内嵌 + 纯核心/测试重构）的实际门禁结果，并保留 `.67`（`1445a86` 与 `2e5e870`）、`0.4.0-beta.65`、`0.4.0-beta.63` 与 `0.4.0-beta.13` 历史轮快照（见下文）。最新本地发布边界为 `v0.4.0-beta.67`（2026-12-14），最新远端已发布 tag 仍为 `v0.4.0-beta.66`（2026-11-16）。
+> `docs/TEST-MATRIX.md` 仍是当前可重复验证状态、语言覆盖与测试缺口的**真相源**；本文件记录 2026-12-14 `.68` 本地开发批次（`feature/fix-68-host-i18n-refactor`，Phase 1 洋葱圈适配器加固 + 19 语种全量内嵌 + Phase 2 H1–H7 鲁棒性/内聚/性能压缩/UX/19 语种 README 与测试债清理）的实际门禁结果，并保留 `.67`（`1445a86` 与 `2e5e870`）、`0.4.0-beta.65`、`0.4.0-beta.63` 与 `0.4.0-beta.13` 历史轮快照（见下文）。最新本地发布边界为 `v0.4.0-beta.67`（2026-12-14），最新远端已发布 tag 仍为 `v0.4.0-beta.66`（2026-11-16）。
 
 - 日期：2026-12-14
 - 版本：`0.4.0-beta.68`（本地开发批次，分支 `feature/fix-68-host-i18n-refactor`；最新本地 tag `v0.4.0-beta.67`，最新远端发布 `v0.4.0-beta.66`）
@@ -8,18 +8,19 @@
 
 ## 本轮自动门禁（`.68`，2026-12-14，本地 Windows）
 
-- `npm run check:style`：**PASS**（**321 files**）
-- `npm run check:core`：**224/224 PASS**（0 fail / 0 skip；0 import cycle，严格内向依赖方向，收紧 `export { ... }` 死导出守卫）
-- `npm test` / `npm run check:coverage`：**2302/2302 PASS**（0 fail / 0 skip），all files **95.98% lines / 90.82% branches / 92.33% functions**（门禁 92/80/85）
-- `npm run check:ui`：**97/97 PASS**（0 fail / 0 skip；含 `SkillRepairCard`、`DocsCard`、`FlatFallback` 的 `locale-changed` 实时重渲染验证）
-- `npm run build` & `npm run check:lib`：**PASS**（整目录 `lib/` 严格哈希 `e2e89ffbb29f`；单文件 `lib/client.js` 磁盘 **2,015,470 bytes**，SHA-256 `10D6012FDE93C96A83B04A23821B7519D705ABD37A0AE9C42818CDCCBCB62FCE`，零 `require.async`，已通过用户授权回收站清理全部 17 个废弃 `lib/client.locale-*.js`）
+- `npm run check:style`：**PASS**（**328 files**）
+- `npm run check:core`：**231/231 PASS**（0 fail / 0 skip；含 `tests/core/performance-regression.test.js` 5/5 性能回归基线：$N = 1,500$ 会话 / 60 分组下 `buildRenderTree` ~4.7 ms、`buildSearchIndex` ~4.1 ms、`findArchiveViolation` ~2.7 ms、`pendingDisplayItems`/`buildPreview` ~3.9 ms、i18n 热路径 4,000× `t()` + 500× `formatDateTime()` ~20.4 ms；0 import cycle，严格内向依赖方向，0 死导出）
+- `npm test` / `npm run check:coverage`：**2270/2270 PASS**（0 fail / 0 skip；`tests/client/ui-layout.test.js` 由 77 项 JS 源码正则锁瘦身为 10 项纯 CSS/公共契约校验并将渲染行为断言迁入 `tests/ui/ui-runtime.spec.mjs`；`tests/client/organize-dialog.test.js` 无损拆分为 `organize-test-helpers.js` + 5 份领域套件且精确保持 **336/336**），all files **94.88% lines / 90.16% branches / 90.09% functions**（门禁 92/80/85）
+- `npm run check:ui`：**111/111 PASS**（0 fail / 0 skip；含 `SkillRepairCard`、`DocsCard`、`FlatFallback` 的 `locale-changed` 实时重渲染、虚拟列表滚动复位、H5 弹窗/键盘/Toast/RTL 与 H7 迁移渲染 DOM/样式断言）
+- `npm run build` & `npm run check:lib`：**PASS**（整目录 `lib/` 严格哈希 `6a88d8dc9699`；`minify: true` 压缩单文件 `lib/client.js` 实际 UTF-8 磁盘 **1,502,405 bytes**（较 Phase 1 的 2,015,470 B 缩减 513,065 B / -25.46%），SHA-256 `BBC72E918FC9E244DA228020AD77B240565295DA449E1A3E65BED208F5C8AF16`，零 `require.async`，0 份 `lib/client.locale-*.js`）
 - `node --check lib/client.js`：**PASS**
-- `npm run check:release`：**PASS**（四处版本 `0.4.0-beta.68` 一致、`docs/release-notes/v0.4.0-beta.68.md` 存在、bundle 带版本戳、打包路径 **26/26** 存在）
+- `npm run check:release`：**PASS**（四处版本 `0.4.0-beta.68` 一致、`docs/release-notes/v0.4.0-beta.68.md` 存在、bundle 带版本戳、打包路径 **27/27** 存在，含 `docs/readme`）
+- `node --test tests/docs/consistency.test.js`：**PASS**（22 份 `locale/*.json`：19 份完整词典 × **633 UI keys** + `meta.{title, description, detail}` + 3 份繁体区域指针 `locale/zh-{TW,HK,MO}.json` + 19 份多语种 README）
 - `node scripts/qa/check-bundled-audit.mjs`：**PASS**（`checked react-dom; threshold: high`）
-- `npm pack --dry-run`：**PASS**（**278 files**，**1.4 MB** 压缩 / **5.5 MB** 解包，零 `lib/client.locale-*.js`）
+- `npm pack --dry-run`：**PASS**（**299 files**，**1.4 MB** 压缩 / **5.2 MB** 解包，含 `docs/readme/README.*.md` 与 `locale/zh-{TW,HK,MO}.json`，单一压缩 `lib/client.js`，0 份 `lib/client.locale-*.js`）
 - `git diff --check`：**PASS**（0 warnings）
-- locale：**623 keys × 19 dictionaries**，全部 19 套词典同步内嵌于 `lib/client.js`（零 `require.async`）。
-- 边界与待实测项（如实记录）：本批次未在真实桌面宿主上跑自动化 Playwright 套件（`test:isolated`、`test:ui-browser`、`test:organize-lifecycle`、`test:locale-pack`、`test:all-locales`）或真机验收，待用户在 **Official DeepSeek Harness `0.3.0-rc.1`** 与 **`DSH NEXT 2.0.27-next`** 桌面端完成实测验收。
+- locale：**633 UI keys × 19 完整词典**（客户端通过 `stripMeta` 剥离 `meta`）+ 3 份繁体区域轻量指针，全部 19 套运行时词典同步压缩内嵌于 `lib/client.js`（零 `require.async`）。
+- 边界与待实测项（如实记录）：本批次本地自动化门禁已全绿，但尚未在真实桌面宿主上跑自动化 Playwright 套件（`test:isolated`、`test:ui-browser`、`test:organize-lifecycle`、`test:locale-pack`、`test:all-locales`）或真机验收，待用户在 **Official DeepSeek Harness `0.3.0-rc.1`** 与 **`DSH NEXT 2.0.27-next`** 桌面端完成实测验收。
 
 ---
 

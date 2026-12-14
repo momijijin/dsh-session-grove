@@ -33,7 +33,7 @@ DSH 的 plugin client 是 **单个客户端 bundle**，没有为插件准备 `#i
   official DeepSeek Harness desktop 0.2.2.0 / DSH 0.2.2-rc.1
     （官方 bundle DSH host/core 隔离 A+；0.4.0-beta.60 在 0.2.1.0 / rc.5 上另含维护者桌面窗口验收）
   official DeepSeek Harness 0.3.0-rc.1（@deepseek-ai/dsh-desktop@0.3.0-rc.1 / @deepseek-ai/dsh@0.3.0-rc.1 / @deepseek-ai/dsh-home-paths@0.3.0-rc.1）
-    （0.4.0-beta.68 对齐 peerDependencies 范围、纯化 dsh-0.3 fence/projection、修复 LocaleRuntime.register 冲突与 19 语种单文件内嵌；待用户真实桌面验收）
+    （0.4.0-beta.68 对齐 peerDependencies 范围、纯化 dsh-0.3 fence/projection、修复 LocaleRuntime.register 冲突、单文件压缩内嵌 19 语种并提供 19 语种 README + meta.detail 及 zh-TW/zh-HK/zh-MO 轻量区域指针；待用户真实桌面验收）
   DSH NEXT 2.0.27-next / DSH 0.3.0-rc.1
     （0.4.0-beta.67 通过 dsh-0.3 洋葱圈适配器支持；2026-12-14 完成 0.3.0-rc.1 隔离 web 冒烟及用户真实桌面验收——含真实 187 会话/24 批多路并发深度整理、已分组级联树重整理、宽屏工作台与多语言切换；0.4.0-beta.68 待回归实测）
 
@@ -53,7 +53,7 @@ DSH 的 plugin client 是 **单个客户端 bundle**，没有为插件准备 `#i
 | community DSH Desktop Stable 2.0.18（anywhere-labs） | 支持；已验证（`.65`/`.66` 完整 A+ 与全语言基线） | `@deepseek-ai/dsh` 0.2.1-rc.2 | 是 |
 | DSH Desktop 0.14.0（`dsh-desktop`，`resources/app.asar`，profile `dsh-profile-web`） | 支持；已验证（agent A+ 2026-11-17 / 11-28，0.14.0 / 0.2.2-rc.1；8px host inset） | `@deepseek-ai/dsh` 0.2.2-rc.1 | 待正式 release 决策 |
 | official DeepSeek Harness desktop 0.2.2.0 | 支持；已验证（隔离 A+：`.67` 2026-12-14 `2e5e870` agent 跑 `test:isolated` 30/30 + `test:ui-browser` PASS；`.61` 为早期基线，`.60` 的 0.2.1.0 另含桌面窗口验收） | `@deepseek-ai/dsh` 0.2.2-rc.1 | 是 |
-| official DeepSeek Harness `0.3.0-rc.1`（`@deepseek-ai/dsh-desktop@0.3.0-rc.1`） | **支持（`0.4.0-beta.68` 对齐 `@deepseek-ai/dsh-home-paths` `>=0.2.1-rc.2 <0.4.0`、纯化 `dsh-0.3` fence/projection、修复 `LocaleRuntime.register` 二次注册抛错并全量内嵌 19 语种）**；本地单测/门禁 PASS，待用户桌面实测验收 | `@deepseek-ai/dsh` 0.3.0-rc.1 / `@deepseek-ai/dsh-home-paths` 0.3.0-rc.1 | 是（官方 0.3 线基线） |
+| official DeepSeek Harness `0.3.0-rc.1`（`@deepseek-ai/dsh-desktop@0.3.0-rc.1`） | **支持（`0.4.0-beta.68` 对齐 `@deepseek-ai/dsh-home-paths` `>=0.2.1-rc.2 <0.4.0`、纯化 `dsh-0.3` fence/projection、修复 `LocaleRuntime.register` 二次注册抛错、单文件压缩内嵌 19 语种并接入 `@deepseek-ai/dsh-plugin-detail` 19 语种 `meta.detail` + `zh-TW`/`zh-HK`/`zh-MO` 区域指针）**；本地单测/门禁 PASS，待用户桌面实测验收 | `@deepseek-ai/dsh` 0.3.0-rc.1 / `@deepseek-ai/dsh-home-paths` 0.3.0-rc.1 | 是（官方 0.3 线基线） |
 | DSH NEXT 2.0.27-next（`DSH NEXT`） | **支持（`0.4.0-beta.67` 起经 `dsh-0.3` 适配器）**；`.67` 已验证（2026-12-14 隔离 web 冒烟 PASS + 用户真实桌面验收 PASS）；`.68` 待回归实测 | `@deepseek-ai/dsh` 0.3.0-rc.1 | 是（0.3 线基线） |
 | community DSH Desktop Beta (`DSH Desktop Beta`, `.dsh-beta`) | **不支持；不承诺兼容** | 可能不同 | 否 |
 
@@ -64,6 +64,14 @@ DSH 的 plugin client 是 **单个客户端 bundle**，没有为插件准备 `#i
 2026-12-14 的 `.67` 稳定化验证（代码 HEAD `2e5e870`，code-evidence 包 **1,339,824 B** / 282 files / SHA-256 `40DDE3D4…`）在 official DeepSeek Harness 0.2.2.0（`@deepseek-ai/dsh` 0.2.2-rc.1）的两个独立一次性临时 home 中以 agent 运行通过 `test:isolated`（port 4461，narrow matrix **30/30**、preview geometry `560×560` / 256px / `3659>466` / `[0,0,0]`、organizer `320×180` → `288×153` at `(24, 19)`、`stubbedGET: true`、`organizerPosts: 0`）与 `test:ui-browser`（port 4462，`executedRatio: 1`，3,597,560 B）。本次运行不是用户桌面验收；同机未安装 Community Desktop，且 official 0.2.2.0 上 `test:locale-pack` 与 `test:all-locales` 受限于宿主初始欢迎遮罩（`_mask_14mp3_18` / `"Get started"`，两个旧 Community 口径脚本尚未关闭该遮罩），发版前仍需补跑新鲜的 locale 运行时扫描（详情见 `docs/TEST-MATRIX.md`）。
 
 官方 A+ O 验证覆盖官方 bundle 的 DSH host/core 隔离 A+（`0.4.0-beta.60` 在 official 0.2.1.0 / DSH `0.2.1-rc.5` 上完成 `test:isolated` + `test:ui-browser` 的 profile 全量路径 PASS，2026-11-10；`0.4.0-beta.61` 又在 official 0.2.2.0 / DSH `0.2.2-rc.1` 隔离宿主复跑 `test:isolated` + `test:ui-browser` PASS）；`.60` 另在已安装桌面 profile 完成维护者验收；不代表官方桌面 profile 内所有第三方插件组合都已认证。`.60` 的 rc.5 宿主启动时可能记录一次 client `sessions service` 能力警告，但会话创建、分组与 A+ 全量路径均已通过；插件优先使用 `sessions.create`，并保留 rc.2 的 `startSession`/快照差分/`connectWorkspace` fallback。A+ 与 all-locales 都是手工本地证据：`.62` 的 community A+ C 四项（`test:isolated`、`test:ui-browser`、`test:locale-pack`、`test:all-locales` 23/23，385 locale keys）已于 2026-11-11 在 community 隔离宿主 PASS，与 official A+ O 的 `.61` 隔离运行相互独立；`.62` 的 official A+ O **未重跑**，不得写成 official `.62` 已通过。
+
+## 插件详情多语种 `meta.detail` 命中规则（0.4.0-beta.68）
+
+Official DeepSeek Harness `0.3.0-rc.1` 与 `DSH NEXT 2.0.27-next` 通过 `@deepseek-ai/dsh-plugin-detail` 读取 `locale/<lang>.json` 的 `meta.{title, description, detail}` 来渲染插件详情页：
+
+- **19 份完整词典**：`locale/en.json` 指向 `README.md`，`locale/zh.json` 指向 `README.zh.md`，其余 17 份完整语种词典指向 `docs/readme/README.<lang>.md`（`docs/readme` 已加入 `package.json.files`）。
+- **3 份繁体区域轻量指针**：新增 `locale/zh-TW.json`、`locale/zh-HK.json`、`locale/zh-MO.json`（每份仅含 `meta.{title, description, detail}`，均指向 `docs/readme/README.zh-Hant.md`），保证宿主在 `zh-TW`/`zh-HK`/`zh-MO` 区域标签下直接命中繁体中文详情文档，且不增加 `lib/client.js` 体积。
+- **路径安全与运行时剥离**：所有 `meta.detail` 路径均经 `tests/docs/consistency.test.js` 按 `@deepseek-ai/dsh-plugin-detail` 安全规则校验（相对路径、仅 `/` 分隔、无 `..`/`.`/URL scheme、`.md` 后缀、磁盘文件存在且被 `package.json.files` 覆盖）；客户端 `src/client/i18n/resources.js` 通过 `stripMeta` 剥离 `meta`，不向 `t()` 注册非字符串键。
 
 ## 客户端 `react-dom` 打包与 React 19 耦合
 
@@ -224,7 +232,7 @@ coverage gate
 npm pack --dry-run
 ```
 
-CI **上一次**运行记录详见工作流历史；当前 `.68` **本地**树（2026-12-14，`feature/fix-68-host-i18n-refactor`）为 **2302** 项单元/契约测试（含 **224** 项 `check:core`）+ **97** UI runtime cases（coverage **95.98 / 90.82 / 92.33**，外加 `scripts/qa/check-bundled-audit.mjs` 与整目录 `check:lib` 零 `require.async` 门禁），`.68` 尚未在 GitHub Actions CI 运行，其 CI 结果以 PR 为准。历史本地/CI 基线保留：`.67`（`1445a86`）2249 + 96（`2e5e870` 2181 + 96）、`.65` 1031 + 45、`.63` 914 + 42、`.62` 907 + 41、`0.4.0-beta.61` 726、`v0.4.0-beta.60` 699、`v0.4.0-beta.59` 529。
+CI **上一次**运行记录详见工作流历史；当前 `.68` **本地**树（2026-12-14，`feature/fix-68-host-i18n-refactor`）为 **2270** 项单元/契约测试（含 **231** 项 `check:core` 与 `N=1,500` 性能回归门禁）+ **111** UI runtime cases（coverage **94.88 / 90.16 / 90.09**，外加 `scripts/qa/check-bundled-audit.mjs`、22 份 locale / 19 份 README 一致性测试与整目录 `check:lib` 零 `require.async` 门禁），`.68` 尚未在 GitHub Actions CI 运行，其 CI 结果以 PR 为准。历史本地/CI 基线保留：`.67`（`1445a86`）2249 + 96（`2e5e870` 2181 + 96）、`.65` 1031 + 45、`.63` 914 + 42、`.62` 907 + 41、`0.4.0-beta.61` 726、`v0.4.0-beta.60` 699、`v0.4.0-beta.59` 529。
 
 它**不能**证明真实 DSH UI、真实 fence、sidebar slot、dshmarket 安装/更新在三个平台都可用。Linux/macOS 的真实 UI 在完成真实宿主回归前属于 experimental。
 
