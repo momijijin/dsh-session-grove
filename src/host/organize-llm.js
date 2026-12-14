@@ -1040,6 +1040,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     concurrency = ORGANIZE_CONCURRENCY,
     runId = null,
     assertCurrent,
+    onActive,
     onAttempt,
     onRetry,
     onItem,
@@ -1067,22 +1068,27 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
           : deadlineMs
         let generated
         try {
-          generated = await generateJson({
-            ...request,
-            onDispatch: reserve?.(request),
-            deadlineMs: requestDeadline,
-            signal: shared,
-            model,
-            attempts: 2,
-            phase: 'summary',
-            runId,
-            workIndex: index + 1,
-            workTotal: list.length,
-            candidateCount: 1,
-            assertCurrent: checkCurrent,
-            onAttempt,
-            onRetry,
-          })
+          try {
+            onActive?.(1)
+            generated = await generateJson({
+              ...request,
+              onDispatch: reserve?.(request),
+              deadlineMs: requestDeadline,
+              signal: shared,
+              model,
+              attempts: 2,
+              phase: 'summary',
+              runId,
+              workIndex: index + 1,
+              workTotal: list.length,
+              candidateCount: 1,
+              assertCurrent: checkCurrent,
+              onAttempt,
+              onRetry,
+            })
+          } finally {
+            onActive?.(-1)
+          }
         } catch (error) {
           if (signal?.aborted) return
           if (siblings.signal.aborted) {
@@ -1177,6 +1183,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     concurrency = ORGANIZE_CONCURRENCY,
     runId = null,
     assertCurrent,
+    onActive,
     onAttempt,
     onRetry,
     onItem,
@@ -1205,22 +1212,27 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
           : deadlineMs
         let generated
         try {
-          generated = await generateJson({
-            ...request,
-            onDispatch: reserve?.(request),
-            deadlineMs: requestDeadline,
-            signal: shared,
-            model,
-            attempts: 2,
-            phase: 'cluster',
-            runId,
-            workIndex: index + 1,
-            workTotal: planned.length,
-            assertCurrent: checkCurrent,
-            onFailure: stop,
-            onAttempt,
-            onRetry,
-          })
+          try {
+            onActive?.(1)
+            generated = await generateJson({
+              ...request,
+              onDispatch: reserve?.(request),
+              deadlineMs: requestDeadline,
+              signal: shared,
+              model,
+              attempts: 2,
+              phase: 'cluster',
+              runId,
+              workIndex: index + 1,
+              workTotal: planned.length,
+              assertCurrent: checkCurrent,
+              onFailure: stop,
+              onAttempt,
+              onRetry,
+            })
+          } finally {
+            onActive?.(-1)
+          }
         } catch (error) {
           if (signal?.aborted) return
           if (error?.code === 'organize-llm-failed') {

@@ -486,14 +486,14 @@
     "one": "{n} session peut être organisée",
     "other": "{n} sessions peuvent être organisées"
   },
-  "organize.candidates.empty": "Aucune session non vide et non groupée à organiser.",
+  "organize.candidates.empty": "Aucune session non vide disponible à organiser.",
   "organize.candidates.batchSize": "Nombre maximal de sessions par requête au modèle",
   "organize.candidates.concurrency": "Requêtes simultanées au modèle",
   "organize.candidates.select": "Sessions à organiser",
   "organize.candidates.selectAll": "Sélectionner les résultats",
   "organize.candidates.clear": "Effacer la sélection",
   "organize.candidates.selected": "{selected} sur {total} sélectionnées",
-  "organize.candidates.search": "Rechercher par titre ou espace de travail",
+  "organize.candidates.search": "Rechercher par groupe, titre ou espace de travail",
   "organize.candidates.matches": "Résultats : {count}",
   "organize.candidates.loading": "Chargement des sessions…",
   "organize.candidates.loadError": "Impossible de charger les sessions. Actualisez la liste ou mettez à jour le plug-in hôte.",
@@ -665,5 +665,12 @@
   "organize.preview.summary": "{groups} nouveaux · {moves} déplacées · {unchanged} inchangées · {pending} en attente",
   "organize.preview.unchanged": "Conserver dans le groupe actuel (aucun changement)",
   "organize.run.concurrency": "{n} en parallèle",
-  "organize.run.stopAction": "Arrêter l’organisation"
+  "organize.run.stopAction": "Arrêter l’organisation",
+  "organize.run.inFlight": "En cours : {count}",
+  "organize.run.tailWaiting": "Tous les lots sont envoyés ; en attente des {remaining} dernières réponses du modèle avant la fusion et la validation automatiques…",
+  "organize.run.tailWaitingSessions": "Toutes les requêtes sont envoyées ; en attente des {remaining} dernières synthèses…",
+  "organize.run.substepSummary": "Synthèse parallèle",
+  "organize.run.substepCluster": "Regroupement parallèle",
+  "organize.run.substepQuick": "Tri parallèle",
+  "organize.run.substepValidate": "Fusion et validation"
 }

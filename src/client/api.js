@@ -127,6 +127,7 @@ const hasKeys = (value, required, optional = []) => isObject(value) && required.
 const unique = (items, key) => new Set(items.map((item) => item[key])).size === items.length
 const validProgress = (progress) => isObject(progress) && nullableCount(progress.total) &&
   [progress.processed, progress.succeeded, progress.skipped, progress.retrying].every(isCount) &&
+  (progress.inFlight === undefined || isCount(progress.inFlight)) &&
   isObject(progress.counts) && Object.values(progress.counts).every(isCount)
 const validUsage = (usage) => usage === null || (isObject(usage) && isCount(usage.calls) &&
   [usage.inputTokens, usage.outputTokens, usage.totalTokens].every(nullableCount) && COMPLETENESS.has(usage.completeness))

@@ -486,14 +486,14 @@
     "one": "{n} oturum düzenlenebilir",
     "other": "{n} oturum düzenlenebilir"
   },
-  "organize.candidates.empty": "Düzenlenecek boş olmayan, gruplanmamış oturum yok.",
+  "organize.candidates.empty": "Düzenlenebilecek boş olmayan oturum yok.",
   "organize.candidates.batchSize": "Model isteği başına en fazla oturum sayısı",
   "organize.candidates.concurrency": "Eşzamanlı model istekleri",
   "organize.candidates.select": "Düzenlenecek oturumlar",
   "organize.candidates.selectAll": "Tüm eşleşmeleri seç",
   "organize.candidates.clear": "Seçimi temizle",
   "organize.candidates.selected": "{total} oturumdan {selected} tanesi seçildi",
-  "organize.candidates.search": "Başlık veya çalışma alanı ara",
+  "organize.candidates.search": "Grup, başlık veya çalışma alanı ara",
   "organize.candidates.matches": "Eşleşme: {count}",
   "organize.candidates.loading": "Oturumlar yükleniyor…",
   "organize.candidates.loadError": "Oturumlar yüklenemedi. Listeyi yenileyin veya ana uygulama eklentisini güncelleyin.",
@@ -665,5 +665,12 @@
   "organize.preview.summary": "{groups} yeni · {moves} taşınacak · {unchanged} değişmeyecek · {pending} bekliyor",
   "organize.preview.unchanged": "Mevcut grupta kalsın (değişiklik yok)",
   "organize.run.concurrency": "{n} eşzamanlı",
-  "organize.run.stopAction": "Düzenlemeyi durdur"
+  "organize.run.stopAction": "Düzenlemeyi durdur",
+  "organize.run.inFlight": "Devam eden: {count}",
+  "organize.run.tailWaiting": "Tüm partiler gönderildi — son {remaining} model yanıtı bekleniyor, ardından otomatik birleştirilip doğrulanacak…",
+  "organize.run.tailWaitingSessions": "Tüm istekler gönderildi — son {remaining} özet bekleniyor…",
+  "organize.run.substepSummary": "Paralel özetleme",
+  "organize.run.substepCluster": "Paralel kümeleme",
+  "organize.run.substepQuick": "Paralel düzenleme",
+  "organize.run.substepValidate": "Birleştir ve doğrula"
 }

@@ -514,14 +514,14 @@
     "many": "Można uporządkować {n} sesji",
     "other": "Można uporządkować {n} sesji"
   },
-  "organize.candidates.empty": "Brak niepustych, niepogrupowanych sesji do uporządkowania.",
+  "organize.candidates.empty": "Brak niepustych sesji dostępnych do uporządkowania.",
   "organize.candidates.batchSize": "Maksymalna liczba sesji na żądanie do modelu",
   "organize.candidates.concurrency": "Jednoczesne żądania do modelu",
   "organize.candidates.select": "Sesje do uporządkowania",
   "organize.candidates.selectAll": "Zaznacz wszystkie wyniki",
   "organize.candidates.clear": "Wyczyść zaznaczenie",
   "organize.candidates.selected": "Zaznaczono {selected} z {total}",
-  "organize.candidates.search": "Szukaj tytułów lub obszarów roboczych",
+  "organize.candidates.search": "Szukaj grup, tytułów lub obszarów roboczych",
   "organize.candidates.matches": "Liczba wyników: {count}",
   "organize.candidates.loading": "Wczytywanie sesji…",
   "organize.candidates.loadError": "Nie udało się wczytać sesji. Odśwież listę lub zaktualizuj wtyczkę hosta.",
@@ -697,5 +697,12 @@
   "organize.preview.summary": "{groups} nowych · {moves} przenoszonych · {unchanged} bez zmian · {pending} do decyzji",
   "organize.preview.unchanged": "Pozostaw w bieżącej grupie (bez zmian)",
   "organize.run.concurrency": "{n} równolegle",
-  "organize.run.stopAction": "Zatrzymaj porządkowanie"
+  "organize.run.stopAction": "Zatrzymaj porządkowanie",
+  "organize.run.inFlight": "W toku: {count}",
+  "organize.run.tailWaiting": "Wszystkie partie zostały wysłane — oczekiwanie na ostatnie {remaining} odpowiedzi modelu przed automatycznym scaleniem i weryfikacją…",
+  "organize.run.tailWaitingSessions": "Wszystkie żądania zostały wysłane — oczekiwanie na ostatnie {remaining} podsumowania…",
+  "organize.run.substepSummary": "Równoległe podsumowanie",
+  "organize.run.substepCluster": "Równoległe grupowanie",
+  "organize.run.substepQuick": "Równoległe porządkowanie",
+  "organize.run.substepValidate": "Scalanie i weryfikacja"
 }

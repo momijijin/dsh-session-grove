@@ -47,17 +47,29 @@ const defer = (callback, delay) => {
   return () => clearTimeout(timer)
 }
 
-const progressFor = (next, previous) => ({
-  total: maxCount(next?.total, previous.total),
-  processed: maxCount(next?.processed, previous.processed),
-  succeeded: maxCount(next?.succeeded, previous.succeeded),
-  skipped: maxCount(next?.skipped, previous.skipped),
-  retrying: isCount(next?.retrying) ? next.retrying : previous.retrying,
-  counts: {
-    ...previous.counts,
-    ...Object.fromEntries(COUNTS.filter((key) => isCount(next?.counts?.[key])).map((key) => [key, next.counts[key]])),
-  },
-})
+const inFlightFor = (next, previous) => {
+  if (isCount(next?.inFlight)) return next.inFlight > 0 ? next.inFlight : undefined
+  if (isCount(next?.processed) && isCount(next?.succeeded) && isCount(next?.skipped) && isCount(next?.retrying)) {
+    return undefined
+  }
+  return isCount(previous?.inFlight) && previous.inFlight > 0 ? previous.inFlight : undefined
+}
+
+const progressFor = (next, previous) => {
+  const inFlight = inFlightFor(next, previous)
+  return {
+    total: maxCount(next?.total, previous.total),
+    processed: maxCount(next?.processed, previous.processed),
+    succeeded: maxCount(next?.succeeded, previous.succeeded),
+    skipped: maxCount(next?.skipped, previous.skipped),
+    retrying: isCount(next?.retrying) ? next.retrying : previous.retrying,
+    ...(inFlight === undefined ? {} : { inFlight }),
+    counts: {
+      ...previous.counts,
+      ...Object.fromEntries(COUNTS.filter((key) => isCount(next?.counts?.[key])).map((key) => [key, next.counts[key]])),
+    },
+  }
+}
 
 const usageFor = (next, previous) => {
   if (!isCount(next?.calls) || !COMPLETENESS.has(next.completeness) || next.calls < (previous?.calls ?? 0)) return previous

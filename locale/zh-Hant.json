@@ -486,14 +486,14 @@
     "one": "有 {n} 個工作階段可整理",
     "other": "有 {n} 個工作階段可整理"
   },
-  "organize.candidates.empty": "沒有可整理的非空未分組工作階段。",
+  "organize.candidates.empty": "沒有可整理的非空工作階段。",
   "organize.candidates.batchSize": "每次模型請求最多處理的工作階段數",
   "organize.candidates.concurrency": "同時進行的模型請求數",
   "organize.candidates.select": "選擇要整理的工作階段",
   "organize.candidates.selectAll": "全選符合項目",
   "organize.candidates.clear": "清除選取",
   "organize.candidates.selected": "已選 {selected} / 共 {total} 個",
-  "organize.candidates.search": "搜尋標題或工作區",
+  "organize.candidates.search": "搜尋分組、標題或工作區",
   "organize.candidates.matches": "{count} 筆符合",
   "organize.candidates.loading": "正在載入工作階段…",
   "organize.candidates.loadError": "無法載入工作階段。請重新整理清單或更新宿主外掛。",
@@ -665,5 +665,12 @@
   "organize.preview.summary": "新建 {groups} 組 · 將移動 {moves} · 保持原位 {unchanged} · 待決定 {pending}",
   "organize.preview.unchanged": "保持原位（無需變更）",
   "organize.run.concurrency": "{n} 路並行",
-  "organize.run.stopAction": "停止整理"
+  "organize.run.stopAction": "停止整理",
+  "organize.run.inFlight": "請求中：{count}",
+  "organize.run.tailWaiting": "已全部發出，正等待最後 {remaining} 批模型回應，完成後將自動合併並驗證…",
+  "organize.run.tailWaitingSessions": "已全部發出，正等待最後 {remaining} 筆摘要回應…",
+  "organize.run.substepSummary": "平行摘要",
+  "organize.run.substepCluster": "平行分群",
+  "organize.run.substepQuick": "平行整理",
+  "organize.run.substepValidate": "合併與驗證"
 }

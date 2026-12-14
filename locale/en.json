@@ -486,14 +486,14 @@
     "one": "{n} session can be organized",
     "other": "{n} sessions can be organized"
   },
-  "organize.candidates.empty": "No non-empty ungrouped sessions to organize.",
+  "organize.candidates.empty": "No non-empty sessions available to organize.",
   "organize.candidates.batchSize": "Maximum sessions per model request",
   "organize.candidates.concurrency": "Concurrent model requests",
   "organize.candidates.select": "Sessions to organize",
   "organize.candidates.selectAll": "Select all matches",
   "organize.candidates.clear": "Clear selection",
   "organize.candidates.selected": "{selected} of {total} selected",
-  "organize.candidates.search": "Search titles or workspaces",
+  "organize.candidates.search": "Search groups, titles, or workspaces",
   "organize.candidates.matches": "Matches: {count}",
   "organize.candidates.loading": "Loading sessions…",
   "organize.candidates.loadError": "Couldn’t load sessions. Refresh the list or update the host plugin.",
@@ -665,5 +665,12 @@
   "organize.preview.summary": "{groups} new · {moves} moving · {unchanged} unchanged · {pending} pending",
   "organize.preview.unchanged": "Keep in current group (no change)",
   "organize.run.concurrency": "{n} concurrent",
-  "organize.run.stopAction": "Stop organizing"
+  "organize.run.stopAction": "Stop organizing",
+  "organize.run.inFlight": "In flight: {count}",
+  "organize.run.tailWaiting": "All batches sent — waiting for the final {remaining} to return before merging and validating…",
+  "organize.run.tailWaitingSessions": "All requests sent — waiting for the final {remaining} summaries to return…",
+  "organize.run.substepSummary": "Parallel summaries",
+  "organize.run.substepCluster": "Parallel clustering",
+  "organize.run.substepQuick": "Parallel organize",
+  "organize.run.substepValidate": "Merge & validate"
 }

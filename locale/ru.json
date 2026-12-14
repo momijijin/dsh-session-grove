@@ -514,14 +514,14 @@
     "many": "Можно организовать {n} сессий",
     "other": "Можно организовать {n} сессии"
   },
-  "organize.candidates.empty": "Нет непустых сессий вне групп для организации.",
+  "organize.candidates.empty": "Нет непустых сеансов, доступных для организации.",
   "organize.candidates.batchSize": "Максимум сессий на запрос к модели",
   "organize.candidates.concurrency": "Одновременных запросов к модели",
   "organize.candidates.select": "Сессии для группировки",
   "organize.candidates.selectAll": "Выбрать все совпадения",
   "organize.candidates.clear": "Снять выделение",
   "organize.candidates.selected": "Выбрано {selected} из {total}",
-  "organize.candidates.search": "Поиск по заголовку или рабочей области",
+  "organize.candidates.search": "Поиск по группе, заголовку или рабочей области",
   "organize.candidates.matches": "Совпадений: {count}",
   "organize.candidates.loading": "Загрузка сессий…",
   "organize.candidates.loadError": "Не удалось загрузить сессии. Обновите список или плагин хоста.",
@@ -697,5 +697,12 @@
   "organize.preview.summary": "Новых {groups} · Перемещение {moves} · Без изменений {unchanged} · На решение {pending}",
   "organize.preview.unchanged": "Оставить в текущей группе (без изменений)",
   "organize.run.concurrency": "Параллельно: {n}",
-  "organize.run.stopAction": "Остановить сортировку"
+  "organize.run.stopAction": "Остановить сортировку",
+  "organize.run.inFlight": "В работе: {count}",
+  "organize.run.tailWaiting": "Все пакеты отправлены — ожидание последних {remaining} ответов модели перед автоматическим объединением и проверкой…",
+  "organize.run.tailWaitingSessions": "Все запросы отправлены — ожидание последних {remaining} сводок…",
+  "organize.run.substepSummary": "Параллельные сводки",
+  "organize.run.substepCluster": "Параллельная группировка",
+  "organize.run.substepQuick": "Параллельная сортировка",
+  "organize.run.substepValidate": "Объединение и проверка"
 }

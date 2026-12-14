@@ -486,14 +486,14 @@
     "one": "{n} Sitzung kann organisiert werden",
     "other": "{n} Sitzungen können organisiert werden"
   },
-  "organize.candidates.empty": "Keine nicht leeren, nicht gruppierten Sitzungen zum Organisieren.",
+  "organize.candidates.empty": "Keine nicht leeren Sitzungen zum Organisieren verfügbar.",
   "organize.candidates.batchSize": "Maximale Sitzungsanzahl pro Modellanfrage",
   "organize.candidates.concurrency": "Gleichzeitige Modellanfragen",
   "organize.candidates.select": "Zu organisierende Sitzungen",
   "organize.candidates.selectAll": "Alle Treffer auswählen",
   "organize.candidates.clear": "Auswahl aufheben",
   "organize.candidates.selected": "{selected} von {total} ausgewählt",
-  "organize.candidates.search": "Titel oder Arbeitsbereiche suchen",
+  "organize.candidates.search": "Gruppen, Titel oder Arbeitsbereiche suchen",
   "organize.candidates.matches": "Treffer: {count}",
   "organize.candidates.loading": "Sitzungen werden geladen…",
   "organize.candidates.loadError": "Sitzungen konnten nicht geladen werden. Lade die Liste neu oder aktualisiere das Host-Plugin.",
@@ -665,5 +665,12 @@
   "organize.preview.summary": "{groups} neu · {moves} verschoben · {unchanged} unverändert · {pending} offen",
   "organize.preview.unchanged": "In aktueller Gruppe belassen (keine Änderung)",
   "organize.run.concurrency": "{n} parallel",
-  "organize.run.stopAction": "Organisieren stoppen"
+  "organize.run.stopAction": "Organisieren stoppen",
+  "organize.run.inFlight": "Aktiv: {count}",
+  "organize.run.tailWaiting": "Alle Stapel gesendet – warte auf die letzten {remaining} Modellantworten, danach werden die Ergebnisse automatisch zusammengeführt und geprüft…",
+  "organize.run.tailWaitingSessions": "Alle Anfragen gesendet – warte auf die letzten {remaining} Zusammenfassungen…",
+  "organize.run.substepSummary": "Paralleles Zusammenfassen",
+  "organize.run.substepCluster": "Paralleles Bündeln",
+  "organize.run.substepQuick": "Paralleles Sortieren",
+  "organize.run.substepValidate": "Zusammenführen & prüfen"
 }

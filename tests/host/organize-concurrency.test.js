@@ -9,7 +9,10 @@ import {
   ORGANIZE_LIMITS,
   QUICK_BATCH_CONCURRENCY,
 } from '../../src/core/organize-limits.js'
+import { isOrganizeRunSnapshot } from '../../src/client/api.js'
 import { createOrganizeLlm, SUMMARY_SYSTEM_PROMPT } from '../../src/host/organize-llm.js'
+import { createOrganizeRunCoordinator } from '../../src/host/organize-run-coordinator.js'
+import { projectOrganizeEvent } from '../../src/host/organize-run-diagnostics.js'
 import { createOrganizeService } from '../../src/host/organize-service.js'
 import { estimateOrganizeRun, mountRoutes } from './helpers.js'
 
@@ -762,4 +765,326 @@ test('non-LLM fatal errors rethrow unmodified without withCounters and without s
     assert.equal(logs.filter((entry) => entry.event === 'session-failed').length, 0)
     assert.deepEqual(itemEvents, [])
   }
+})
+
+/* --------------------------- inFlight real-time progress & coordinator */
+
+test('executePlan tracks live inFlight during quick and deep concurrent tails and omits inFlight at 0', async () => {
+  // 1. Quick mode: 4 batches at concurrency=2; hold batch 0 as a slow tail while 1..3 finish.
+  {
+    const gates = Array.from({ length: 4 }, () => Promise.withResolvers())
+    const started = []
+    const events = []
+    const { service } = makeServiceFixture(4, {
+      script: async (call) => {
+        const num = Number(call.wire.sessions[0].id.slice(1))
+        started.push(num)
+        if (num !== 0) {
+          await turn()
+          return {}
+        }
+        // Wait until the other 3 batches have finished so we observe the 3/4 + inFlight=1 tail.
+        await gates[0].promise
+        return {}
+      },
+    })
+    const run = service.executePlan({
+      profileId: 'default',
+      runId: 'inflight-quick',
+      mode: 'quick',
+      logic: { preset: '', text: '' },
+      modelSelection: MODEL,
+      batchSize: 1,
+      concurrency: 2,
+    }, {
+      onProgress: (event) => {
+        events.push(structuredClone(event))
+        if (event.stage === 'quick' && event.progress?.processed === 3 && event.progress?.inFlight === 1) {
+          gates[0].resolve()
+        }
+      },
+    })
+    await run
+    const quickProgress = events.filter((e) => e.stage === 'quick' && e.progress).map((e) => e.progress)
+    assert.equal(Object.hasOwn(quickProgress[0], 'inFlight'), false, 'initial quick progress omits inFlight')
+    assert.ok(quickProgress.some((p) => p.inFlight === 2), 'peaks at concurrency=2 inFlight')
+    assert.ok(quickProgress.some((p) => p.processed === 3 && p.total === 4 && p.inFlight === 1), 'observes 3/4 tail with inFlight=1')
+    assert.equal(
+      quickProgress.some((p) => p.processed === p.total && Object.hasOwn(p, 'inFlight')),
+      false,
+      'never emits processed === total alongside active inFlight',
+    )
+    assert.equal(Object.hasOwn(quickProgress.at(-1), 'inFlight'), false, 'final quick progress omits inFlight')
+  }
+
+  // 2. Deep mode: summary + cluster track inFlight and omit at completion/validate.
+  {
+    const tailGate = Promise.withResolvers()
+    const events = []
+    const { service } = makeServiceFixture(3, {
+      script: async (call) => {
+        if (call.summary) {
+          await turn()
+          return { value: { summary: `Sum ${call.wire.id}`, project: 'p', stage: 'done', topics: ['t'] } }
+        }
+        const num = Number(call.wire.sessions[0].id.slice(1))
+        if (num === 0) await tailGate.promise
+        else await turn()
+        return {
+          value: {
+            groups: [{ ref: `r${num}`, name: `Cluster ${num}`, parentId: null }],
+            assignments: [{ sessionId: `s${num}`, target: `r${num}`, confidence: 'high' }],
+            unassigned: [],
+          },
+        }
+      },
+    })
+    await service.executePlan({
+      profileId: 'default',
+      runId: 'inflight-deep',
+      mode: 'deep',
+      logic: { preset: '', text: '' },
+      modelSelection: MODEL,
+      batchSize: 1,
+      concurrency: 2,
+    }, {
+      onProgress: (event) => {
+        events.push(structuredClone(event))
+        if (event.stage === 'cluster' && event.progress?.processed === 2 && event.progress?.inFlight === 1) {
+          tailGate.resolve()
+        }
+      },
+    })
+    const summaryProgress = events.filter((e) => e.stage === 'summary' && e.progress).map((e) => e.progress)
+    const clusterProgress = events.filter((e) => e.stage === 'cluster' && e.progress).map((e) => e.progress)
+    const validateProgress = events.filter((e) => e.stage === 'validate' && e.progress).map((e) => e.progress)
+    assert.ok(summaryProgress.some((p) => p.inFlight === 2), 'summary observes concurrent inFlight=2')
+    assert.equal(Object.hasOwn(summaryProgress.at(-1), 'inFlight'), false, 'summary final progress omits inFlight')
+    assert.ok(clusterProgress.some((p) => p.processed === 2 && p.total === 3 && p.inFlight === 1), 'cluster observes 2/3 tail with inFlight=1')
+    assert.equal(
+      clusterProgress.some((p) => p.processed === p.total && Object.hasOwn(p, 'inFlight')),
+      false,
+      'cluster never emits processed === total alongside active inFlight',
+    )
+    assert.equal(Object.hasOwn(clusterProgress.at(-1), 'inFlight'), false, 'cluster final progress omits inFlight')
+    assert.equal(Object.hasOwn(validateProgress[0], 'inFlight'), false, 'validate omits inFlight')
+  }
+})
+
+test('inFlight pairs strictly back to zero and omits on error and cancellation across quick, summary and cluster', async () => {
+  // 1. Direct summarize & cluster onActive balance on abort and fatal error.
+  for (const scenario of ['abort', 'fatal']) {
+    for (const phase of ['summarize', 'cluster']) {
+      let active = 0
+      let peak = 0
+      const controller = new AbortController()
+      const entered = Promise.withResolvers()
+      const { llm } = makeDirectLlm({
+        script: async (call) => {
+          entered.resolve()
+          if (scenario === 'fatal') {
+            return { finish: { kind: 'error', failure: { code: 'QUOTA', message: 'quota' } } }
+          }
+          await new Promise((resolve) => {
+            if (call.signal.aborted) resolve()
+            else call.signal.addEventListener('abort', resolve, { once: true })
+          })
+          return { finish: { kind: 'aborted' } }
+        },
+      })
+      const onActive = (delta) => {
+        active += delta
+        peak = Math.max(peak, active)
+      }
+      const run = phase === 'summarize'
+        ? llm.summarize({
+            candidates: [{ id: 's0', title: 'T0', cwd: '/w' }, { id: 's1', title: 'T1', cwd: '/w' }],
+            model: MODEL,
+            concurrency: 2,
+            signal: controller.signal,
+            onActive,
+          })
+        : llm.cluster({
+            doc: { version: 1, groups: [], ungrouped: [] },
+            requests: ['s0', 's1'].map((id) => ({
+              system: 'sys',
+              user: JSON.stringify({ sessions: [{ id }] }),
+              maxTokens: 512,
+              sessionIds: [id],
+              candidateCount: 1,
+            })),
+            model: MODEL,
+            concurrency: 2,
+            signal: controller.signal,
+            onActive,
+          })
+      if (scenario === 'abort') {
+        await entered.promise
+        controller.abort(new DOMException('cancel', 'AbortError'))
+      }
+      await assert.rejects(run)
+      assert.ok(peak >= 1, `${phase}/${scenario}: should observe active > 0`)
+      assert.equal(active, 0, `${phase}/${scenario}: onActive must strictly return to 0`)
+    }
+  }
+
+  // 2. Quick executePlan omits inFlight after failure.
+  const events = []
+  const { service } = makeServiceFixture(2, {
+    script: async () => ({ finish: { kind: 'error', failure: { code: 'QUOTA', message: 'quota' } } }),
+  })
+  await assert.rejects(service.executePlan({
+    profileId: 'default',
+    runId: 'inflight-quick-fail',
+    mode: 'quick',
+    logic: { preset: '', text: '' },
+    modelSelection: MODEL,
+    batchSize: 1,
+    concurrency: 2,
+  }, {
+    onProgress: (event) => events.push(structuredClone(event)),
+  }))
+  const quickProgress = events.filter((e) => e.stage === 'quick' && e.progress).map((e) => e.progress)
+  assert.ok(quickProgress.some((p) => p.inFlight >= 1))
+  assert.equal(Object.hasOwn(quickProgress.at(-1), 'inFlight'), false, 'failed quick run omits inFlight on final progress')
+})
+
+test('coordinator progressFor preserves inFlight on usage/partial updates, clears on full zero snapshot or stage change, and diagnostics/api validate inFlight', async () => {
+  let at = 100
+  const jobs = new Set()
+  const logs = []
+  const model = Promise.withResolvers()
+  const executing = Promise.withResolvers()
+  let onProgressFn
+  let persisted = null
+  const coordinator = createOrganizeRunCoordinator({
+    hostEpoch: 'epoch-in',
+    recovery: {
+      load: async () => persisted,
+      write: async (file, _prev, verify) => {
+        await verify?.()
+        persisted = file
+        return 'written'
+      },
+      dispose: async () => {},
+    },
+    now: () => at,
+    schedule: (fn) => {
+      const job = { fn }
+      jobs.add(job)
+      return () => jobs.delete(job)
+    },
+    log: (entry) => logs.push(entry),
+    validateBaseline: () => {},
+    execute: (_request, context) => {
+      onProgressFn = context.onProgress
+      executing.resolve()
+      return model.promise
+    },
+  })
+  const admission = coordinator.issue({
+    runId: 'run-if',
+    profileId: 'p1',
+    docRevision: 1,
+    request: { mode: 'deep', logic: { preset: 'topic' } },
+    estimate: { totalTokens: 10 },
+  })
+  await coordinator.start({
+    profileId: 'p1',
+    runId: 'run-if',
+    ticket: admission.token,
+    confirmDeep: true,
+    allowOverLimit: false,
+  })
+  const runJobs = [...jobs]
+  jobs.clear()
+  const workerTask = Promise.all(runJobs.map((job) => job.fn()))
+  await executing.promise
+
+  // Enter cluster with 2 inFlight
+  onProgressFn({ stage: 'cluster', progress: { total: 4, processed: 2, succeeded: 2, skipped: 0, retrying: 0, inFlight: 2 } })
+  let snap = await coordinator.status('p1', 'run-if')
+  assert.equal(snap.progress.inFlight, 2)
+  assert.equal(isOrganizeRunSnapshot(snap), true)
+
+  // Usage-only update (onAttempt: next progress is undefined) MUST preserve previous.inFlight = 2
+  onProgressFn({
+    stage: 'cluster',
+    usage: { calls: 1, inputTokens: 10, outputTokens: 5, totalTokens: 15, completeness: 'reported' },
+  })
+  snap = await coordinator.status('p1', 'run-if')
+  assert.equal(snap.progress.inFlight, 2, 'usage-only onProgress must preserve active inFlight')
+  assert.equal(snap.usage.calls, 1)
+
+  // Partial counts-only update MUST also preserve previous.inFlight = 2
+  onProgressFn({ stage: 'cluster', progress: { counts: { candidates: 4 } } })
+  snap = await coordinator.status('p1', 'run-if')
+  assert.equal(snap.progress.inFlight, 2, 'partial counts update must preserve active inFlight')
+
+  // Full worker progress snapshot omitting inFlight (inFlight dropped to 0) MUST clear and omit inFlight
+  onProgressFn({ stage: 'cluster', progress: { total: 4, processed: 4, succeeded: 4, skipped: 0, retrying: 0 } })
+  snap = await coordinator.status('p1', 'run-if')
+  assert.equal(Object.hasOwn(snap.progress, 'inFlight'), false, 'full worker snapshot omitting inFlight must clear it')
+  assert.equal(isOrganizeRunSnapshot(snap), true)
+
+  // Explicit inFlight: 1 then explicit inFlight: 0 clears and omits
+  onProgressFn({ stage: 'cluster', progress: { inFlight: 1 } })
+  snap = await coordinator.status('p1', 'run-if')
+  assert.equal(snap.progress.inFlight, 1)
+  onProgressFn({ stage: 'cluster', progress: { inFlight: 0 } })
+  snap = await coordinator.status('p1', 'run-if')
+  assert.equal(Object.hasOwn(snap.progress, 'inFlight'), false, 'explicit inFlight: 0 must be omitted')
+
+  // Stage transition naturally clears inFlight via initialProgress
+  onProgressFn({ stage: 'cluster', progress: { inFlight: 1 } })
+  snap = await coordinator.status('p1', 'run-if')
+  assert.equal(snap.progress.inFlight, 1)
+  onProgressFn({ stage: 'validate', progress: { total: null, processed: 0, succeeded: 0, skipped: 0, retrying: 0 } })
+  snap = await coordinator.status('p1', 'run-if')
+  assert.equal(snap.stage, 'validate')
+  assert.equal(Object.hasOwn(snap.progress, 'inFlight'), false, 'stage transition must clear inFlight')
+
+  // Diagnostics allowlist preserves inFlight and omits when absent/invalid
+  const projectedWith = projectOrganizeEvent({
+    event: 'progress',
+    stage: 'cluster',
+    progress: { total: 24, processed: 23, succeeded: 23, skipped: 0, retrying: 0, inFlight: 1, counts: {} },
+  })
+  assert.equal(projectedWith.progress.inFlight, 1)
+  const projectedWithout = projectOrganizeEvent({
+    event: 'progress',
+    stage: 'cluster',
+    progress: { total: 24, processed: 24, succeeded: 24, skipped: 0, retrying: 0, counts: {} },
+  })
+  assert.equal(Object.hasOwn(projectedWithout.progress, 'inFlight'), false)
+  const projectedBad = projectOrganizeEvent({
+    event: 'progress',
+    stage: 'cluster',
+    progress: { total: 24, processed: 23, succeeded: 23, skipped: 0, retrying: 0, inFlight: -1, counts: {} },
+  })
+  assert.equal(Object.hasOwn(projectedBad.progress, 'inFlight'), false)
+
+  // Client isOrganizeRunSnapshot validates optional inFlight
+  assert.equal(isOrganizeRunSnapshot({ ...snap, progress: { ...snap.progress, inFlight: 0 } }), true)
+  assert.equal(isOrganizeRunSnapshot({ ...snap, progress: { ...snap.progress, inFlight: 3 } }), true)
+  for (const invalid of [-1, 1.5, null, '2', NaN]) {
+    assert.equal(
+      isOrganizeRunSnapshot({ ...snap, progress: { ...snap.progress, inFlight: invalid } }),
+      false,
+      `invalid inFlight=${String(invalid)} must be rejected`,
+    )
+  }
+
+  model.resolve({
+    ok: true,
+    planId: 'plan-if',
+    snapshot: { profileId: 'p1', docRevision: 1, capturedAt: at },
+    items: [],
+    groups: [],
+    estimate: { totalTokens: 10 },
+    usage: { calls: 1, inputTokens: 10, outputTokens: 5, totalTokens: 15, completeness: 'reported' },
+    warnings: [],
+    record: { planId: 'plan-if', profileId: 'p1', docRevision: 1 },
+  })
+  await workerTask
 })

@@ -542,14 +542,14 @@
     "many": "{n} جلسة قابلة للتنظيم",
     "other": "{n} جلسة قابلة للتنظيم"
   },
-  "organize.candidates.empty": "لا توجد جلسات غير فارغة وغير مجمّعة لتنظيمها.",
+  "organize.candidates.empty": "لا توجد جلسات غير فارغة متاحة للتنظيم.",
   "organize.candidates.batchSize": "الحد الأقصى للجلسات في كل طلب إلى النموذج",
   "organize.candidates.concurrency": "طلبات النموذج المتزامنة",
   "organize.candidates.select": "الجلسات المطلوب تنظيمها",
   "organize.candidates.selectAll": "تحديد كل النتائج",
   "organize.candidates.clear": "مسح التحديد",
   "organize.candidates.selected": "تم تحديد {selected} من {total}",
-  "organize.candidates.search": "ابحث في العناوين أو مساحات العمل",
+  "organize.candidates.search": "ابحث في المجموعات أو العناوين أو مساحات العمل",
   "organize.candidates.matches": "النتائج المطابقة: {count}",
   "organize.candidates.loading": "جارٍ تحميل الجلسات…",
   "organize.candidates.loadError": "تعذّر تحميل الجلسات. حدّث القائمة أو حدّث المكوّن الإضافي للمضيف.",
@@ -729,5 +729,12 @@
   "organize.preview.summary": "{groups} جديدة · {moves} ستُنقل · {unchanged} دون تغيير · {pending} معلّقة",
   "organize.preview.unchanged": "الإبقاء في المجموعة الحالية (دون تغيير)",
   "organize.run.concurrency": "{n} بالتوازي",
-  "organize.run.stopAction": "إيقاف التنظيم"
+  "organize.run.stopAction": "إيقاف التنظيم",
+  "organize.run.inFlight": "قيد التنفيذ: {count}",
+  "organize.run.tailWaiting": "تم إرسال جميع الدفعات، وبانتظار عودة آخر {remaining} دفعات من النموذج قبل الدمج والتحقق تلقائيًا…",
+  "organize.run.tailWaitingSessions": "تم إرسال جميع الطلبات، وبانتظار عودة آخر {remaining} ملخصات…",
+  "organize.run.substepSummary": "تلخيص متوازٍ",
+  "organize.run.substepCluster": "تجميع متوازٍ",
+  "organize.run.substepQuick": "تنظيم متوازٍ",
+  "organize.run.substepValidate": "دمج وتحقق"
 }

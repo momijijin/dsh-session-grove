@@ -486,14 +486,14 @@
     "one": "{n} sessão pode ser organizada",
     "other": "{n} sessões podem ser organizadas"
   },
-  "organize.candidates.empty": "Não há sessões não vazias e sem grupo para organizar.",
+  "organize.candidates.empty": "Não há sessões não vazias disponíveis para organizar.",
   "organize.candidates.batchSize": "Máximo de sessões por solicitação ao modelo",
   "organize.candidates.concurrency": "Solicitações simultâneas ao modelo",
   "organize.candidates.select": "Sessões a organizar",
   "organize.candidates.selectAll": "Selecionar todos os resultados",
   "organize.candidates.clear": "Limpar seleção",
   "organize.candidates.selected": "{selected} de {total} selecionadas",
-  "organize.candidates.search": "Pesquisar títulos ou espaços de trabalho",
+  "organize.candidates.search": "Pesquisar grupos, títulos ou espaços de trabalho",
   "organize.candidates.matches": "Resultados: {count}",
   "organize.candidates.loading": "Carregando sessões…",
   "organize.candidates.loadError": "Não foi possível carregar as sessões. Atualize a lista ou o plug-in do host.",
@@ -665,5 +665,12 @@
   "organize.preview.summary": "{groups} novos · {moves} movendo · {unchanged} mantidas · {pending} pendentes",
   "organize.preview.unchanged": "Manter no grupo atual (sem alteração)",
   "organize.run.concurrency": "{n} em paralelo",
-  "organize.run.stopAction": "Parar organização"
+  "organize.run.stopAction": "Parar organização",
+  "organize.run.inFlight": "Em curso: {count}",
+  "organize.run.tailWaiting": "Todos os lotes foram enviados; a aguardar as últimas {remaining} respostas do modelo antes de unir e validar automaticamente…",
+  "organize.run.tailWaitingSessions": "Todos os pedidos foram enviados; a aguardar os últimos {remaining} resumos…",
+  "organize.run.substepSummary": "Resumo em paralelo",
+  "organize.run.substepCluster": "Agrupamento em paralelo",
+  "organize.run.substepQuick": "Organização em paralelo",
+  "organize.run.substepValidate": "Unir e validar"
 }

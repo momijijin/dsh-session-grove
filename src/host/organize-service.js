@@ -178,12 +178,22 @@ const trackExecution = (onProgress) => {
   let complete = 0
   const enter = (stage, total = null) => {
     const progress = { total, processed: 0, succeeded: 0, skipped: 0, retrying: 0 }
-    const update = () => onProgress({ stage, progress: { ...progress } })
+    let inFlight = 0
+    const update = () => onProgress({
+      stage,
+      progress: inFlight > 0 ? { ...progress, inFlight } : { ...progress },
+    })
     update()
     return {
       onTotal(value) {
         if (value === progress.total) return
         progress.total = value
+        update()
+      },
+      onActive(delta) {
+        const next = Math.max(0, inFlight + delta)
+        if (next === inFlight) return
+        inFlight = next
         update()
       },
       onRetry(delta) {
@@ -750,16 +760,22 @@ export const createOrganizeService = ({
     if (body.mode === 'quick') {
       const progress = enter('quick', requests.length)
       const outputs = await mapQuickBatches(requests, { ...control, concurrency: quickConcurrency }, async (request, batchControl) => {
-        const generated = await llm.generateJson({
-          ...control,
-          ...progress,
-          ...batchControl,
-          ...request,
-          onDispatch: reserve(request),
-          deadlineMs: deadlineForOutput({ phase: 'quick', maxTokens: request.maxTokens, baseDeadlineMs: ORGANIZE_QUICK_DEADLINE_MS }),
-          attempts: 2,
-          phase: requests.length > 1 ? 'quick-batch' : 'quick',
-        })
+        let generated
+        try {
+          progress.onActive(1)
+          generated = await llm.generateJson({
+            ...control,
+            ...progress,
+            ...batchControl,
+            ...request,
+            onDispatch: reserve(request),
+            deadlineMs: deadlineForOutput({ phase: 'quick', maxTokens: request.maxTokens, baseDeadlineMs: ORGANIZE_QUICK_DEADLINE_MS }),
+            attempts: 2,
+            phase: requests.length > 1 ? 'quick-batch' : 'quick',
+          })
+        } finally {
+          progress.onActive(-1)
+        }
         progress.onItem(true)
         return generated.value
       })

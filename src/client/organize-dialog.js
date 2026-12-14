@@ -616,6 +616,7 @@ const progressDetails = ({ t, snapshot, phase }) => {
   const processedKey = phase === 'summary' || phase === 'scan' ? 'organize.run.processedSessions'
     : phase === 'quick' || phase === 'cluster' ? 'organize.run.processedBatches' : 'organize.run.processed'
   const tally = phase === 'summary' || phase === 'quick' || phase === 'cluster'
+  const inFlight = snapshot.state !== 'estimating' && Number.isInteger(progress?.inFlight) && progress.inFlight > 0
   return [
     Number.isInteger(progress?.total) ? h('span', { key: 'processed' }, t(processedKey, {
       processed: progress.processed, total: progress.total,
@@ -623,8 +624,75 @@ const progressDetails = ({ t, snapshot, phase }) => {
     progress && tally ? h('span', { key: 'tally' }, t('organize.run.tally', {
       succeeded: progress.succeeded, skipped: progress.skipped, retrying: progress.retrying,
     })) : null,
+    inFlight ? h('span', {
+      key: 'in-flight',
+      class: 'dsg-organize-inflight',
+      'data-testid': 'session-groups-organize-inflight',
+    }, t('organize.run.inFlight', { count: progress.inFlight })) : null,
     progressElapsed(t, snapshot),
   ]
+}
+
+const runSubsteps = ({ t, snapshot, phase }) => {
+  if (snapshot.state === 'estimating') return null
+  const isDeep = phase === 'summary' || phase === 'cluster' || (phase === 'validate' && snapshot.mode === 'deep')
+  const isQuick = phase === 'quick' || (phase === 'validate' && snapshot.mode !== 'deep')
+  if (!isDeep && !isQuick) return null
+  const steps = isDeep
+    ? [
+        ['summary', 'organize.run.substepSummary'],
+        ['cluster', 'organize.run.substepCluster'],
+        ['validate', 'organize.run.substepValidate'],
+      ]
+    : [
+        ['quick', 'organize.run.substepQuick'],
+        ['validate', 'organize.run.substepValidate'],
+      ]
+  const activeIndex = steps.findIndex(([id]) => id === phase)
+  const nodes = []
+  steps.forEach(([id, key], index) => {
+    const state = index < activeIndex ? 'done' : index === activeIndex ? 'active' : 'pending'
+    if (index > 0) {
+      nodes.push(h('span', {
+        key: `sep-${id}`,
+        class: 'dsg-organize-substep-sep dsg-organize-flow-arrow',
+        'aria-hidden': 'true',
+      }, '→'))
+    }
+    nodes.push(h('span', {
+      key: id,
+      class: 'dsg-organize-substep',
+      'data-testid': `session-groups-organize-substep-${id}`,
+      'data-substep': id,
+      'data-state': state,
+    },
+      h('span', { class: 'dsg-organize-substep-dot', 'aria-hidden': 'true' }),
+      h('span', null, t(key)),
+    ))
+  })
+  return h('div', {
+    class: 'dsg-organize-substeps',
+    'data-testid': 'session-groups-organize-substeps',
+    'data-mode': isDeep ? 'deep' : 'quick',
+    'data-phase': phase,
+  }, ...nodes)
+}
+
+const tailHint = ({ t, snapshot, phase }) => {
+  if (snapshot.state === 'estimating' || snapshot.run?.state === 'cancelling') return null
+  if (phase !== 'summary' && phase !== 'quick' && phase !== 'cluster') return null
+  const progress = snapshot.run?.progress
+  if (!Number.isInteger(progress?.total) || progress.total <= 1) return null
+  if (!Number.isInteger(progress?.processed) || progress.processed <= 0 || progress.processed >= progress.total) return null
+  if (!Number.isInteger(progress?.inFlight) || progress.inFlight <= 0) return null
+  if (progress.processed + progress.inFlight < progress.total) return null
+  const remaining = progress.total - progress.processed
+  const key = phase === 'summary' ? 'organize.run.tailWaitingSessions' : 'organize.run.tailWaiting'
+  return h('div', {
+    class: 'dsg-organize-tail-hint',
+    'data-testid': 'session-groups-organize-tail-hint',
+    'data-remaining': remaining,
+  }, t(key, { remaining }))
 }
 
 const runParamPills = ({ t, snapshot }) => {
@@ -666,6 +734,7 @@ const RunningBody = ({ t, snapshot, phase }) => {
           h('div', { class: 'dsg-organize-progress-meta' }, ...progressDetails({ t, snapshot, phase })),
         ),
       ),
+      runSubsteps({ t, snapshot, phase }),
       snapshot.state !== 'estimating'
         ? h('div', {
             class: 'dsg-organize-progress-track',
@@ -687,6 +756,7 @@ const RunningBody = ({ t, snapshot, phase }) => {
             }),
           )
         : null,
+      tailHint({ t, snapshot, phase }),
       runParamPills({ t, snapshot }),
       ...(CountsBlock({ t, counts: snapshot.counts }) ?? []),
     ),

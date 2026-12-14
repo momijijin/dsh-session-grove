@@ -486,14 +486,14 @@
     "one": "จัดระเบียบได้ {n} เซสชัน",
     "other": "จัดระเบียบได้ {n} เซสชัน"
   },
-  "organize.candidates.empty": "ไม่มีเซสชันที่ไม่ว่างและยังไม่อยู่ในกลุ่มให้จัดระเบียบ",
+  "organize.candidates.empty": "ไม่มีเซสชันที่ไม่ว่างสำหรับจัดระเบียบ",
   "organize.candidates.batchSize": "จำนวนเซสชันสูงสุดต่อคำขอไปยังโมเดล",
   "organize.candidates.concurrency": "คำขอไปยังโมเดลพร้อมกัน",
   "organize.candidates.select": "เซสชันที่จะจัดกลุ่ม",
   "organize.candidates.selectAll": "เลือกผลการค้นหาทั้งหมด",
   "organize.candidates.clear": "ล้างการเลือก",
   "organize.candidates.selected": "เลือกแล้ว {selected} จาก {total}",
-  "organize.candidates.search": "ค้นหาตามชื่อหรือพื้นที่ทำงาน",
+  "organize.candidates.search": "ค้นหากลุ่ม ชื่อ หรือพื้นที่ทำงาน",
   "organize.candidates.matches": "พบ {count} รายการ",
   "organize.candidates.loading": "กำลังโหลดเซสชัน…",
   "organize.candidates.loadError": "โหลดเซสชันไม่ได้ โปรดรีเฟรชรายการหรืออัปเดตปลั๊กอินของโฮสต์",
@@ -665,5 +665,12 @@
   "organize.preview.summary": "ใหม่ {groups} · จะย้าย {moves} · คงเดิม {unchanged} · รอตัดสินใจ {pending}",
   "organize.preview.unchanged": "คงไว้ในกลุ่มเดิม (ไม่เปลี่ยนแปลง)",
   "organize.run.concurrency": "พร้อมกัน {n} รายการ",
-  "organize.run.stopAction": "หยุดการจัดระเบียบ"
+  "organize.run.stopAction": "หยุดการจัดระเบียบ",
+  "organize.run.inFlight": "กำลังขอ: {count}",
+  "organize.run.tailWaiting": "ส่งครบทุกชุดแล้ว กำลังรอผลลัพธ์จากโมเดลอีก {remaining} ชุดสุดท้าย ก่อนรวมและตรวจสอบโดยอัตโนมัติ…",
+  "organize.run.tailWaitingSessions": "ส่งครบทุกคำขอแล้ว กำลังรอสรุปอีก {remaining} รายการสุดท้าย…",
+  "organize.run.substepSummary": "สรุปแบบขนาน",
+  "organize.run.substepCluster": "จัดกลุ่มแบบขนาน",
+  "organize.run.substepQuick": "จัดระเบียบแบบขนาน",
+  "organize.run.substepValidate": "รวมและตรวจสอบ"
 }

@@ -486,14 +486,14 @@
     "one": "{n} sesión se puede organizar",
     "other": "{n} sesiones se pueden organizar"
   },
-  "organize.candidates.empty": "No hay sesiones no vacías sin agrupar que organizar.",
+  "organize.candidates.empty": "No hay sesiones no vacías disponibles para organizar.",
   "organize.candidates.batchSize": "Máximo de sesiones por solicitud al modelo",
   "organize.candidates.concurrency": "Solicitudes simultáneas al modelo",
   "organize.candidates.select": "Sesiones que se van a organizar",
   "organize.candidates.selectAll": "Seleccionar coincidencias",
   "organize.candidates.clear": "Borrar selección",
   "organize.candidates.selected": "{selected} de {total} seleccionadas",
-  "organize.candidates.search": "Buscar títulos o espacios de trabajo",
+  "organize.candidates.search": "Buscar grupos, títulos o espacios de trabajo",
   "organize.candidates.matches": "Coincidencias: {count}",
   "organize.candidates.loading": "Cargando sesiones…",
   "organize.candidates.loadError": "No se pudieron cargar las sesiones. Actualiza la lista o el complemento del anfitrión.",
@@ -665,5 +665,12 @@
   "organize.preview.summary": "{groups} nuevos · {moves} a mover · {unchanged} sin cambios · {pending} pendientes",
   "organize.preview.unchanged": "Mantener en el grupo actual (sin cambios)",
   "organize.run.concurrency": "{n} en paralelo",
-  "organize.run.stopAction": "Detener organización"
+  "organize.run.stopAction": "Detener organización",
+  "organize.run.inFlight": "En curso: {count}",
+  "organize.run.tailWaiting": "Todos los lotes enviados; esperando las últimas {remaining} respuestas del modelo antes de combinar y validar automáticamente…",
+  "organize.run.tailWaitingSessions": "Todas las solicitudes enviadas; esperando los últimos {remaining} resúmenes…",
+  "organize.run.substepSummary": "Resumen en paralelo",
+  "organize.run.substepCluster": "Agrupación en paralelo",
+  "organize.run.substepQuick": "Organización en paralelo",
+  "organize.run.substepValidate": "Combinar y validar"
 }

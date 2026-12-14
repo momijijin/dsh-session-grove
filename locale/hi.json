@@ -486,14 +486,14 @@
     "one": "{n} सत्र व्यवस्थित किया जा सकता है",
     "other": "{n} सत्र व्यवस्थित किए जा सकते हैं"
   },
-  "organize.candidates.empty": "व्यवस्थित करने के लिए कोई गैर-खाली, बिना समूह वाला सत्र नहीं है।",
+  "organize.candidates.empty": "व्यवस्थित करने के लिए कोई गैर-खाली सत्र उपलब्ध नहीं है।",
   "organize.candidates.batchSize": "हर मॉडल अनुरोध में सत्रों की अधिकतम संख्या",
   "organize.candidates.concurrency": "एक साथ मॉडल अनुरोध",
   "organize.candidates.select": "व्यवस्थित करने के लिए सत्र",
   "organize.candidates.selectAll": "सभी मिलान चुनें",
   "organize.candidates.clear": "चयन हटाएँ",
   "organize.candidates.selected": "{total} में से {selected} चुने गए",
-  "organize.candidates.search": "शीर्षक या कार्यक्षेत्र खोजें",
+  "organize.candidates.search": "समूह, शीर्षक या कार्यक्षेत्र खोजें",
   "organize.candidates.matches": "मिलान: {count}",
   "organize.candidates.loading": "सत्र लोड हो रहे हैं…",
   "organize.candidates.loadError": "सत्र लोड नहीं हो सके। सूची रीफ़्रेश करें या होस्ट प्लगइन अपडेट करें।",
@@ -665,5 +665,12 @@
   "organize.preview.summary": "{groups} नए · {moves} स्थानांतरित · {unchanged} अपरिवर्तित · {pending} लंबित",
   "organize.preview.unchanged": "वर्तमान समूह में रखें (कोई बदलाव नहीं)",
   "organize.run.concurrency": "{n} समानांतर",
-  "organize.run.stopAction": "व्यवस्थित करना रोकें"
+  "organize.run.stopAction": "व्यवस्थित करना रोकें",
+  "organize.run.inFlight": "प्रगति में: {count}",
+  "organize.run.tailWaiting": "सभी बैच भेजे जा चुके हैं — अंतिम {remaining} मॉडल उत्तरों की प्रतीक्षा है, फिर अपने आप मिलाकर जाँच की जाएगी…",
+  "organize.run.tailWaitingSessions": "सभी अनुरोध भेजे जा चुके हैं — अंतिम {remaining} सारांशों की प्रतीक्षा है…",
+  "organize.run.substepSummary": "समानांतर सारांश",
+  "organize.run.substepCluster": "समानांतर समूहन",
+  "organize.run.substepQuick": "समानांतर व्यवस्था",
+  "organize.run.substepValidate": "मिलाएँ और जाँचें"
 }

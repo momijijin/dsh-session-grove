@@ -762,9 +762,176 @@ test('OrganizeDialog renders cascading tree, inline confirm, determinate progres
     assert.equal(byTestId(doneTree, `session-groups-organize-stage-${step}`).props['data-state'], 'done', step)
   }
 
-  // CSS contracts for workbench, hidden tools, thin scrollbars, and RTL arrows
+  // CSS contracts for workbench, hidden tools, thin scrollbars, RTL arrows, select chevron alignment, and 2x2 settings grid
   assert.match(CSS, /@container \(min-width: 680px\)/)
   assert.match(CSS, /\.dsg-organize-group-tools\[hidden\] \{ display: none; \}/)
   assert.match(CSS, /\.dsg-organize-dialog \.dsg-organize-content,/)
   assert.match(CSS, /\.dsg-organize-backdrop\[dir="rtl"\] \.dsg-organize-flow-arrow/)
+  assert.match(CSS, /\.dsg-organize-select-wrap\s*\{[^}]*align-items:\s*center;[^}]*block-size:\s*30px;/)
+  assert.match(CSS, /label\.dsg-organize-logic-field\s*>\s*\.dsg-organize-select-wrap\s*\{\s*width:\s*100%;\s*\}/)
+  assert.match(CSS, /\.dsg-organize-logic-row\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*stretch;/)
+  assert.match(CSS, /\.dsg-organize-logic-text\s*\{[^}]*flex:\s*0 0 auto;[^}]*width:\s*100%;/)
+  assert.doesNotMatch(CSS, /flex:\s*1 1 120px;/)
+  assert.match(CSS, /@container \(max-width: 420px\)\s*\{[\s\S]*?\.dsg-organize-logic-row\s*>\s*\.dsg-organize-select-wrap\s*\{\s*flex:\s*none;\s*align-self:\s*stretch;\s*width:\s*100%;\s*\}/)
+  assert.match(CSS, /@container \(min-width: 680px\)\s*\{[\s\S]*?\.dsg-organize-model-settings\s*>\s*:first-child:not\(:only-child\):not\(label\)\s*\{\s*flex:\s*1 0 100%;\s*\}/)
+  assert.match(CSS, /@container \(min-width: 680px\)\s*\{[\s\S]*?\.dsg-organize-model-settings\s*>\s*label\s*\{\s*flex:\s*1 1 calc\(50% - 4px\);\s*min-inline-size:\s*0;\s*\}/)
+  assert.match(CSS, /\.dsg-organize-substeps\s*\{/)
+  assert.match(CSS, /\.dsg-organize-substep\[data-state="active"\]/)
+  assert.match(CSS, /\.dsg-organize-tail-hint\s*\{/)
+  assert.doesNotMatch(CSS, /--dsw-elevation-surface/)
+})
+
+test('RunningBody renders mode-specific substeps, inFlight counter, and tail waiting hints with cancelling suppression', async () => {
+  const { OrganizeDialog } = await import('../../src/client/organize-dialog.js')
+  const t = (key, params) => params ? `T:${key}:${JSON.stringify(params)}` : `T:${key}`
+  const renderRunning = (overrides) => {
+    const snapshot = {
+      state: 'running',
+      open: true,
+      firstUse: false,
+      editable: false,
+      mode: 'deep',
+      logic: { preset: '', text: '' },
+      entry: { disabled: false, key: null, params: null },
+      model: { provider: 'prov', model: 'model' },
+      counts: null,
+      estimate: null,
+      usage: null,
+      overLimit: false,
+      confirm: null,
+      plan: null,
+      preview: { groups: [], existing: [], pending: [], unchanged: [], skipped: [], warnings: [], empty: false, logicUsed: '', limitHint: false },
+      applied: [],
+      skipped: [],
+      error: null,
+      undo: { available: false, reason: null },
+      cancelPrompt: false,
+      cancelPromptToken: null,
+      canCloseAndKeepRun: true,
+      canReconfigure: false,
+      runConcurrency: 3,
+      canApply: false,
+      selectedCount: 0,
+      connection: 'connected',
+      stopAction: 'cancel',
+      ...overrides,
+    }
+    const controller = { subscribe: () => () => {}, getSnapshot: () => snapshot }
+    return expand(OrganizeDialog({ controller, t }))
+  }
+
+  // Deep mode cluster tail (23/24 with inFlight=1): 3 substeps (done/active/pending), inFlight=1, tailWaiting remaining=1
+  const clusterTail = renderRunning({
+    mode: 'deep',
+    run: {
+      state: 'running',
+      stage: 'cluster',
+      progress: { total: 24, processed: 23, succeeded: 23, skipped: 0, retrying: 0, inFlight: 1, counts: {} },
+    },
+  })
+  const substeps = byTestId(clusterTail, 'session-groups-organize-substeps')
+  assert.equal(substeps.props['data-mode'], 'deep')
+  assert.equal(byTestId(clusterTail, 'session-groups-organize-substep-summary').props['data-state'], 'done')
+  assert.equal(byTestId(clusterTail, 'session-groups-organize-substep-cluster').props['data-state'], 'active')
+  assert.equal(byTestId(clusterTail, 'session-groups-organize-substep-validate').props['data-state'], 'pending')
+  assert.equal(byTestId(clusterTail, 'session-groups-organize-substep-quick'), undefined)
+  assert.equal(
+    textOf(byTestId(clusterTail, 'session-groups-organize-inflight')),
+    'T:organize.run.inFlight:{"count":1}',
+  )
+  assert.equal(
+    textOf(byTestId(clusterTail, 'session-groups-organize-tail-hint')),
+    'T:organize.run.tailWaiting:{"remaining":1}',
+  )
+  // First role="status" inside progress card MUST remain the progress title
+  const progressCard = byTestId(clusterTail, 'session-groups-organize-progress')
+  assert.equal(
+    textOf(flatten(progressCard).find((node) => node.props?.role === 'status')),
+    'T:organize.run.cluster',
+  )
+
+  // Deep mode summary tail (48/50 with inFlight=2): uses tailWaitingSessions
+  const summaryTail = renderRunning({
+    mode: 'deep',
+    run: {
+      state: 'running',
+      stage: 'summary',
+      progress: { total: 50, processed: 48, succeeded: 47, skipped: 1, retrying: 0, inFlight: 2, counts: {} },
+    },
+  })
+  assert.equal(byTestId(summaryTail, 'session-groups-organize-substep-summary').props['data-state'], 'active')
+  assert.equal(byTestId(summaryTail, 'session-groups-organize-substep-cluster').props['data-state'], 'pending')
+  assert.equal(byTestId(summaryTail, 'session-groups-organize-substep-validate').props['data-state'], 'pending')
+  assert.equal(
+    textOf(byTestId(summaryTail, 'session-groups-organize-tail-hint')),
+    'T:organize.run.tailWaitingSessions:{"remaining":2}',
+  )
+
+  // Deep mode validate phase: summary=done, cluster=done, validate=active; no inFlight or tail hint
+  const deepValidate = renderRunning({
+    mode: 'deep',
+    run: {
+      state: 'running',
+      stage: 'validate',
+      progress: { total: null, processed: 0, succeeded: 0, skipped: 0, retrying: 0, counts: {} },
+    },
+  })
+  assert.equal(byTestId(deepValidate, 'session-groups-organize-substep-summary').props['data-state'], 'done')
+  assert.equal(byTestId(deepValidate, 'session-groups-organize-substep-cluster').props['data-state'], 'done')
+  assert.equal(byTestId(deepValidate, 'session-groups-organize-substep-validate').props['data-state'], 'active')
+  assert.equal(byTestId(deepValidate, 'session-groups-organize-inflight'), undefined)
+  assert.equal(byTestId(deepValidate, 'session-groups-organize-tail-hint'), undefined)
+
+  // Quick mode quick -> validate: 2 substeps, no tail hint when queued work remains (processed + inFlight < total)
+  const quickMid = renderRunning({
+    mode: 'quick',
+    run: {
+      state: 'running',
+      stage: 'quick',
+      progress: { total: 6, processed: 2, succeeded: 2, skipped: 0, retrying: 0, inFlight: 2, counts: {} },
+    },
+  })
+  assert.equal(byTestId(quickMid, 'session-groups-organize-substeps').props['data-mode'], 'quick')
+  assert.equal(byTestId(quickMid, 'session-groups-organize-substep-quick').props['data-state'], 'active')
+  assert.equal(byTestId(quickMid, 'session-groups-organize-substep-validate').props['data-state'], 'pending')
+  assert.equal(byTestId(quickMid, 'session-groups-organize-substep-summary'), undefined)
+  assert.equal(
+    textOf(byTestId(quickMid, 'session-groups-organize-inflight')),
+    'T:organize.run.inFlight:{"count":2}',
+  )
+  assert.equal(byTestId(quickMid, 'session-groups-organize-tail-hint'), undefined)
+
+  const quickValidate = renderRunning({
+    mode: 'quick',
+    run: {
+      state: 'running',
+      stage: 'validate',
+      progress: { total: null, processed: 0, succeeded: 0, skipped: 0, retrying: 0, counts: {} },
+    },
+  })
+  assert.equal(byTestId(quickValidate, 'session-groups-organize-substep-quick').props['data-state'], 'done')
+  assert.equal(byTestId(quickValidate, 'session-groups-organize-substep-validate').props['data-state'], 'active')
+
+  // Cancelling state suppresses tail waiting hint even when processed + inFlight >= total
+  const cancellingTail = renderRunning({
+    mode: 'deep',
+    run: {
+      state: 'cancelling',
+      stage: 'cluster',
+      progress: { total: 24, processed: 23, succeeded: 23, skipped: 0, retrying: 0, inFlight: 1, counts: {} },
+    },
+  })
+  assert.equal(byTestId(cancellingTail, 'session-groups-organize-tail-hint'), undefined)
+
+  // Pre-model stages (scan) omit substeps and tail hint
+  const scanStage = renderRunning({
+    mode: 'deep',
+    run: {
+      state: 'running',
+      stage: 'scan',
+      progress: { total: null, processed: 0, succeeded: 0, skipped: 0, retrying: 0, counts: {} },
+    },
+  })
+  assert.equal(byTestId(scanStage, 'session-groups-organize-substeps'), undefined)
+  assert.equal(byTestId(scanStage, 'session-groups-organize-tail-hint'), undefined)
 })

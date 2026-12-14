@@ -486,14 +486,14 @@
     "one": "{n} sessie kan worden geordend",
     "other": "{n} sessies kunnen worden geordend"
   },
-  "organize.candidates.empty": "Geen niet-lege, niet-gegroepeerde sessies om te ordenen.",
+  "organize.candidates.empty": "Geen niet-lege sessies beschikbaar om te ordenen.",
   "organize.candidates.batchSize": "Maximumaantal sessies per modelverzoek",
   "organize.candidates.concurrency": "Gelijktijdige modelverzoeken",
   "organize.candidates.select": "Te ordenen sessies",
   "organize.candidates.selectAll": "Selecteer alle treffers",
   "organize.candidates.clear": "Selectie wissen",
   "organize.candidates.selected": "{selected} van {total} geselecteerd",
-  "organize.candidates.search": "Zoek op titel of werkruimte",
+  "organize.candidates.search": "Zoek op groep, titel of werkruimte",
   "organize.candidates.matches": "Treffers: {count}",
   "organize.candidates.loading": "Sessies laden…",
   "organize.candidates.loadError": "Kan sessies niet laden. Vernieuw de lijst of werk de hostplug-in bij.",
@@ -665,5 +665,12 @@
   "organize.preview.summary": "{groups} nieuw · {moves} verplaatst · {unchanged} ongewijzigd · {pending} openstaand",
   "organize.preview.unchanged": "In huidige groep houden (geen wijziging)",
   "organize.run.concurrency": "{n} gelijktijdig",
-  "organize.run.stopAction": "Organiseren stoppen"
+  "organize.run.stopAction": "Organiseren stoppen",
+  "organize.run.inFlight": "Bezig: {count}",
+  "organize.run.tailWaiting": "Alle batches zijn verzonden — wachten op de laatste {remaining} modelantwoorden voor automatisch samenvoegen en valideren…",
+  "organize.run.tailWaitingSessions": "Alle verzoeken zijn verzonden — wachten op de laatste {remaining} samenvattingen…",
+  "organize.run.substepSummary": "Parallel samenvatten",
+  "organize.run.substepCluster": "Parallel clusteren",
+  "organize.run.substepQuick": "Parallel ordenen",
+  "organize.run.substepValidate": "Samenvoegen en valideren"
 }

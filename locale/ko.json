@@ -486,14 +486,14 @@
     "one": "세션 {n}개를 정리할 수 있습니다",
     "other": "세션 {n}개를 정리할 수 있습니다"
   },
-  "organize.candidates.empty": "정리할 비어 있지 않은 미분류 세션이 없습니다.",
+  "organize.candidates.empty": "정리할 비어 있지 않은 세션이 없습니다.",
   "organize.candidates.batchSize": "모델 요청당 최대 세션 수",
   "organize.candidates.concurrency": "동시 모델 요청 수",
   "organize.candidates.select": "정리할 세션",
   "organize.candidates.selectAll": "일치 항목 모두 선택",
   "organize.candidates.clear": "선택 해제",
   "organize.candidates.selected": "{total}개 중 {selected}개 선택됨",
-  "organize.candidates.search": "제목 또는 작업공간 검색",
+  "organize.candidates.search": "그룹, 제목 또는 작업공간 검색",
   "organize.candidates.matches": "일치 항목 {count}개",
   "organize.candidates.loading": "세션 불러오는 중…",
   "organize.candidates.loadError": "세션을 불러올 수 없습니다. 목록을 새로고침하거나 호스트 플러그인을 업데이트하세요.",
@@ -665,5 +665,12 @@
   "organize.preview.summary": "새 그룹 {groups} · 이동 {moves} · 유지 {unchanged} · 결정 필요 {pending}",
   "organize.preview.unchanged": "현재 그룹 유지 (변경 없음)",
   "organize.run.concurrency": "{n}개 동시 실행",
-  "organize.run.stopAction": "정리 중지"
+  "organize.run.stopAction": "정리 중지",
+  "organize.run.inFlight": "요청 중: {count}",
+  "organize.run.tailWaiting": "모든 배치를 전송했습니다. 남은 {remaining}개 배치의 모델 응답을 기다린 뒤 자동으로 병합 및 검증합니다…",
+  "organize.run.tailWaitingSessions": "모든 요청을 전송했습니다. 남은 {remaining}개 요약 응답을 기다리는 중…",
+  "organize.run.substepSummary": "병렬 요약",
+  "organize.run.substepCluster": "병렬 분류",
+  "organize.run.substepQuick": "병렬 정리",
+  "organize.run.substepValidate": "병합 및 검증"
 }

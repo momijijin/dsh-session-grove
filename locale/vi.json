@@ -486,14 +486,14 @@
     "one": "Có thể sắp xếp {n} phiên",
     "other": "Có thể sắp xếp {n} phiên"
   },
-  "organize.candidates.empty": "Không có phiên không rỗng và chưa được nhóm để sắp xếp.",
+  "organize.candidates.empty": "Không có phiên không rỗng nào để sắp xếp.",
   "organize.candidates.batchSize": "Số phiên tối đa trong mỗi yêu cầu gửi đến mô hình",
   "organize.candidates.concurrency": "Yêu cầu đồng thời đến mô hình",
   "organize.candidates.select": "Các phiên cần sắp xếp",
   "organize.candidates.selectAll": "Chọn tất cả kết quả",
   "organize.candidates.clear": "Bỏ chọn tất cả",
   "organize.candidates.selected": "Đã chọn {selected} trên {total}",
-  "organize.candidates.search": "Tìm theo tiêu đề hoặc không gian làm việc",
+  "organize.candidates.search": "Tìm theo nhóm, tiêu đề hoặc không gian làm việc",
   "organize.candidates.matches": "Số kết quả: {count}",
   "organize.candidates.loading": "Đang tải phiên…",
   "organize.candidates.loadError": "Không tải được các phiên. Hãy làm mới danh sách hoặc cập nhật plugin của ứng dụng chủ.",
@@ -665,5 +665,12 @@
   "organize.preview.summary": "{groups} nhóm mới · {moves} di chuyển · {unchanged} giữ nguyên · {pending} chờ quyết định",
   "organize.preview.unchanged": "Giữ ở nhóm hiện tại (không đổi)",
   "organize.run.concurrency": "{n} song song",
-  "organize.run.stopAction": "Dừng sắp xếp"
+  "organize.run.stopAction": "Dừng sắp xếp",
+  "organize.run.inFlight": "Đang xử lý: {count}",
+  "organize.run.tailWaiting": "Đã gửi toàn bộ lô — đang chờ {remaining} phản hồi cuối từ mô hình trước khi tự động gộp và xác thực…",
+  "organize.run.tailWaitingSessions": "Đã gửi toàn bộ yêu cầu — đang chờ {remaining} bản tóm tắt cuối cùng…",
+  "organize.run.substepSummary": "Tóm tắt song song",
+  "organize.run.substepCluster": "Gom nhóm song song",
+  "organize.run.substepQuick": "Sắp xếp song song",
+  "organize.run.substepValidate": "Gộp và xác thực"
 }

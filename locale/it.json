@@ -486,14 +486,14 @@
     "one": "{n} sessione può essere organizzata",
     "other": "{n} sessioni possono essere organizzate"
   },
-  "organize.candidates.empty": "Nessuna sessione non vuota e senza gruppo da organizzare.",
+  "organize.candidates.empty": "Nessuna sessione non vuota disponibile da organizzare.",
   "organize.candidates.batchSize": "Numero massimo di sessioni per richiesta al modello",
   "organize.candidates.concurrency": "Richieste simultanee al modello",
   "organize.candidates.select": "Sessioni da organizzare",
   "organize.candidates.selectAll": "Seleziona tutti i risultati",
   "organize.candidates.clear": "Deseleziona tutto",
   "organize.candidates.selected": "{selected} di {total} selezionate",
-  "organize.candidates.search": "Cerca titoli o aree di lavoro",
+  "organize.candidates.search": "Cerca gruppi, titoli o aree di lavoro",
   "organize.candidates.matches": "Risultati: {count}",
   "organize.candidates.loading": "Caricamento delle sessioni…",
   "organize.candidates.loadError": "Impossibile caricare le sessioni. Aggiorna l’elenco o il plug-in host.",
@@ -665,5 +665,12 @@
   "organize.preview.summary": "{groups} nuovi · {moves} in spostamento · {unchanged} invariate · {pending} in attesa",
   "organize.preview.unchanged": "Mantieni nel gruppo attuale (nessuna modifica)",
   "organize.run.concurrency": "{n} in parallelo",
-  "organize.run.stopAction": "Interrompi organizzazione"
+  "organize.run.stopAction": "Interrompi organizzazione",
+  "organize.run.inFlight": "In corso: {count}",
+  "organize.run.tailWaiting": "Tutti i lotti sono stati inviati: in attesa delle ultime {remaining} risposte del modello prima dell’unione e della convalida automatiche…",
+  "organize.run.tailWaitingSessions": "Tutte le richieste sono state inviate: in attesa degli ultimi {remaining} riepiloghi…",
+  "organize.run.substepSummary": "Riepilogo parallelo",
+  "organize.run.substepCluster": "Raggruppamento parallelo",
+  "organize.run.substepQuick": "Organizzazione parallela",
+  "organize.run.substepValidate": "Unisci e convalida"
 }

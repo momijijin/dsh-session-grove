@@ -157,7 +157,7 @@ export const projectOrganizeEvent = (entry) => {
   }
   const progress = diagnosticField(entry, 'progress')
   if (progress) {
-    row.progress = numbers(progress, ['total', 'processed', 'succeeded', 'skipped', 'retrying'])
+    row.progress = numbers(progress, ['total', 'processed', 'succeeded', 'skipped', 'retrying', 'inFlight'])
     row.progress.counts = numbers(diagnosticField(progress, 'counts'),
       ['eligibleTotal', 'candidates', 'empty', 'unverified', 'excluded', 'groups', 'running'])
   }

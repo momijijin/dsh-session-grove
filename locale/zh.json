@@ -486,14 +486,14 @@
     "one": "有 {n} 个会话可整理",
     "other": "有 {n} 个会话可整理"
   },
-  "organize.candidates.empty": "没有可整理的非空未归组会话。",
+  "organize.candidates.empty": "没有可整理的非空会话。",
   "organize.candidates.batchSize": "每次模型请求最多处理的会话数",
   "organize.candidates.concurrency": "同时进行的模型请求数",
   "organize.candidates.select": "选择要整理的会话",
   "organize.candidates.selectAll": "全选匹配项",
   "organize.candidates.clear": "清空",
   "organize.candidates.selected": "已选 {selected} / 共 {total} 条",
-  "organize.candidates.search": "搜索标题或工作区",
+  "organize.candidates.search": "搜索分组、标题或工作区",
   "organize.candidates.matches": "{count} 条匹配",
   "organize.candidates.loading": "正在加载会话…",
   "organize.candidates.loadError": "无法加载会话。请刷新列表或更新宿主插件。",
@@ -665,5 +665,12 @@
   "organize.preview.summary": "新建 {groups} 组 · 将移动 {moves} · 保持原位 {unchanged} · 待决定 {pending}",
   "organize.preview.unchanged": "保持原位（无需变更）",
   "organize.run.concurrency": "{n} 路并行",
-  "organize.run.stopAction": "停止整理"
+  "organize.run.stopAction": "停止整理",
+  "organize.run.inFlight": "请求中：{count}",
+  "organize.run.tailWaiting": "已全部发出，正等待最后 {remaining} 批模型返回，完成后将自动合并校验…",
+  "organize.run.tailWaitingSessions": "已全部发出，正等待最后 {remaining} 条摘要返回…",
+  "organize.run.substepSummary": "并发摘要",
+  "organize.run.substepCluster": "并发聚类",
+  "organize.run.substepQuick": "并发整理",
+  "organize.run.substepValidate": "合并与校验"
 }
