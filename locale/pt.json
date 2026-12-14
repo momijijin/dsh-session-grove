@@ -653,7 +653,7 @@
   "organize.candidates.expandAll": "Expandir tudo",
   "organize.candidates.onlyUngrouped": "Apenas sem grupo",
   "organize.candidates.ungrouped": "Sem grupo",
-  "organize.confirm.inlineHint": "Confirme a estimativa abaixo ou ajuste as opções acima para recalcular.",
+  "organize.confirm.inlineHint": "Clique em Confirmar abaixo para iniciar ou ajuste as opções acima para recalcular.",
   "organize.preview.details": "Detalhes da execução",
   "organize.preview.doneEditGroup": "Concluir",
   "organize.preview.editGroup": "Editar",
@@ -672,5 +672,13 @@
   "organize.run.substepSummary": "Resumo em paralelo",
   "organize.run.substepCluster": "Agrupamento em paralelo",
   "organize.run.substepQuick": "Organização em paralelo",
-  "organize.run.substepValidate": "Unir e validar"
+  "organize.run.substepValidate": "Unir e validar",
+  "organize.candidates.refresh": "Atualizar lista",
+  "organize.candidates.deselectMatched": "Desmarcar resultados",
+  "organize.candidates.noMatches": "Nenhuma sessão corresponde à sua pesquisa.",
+  "organize.candidates.clearSearch": "Limpar pesquisa",
+  "organize.preview.mergeConfirm": "Confirmar mesclagem",
+  "organize.preview.emptyFilter": "Nenhum item corresponde ao filtro atual.",
+  "organize.entry.checking": "Verificando o estado da Organização inteligente…",
+  "organize.entry.busy": "Aguarde a conclusão das alterações de grupo pendentes antes de iniciar."
 }

@@ -19,7 +19,7 @@ import {
   viewBucket,
 } from '../core/organize-dialog-state.js'
 import { renderGlyph } from './icons.js'
-import { OrganizePreview } from './organize-preview.js'
+import { OrganizePreview, previewFilterCounts } from './organize-preview.js'
 import { StatusSpinner } from './components-primitives.js'
 import {
   ConfirmingBody,
@@ -406,14 +406,16 @@ const StageBar = ({ t, phase, failed = false, done = false }) => {
 
 const PreviewToolbar = ({ t, preview, filter, onFilter, allCollapsed, hasSections, onToggleCollapseAll, showDetails, onToggleDetails }) => {
   const summary = previewSummaryOf(preview)
-  const filterButton = (id, value, labelKey) => h('button', {
+  const counts = previewFilterCounts(preview)
+  const filterButton = (id, value, labelKey, count) => h('button', {
     key: id,
     type: 'button',
     class: 'dsg-organize-filter-pill',
     'data-testid': `session-groups-organize-filter-${id}`,
+    'data-count': String(count),
     'aria-pressed': filter === value ? 'true' : 'false',
     onClick: () => onFilter(value),
-  }, t(labelKey))
+  }, `${t(labelKey)} (${count})`)
   return h('div', {
     key: 'preview-toolbar',
     class: 'dsg-organize-preview-toolbar',
@@ -428,9 +430,9 @@ const PreviewToolbar = ({ t, preview, filter, onFilter, allCollapsed, hasSection
       }),
     ),
     h('div', { class: 'dsg-organize-preview-filters' },
-      filterButton('all', 'all', 'organize.preview.filterAll'),
-      filterButton('changes', 'changes', 'organize.preview.filterChanges'),
-      filterButton('needs-review', 'needs-review', 'organize.preview.filterNeedsReview'),
+      filterButton('all', 'all', 'organize.preview.filterAll', counts.all),
+      filterButton('changes', 'changes', 'organize.preview.filterChanges', counts.changes),
+      filterButton('needs-review', 'needs-review', 'organize.preview.filterNeedsReview', counts.needsReview),
       hasSections ? h('button', {
         key: 'collapse-all',
         type: 'button',
@@ -561,6 +563,8 @@ const OrganizeDialog = ({ store, t: tProp, controller, frameProps, renderTitleba
   const [collapsedGroups, setCollapsedGroups] = useState(() => ({}))
   const [editingGroups, setEditingGroups] = useState(() => ({}))
   const [unchangedOpen, setUnchangedOpen] = useState(false)
+  const [activeTargetSessionId, setActiveTargetSessionId] = useState(null)
+  const [pendingMergeTargets, setPendingMergeTargets] = useState(() => ({}))
   const focusedOnce = useRef(false)
   const contentRef = useRef(null)
   const previewPanelRef = useRef(null)
@@ -583,6 +587,8 @@ const OrganizeDialog = ({ store, t: tProp, controller, frameProps, renderTitleba
       setCollapsedGroups({})
       setEditingGroups({})
       setUnchangedOpen(false)
+      setActiveTargetSessionId(null)
+      setPendingMergeTargets({})
     }
   }, [snapshot.state])
   useLayoutEffect(() => {
@@ -593,9 +599,9 @@ const OrganizeDialog = ({ store, t: tProp, controller, frameProps, renderTitleba
     }
     const active = element.ownerDocument.activeElement
     if (!element.contains(active) || active.matches?.(':disabled') || !active.getClientRects().length) {
-      element.querySelector('.dsg-dialog-titlebar')?.focus({ preventScroll: true })
+      element.focus?.({ preventScroll: true })
     }
-  })
+  }, [bucket, snapshot.state, snapshot.canEdit])
   const onToggleTreeNode = (groupKey, currentlyExpanded) => {
     setTreeExpanded({ ...treeExpanded, [groupKey]: !currentlyExpanded })
   }
@@ -604,6 +610,9 @@ const OrganizeDialog = ({ store, t: tProp, controller, frameProps, renderTitleba
   }
   const onToggleEditGroup = (ref) => {
     setEditingGroups({ ...editingGroups, [ref]: editingGroups[ref] !== true })
+  }
+  const onPendingMergeTarget = (ref, value) => {
+    setPendingMergeTargets((prev) => ({ ...prev, [ref]: value }))
   }
   const handlers = {
     setMode: (value) => service?.setMode?.(value),
@@ -637,6 +646,7 @@ const OrganizeDialog = ({ store, t: tProp, controller, frameProps, renderTitleba
   const setupCommon = { t, snapshot, handlers, treeExpanded, onToggleNode: onToggleTreeNode, onSetTreeExpanded: setTreeExpanded }
   let previewPanel
   let body = []
+  let dock = []
   if (hideRun && snapshot.state !== 'applying') {
     body = []
   } else if (firstUse) {
@@ -653,14 +663,14 @@ const OrganizeDialog = ({ store, t: tProp, controller, frameProps, renderTitleba
     body = [
       StageBar(stageProps),
       ...SetupFields({ ...setupCommon, disabled: true }),
-      ...RunningBody({ t, snapshot, phase }),
     ]
+    dock = RunningBody({ t, snapshot, phase })
   } else if (snapshot.state === 'confirming') {
     body = [
       StageBar(stageProps),
       ...SetupFields({ ...setupCommon, disabled: snapshot.editorBlocked === true }),
-      ...ConfirmingBody({ t, snapshot }),
     ]
+    dock = ConfirmingBody({ t, snapshot })
   } else if (snapshot.state === 'retry-admission') {
     body = [StageBar(stageProps), h('div', { key: 'retry', class: 'dsg-organize-body', role: 'status' }, t('organize.run.retryBody'))]
   } else if (snapshot.state === 'running' || snapshot.state === 'checking') {
@@ -705,6 +715,10 @@ const OrganizeDialog = ({ store, t: tProp, controller, frameProps, renderTitleba
         onToggleEditGroup,
         unchangedOpen,
         onToggleUnchanged: () => setUnchangedOpen(!unchangedOpen),
+        activeTargetSessionId,
+        onActiveTargetChange: setActiveTargetSessionId,
+        pendingMergeTargets,
+        onPendingMergeTarget,
       })),
     )
     body = [
@@ -767,6 +781,7 @@ const OrganizeDialog = ({ store, t: tProp, controller, frameProps, renderTitleba
     if (snapshot.error) body.push(...FailedBody({ t, snapshot }))
   }
   if (snapshot.cancelPrompt) {
+    dock = []
     body = CancelPrompt({ t, action: snapshot.cancelPrompt })
     if (detachPrompt && previewPanel) body.push(previewPanel)
   } else {
@@ -822,6 +837,7 @@ const OrganizeDialog = ({ store, t: tProp, controller, frameProps, renderTitleba
       h('div', { class: 'dsg-organize-layout' },
         renderTitlebar?.(t('organize.title'), close),
         h('div', { ref: contentRef, class: 'dsg-dialog-content dsg-organize-content' }, ...body),
+        dock.length > 0 ? h('div', { class: 'dsg-organize-dock', 'data-testid': 'session-groups-organize-dock' }, ...dock) : null,
         footerUpdated || usage || savedDraft || actions.length > 0 ? h('div', { class: 'dsg-organize-footer' },
           footerUpdated || usage || savedDraft ? h('div', { class: 'dsg-organize-status' },
             savedDraft ? h('div', { class: 'dsg-organize-hint', role: 'status',

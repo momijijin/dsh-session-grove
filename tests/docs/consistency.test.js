@@ -19,11 +19,20 @@ test('all packaged locale dictionaries are complete and aligned', () => {
   const files = readdirSync(resolve(root, 'locale')).filter((name) => name.endsWith('.json')).sort()
   assert.equal(files.length, 19)
   const reference = Object.keys(JSON.parse(readFileSync(resolve(root, 'locale', 'en.json'), 'utf8'))).sort()
-  assert.equal(reference.length, 623)
+  assert.equal(reference.length, 631)
   const organizeParams = {
     'organize.candidates.selected': ['{selected}', '{total}'],
     'organize.candidates.breakdown': ['{grouped}', '{selected}', '{total}', '{ungrouped}'],
+    'organize.candidates.refresh': [],
+    'organize.candidates.deselectMatched': [],
+    'organize.candidates.noMatches': [],
+    'organize.candidates.clearSearch': [],
     'organize.confirm.counts': ['{selected}', '{total}'],
+    'organize.confirm.inlineHint': [],
+    'organize.entry.checking': [],
+    'organize.entry.busy': [],
+    'organize.preview.mergeConfirm': [],
+    'organize.preview.emptyFilter': [],
     'organize.run.processedSessions': ['{processed}', '{total}'],
     'organize.run.processedBatches': ['{processed}', '{total}'],
     'organize.run.inFlight': ['{count}'],

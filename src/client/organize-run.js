@@ -196,6 +196,14 @@ const createOrganizeRun = ({
   let candidateQuery = ''
   let candidateLoad = 'idle'
   let candidateToken = 0
+  let cachedBaseCandidates = null
+  let cachedBaseGroups = null
+  let cachedAllCandidates = []
+  let cachedBaseTree = null
+  let cachedFilteredBase = null
+  let cachedFilteredQuery = null
+  let cachedFilteredTree = null
+  let cachedFilteredVisibleItems = []
   let batchSize = QUICK_BATCH_SIZE
   let concurrency = ORGANIZE_DEFAULT_CONCURRENCY
   let runConcurrency = null
@@ -739,9 +747,9 @@ const createOrganizeRun = ({
     return { available: result?.available === true, reason: result?.reason ?? null }
   }
 
-  /** Entry disabled matrix (plan §3.3); every branch reuses the 84-key copy. */
+  /** Entry disabled matrix (plan §3.3). */
   const entryState = () => {
-    if (!status.loaded) return { disabled: true, key: 'organize.disabled.noService', params: { reason: 'status' } }
+    if (!status.loaded) return { disabled: true, key: 'organize.entry.checking', params: null }
     if (status.enabled === false) return { disabled: true, key: 'organize.disabled.needsEnable', params: null }
     if (status.available === false) {
       const reason = typeof status.reason === 'string' && status.reason !== '' ? status.reason : 'no-llm'
@@ -753,7 +761,7 @@ const createOrganizeRun = ({
     if (editor?.held === true && editor.mine !== true) return { disabled: true, key: 'organize.lock.heldByOther', params: null }
     const current = storeSnapshot()
     if (isPending() === true || current.optimistic === true || current.docState !== 'ready') {
-      return { disabled: true, key: 'organize.disabled.noService', params: { reason: 'busy' } }
+      return { disabled: true, key: 'organize.entry.busy', params: null }
     }
     return { disabled: false, key: null, params: null }
   }
@@ -937,15 +945,44 @@ const createOrganizeRun = ({
     return items.some(isAppliedItem)
   }
 
-  const filteredCandidateTree = () =>
-    filterCandidateTree(buildCandidateTree([...candidates.values()], candidateGroups), candidateQuery)
-
-  const filteredCandidates = () => {
-    const { visibleIds } = filteredCandidateTree()
-    if (visibleIds.length === 0) return []
-    const visibleSet = new Set(visibleIds)
-    return [...candidates.values()].filter((row) => visibleSet.has(row.id))
+  const getAllCandidates = () => {
+    if (cachedBaseCandidates !== candidates) {
+      cachedBaseCandidates = candidates
+      cachedAllCandidates = [...candidates.values()]
+      cachedBaseTree = null
+      cachedFilteredTree = null
+    }
+    return cachedAllCandidates
   }
+
+  const getBaseCandidateTree = () => {
+    const all = getAllCandidates()
+    if (cachedBaseTree === null || cachedBaseGroups !== candidateGroups) {
+      cachedBaseGroups = candidateGroups
+      cachedBaseTree = buildCandidateTree(all, candidateGroups)
+      cachedFilteredTree = null
+    }
+    return cachedBaseTree
+  }
+
+  const getFilteredCandidateState = () => {
+    const base = getBaseCandidateTree()
+    if (cachedFilteredTree === null || cachedFilteredBase !== base || cachedFilteredQuery !== candidateQuery) {
+      cachedFilteredBase = base
+      cachedFilteredQuery = candidateQuery
+      cachedFilteredTree = filterCandidateTree(base, candidateQuery)
+      if (cachedFilteredTree.visibleIds.length === 0) {
+        cachedFilteredVisibleItems = []
+      } else {
+        const visibleSet = new Set(cachedFilteredTree.visibleIds)
+        cachedFilteredVisibleItems = getAllCandidates().filter((row) => visibleSet.has(row.id))
+      }
+    }
+    return { tree: cachedFilteredTree, visibleItems: cachedFilteredVisibleItems }
+  }
+
+  const filteredCandidateTree = () => getFilteredCandidateState().tree
+  const filteredCandidates = () => getFilteredCandidateState().visibleItems
 
   const buildSnapshot = () => {
     const settlingRejection = rejectedApplySettling()
@@ -960,10 +997,10 @@ const createOrganizeRun = ({
       baselineStale: previewBaselineStale(),
       logicUsed: formatLogicUsed({ planLogic: plan?.snapshot?.logic ?? null, logic, translate: t }),
     })
-    const allCandidates = [...candidates.values()]
-    const filteredTree = usesCandidatePicker ? filteredCandidateTree() : null
-    const visibleSet = filteredTree ? new Set(filteredTree.visibleIds) : null
-    const visibleItems = visibleSet ? allCandidates.filter((row) => visibleSet.has(row.id)) : []
+    const allCandidates = getAllCandidates()
+    const filteredState = usesCandidatePicker ? getFilteredCandidateState() : null
+    const filteredTree = filteredState?.tree ?? null
+    const visibleItems = filteredState?.visibleItems ?? []
     const validSelectedIds = [...selectedIds].filter((id) => candidates.has(id))
     const ungroupedCount = allCandidates.filter((row) => (row.groupId ?? null) === null).length
     const ungroupedSelectedCount = validSelectedIds.filter((id) => (candidates.get(id)?.groupId ?? null) === null).length
@@ -1021,7 +1058,7 @@ const createOrganizeRun = ({
       modelPicker: usesModelPicker ? { state: modelLoad, groups: modelCatalog?.groups ?? [] } : null,
       candidatePicker: usesCandidatePicker ? {
         state: candidateLoad, items: allCandidates, groups: candidateGroups.map((group) => ({ ...group })),
-        query: candidateQuery, visibleItems,
+        query: candidateQuery, visibleItems, filteredCandidateTree: filteredTree,
         matchCount: filteredTree.matchCount, selectedCount: selectedIds.size,
         selectedIds: validSelectedIds, missing: missingCandidates(), batchSize, concurrency,
         ungroupedCount, ungroupedSelectedCount, groupedSelectedCount,
@@ -2427,6 +2464,14 @@ const createOrganizeRun = ({
       if (visible.every(({ id }) => selectedIds.has(id))) return true
       invalidateConfirm()
       for (const { id } of visible) selectedIds.add(id)
+    } else if (candidateQuery.trim() !== '') {
+      if (candidateLoad !== 'ready') return false
+      const visible = filteredCandidates()
+      if (visible.length === 0) return false
+      const matchedSelected = visible.filter(({ id }) => selectedIds.has(id))
+      if (matchedSelected.length === 0) return true
+      invalidateConfirm()
+      for (const { id } of matchedSelected) selectedIds.delete(id)
     } else {
       if (selectedIds.size === 0) return true
       invalidateConfirm()
@@ -2489,7 +2534,7 @@ const createOrganizeRun = ({
   }
 
   const toggleItem = (sessionId) => canEdit() ? applyPreviewEdit(togglePreviewItem(items, sessionId)) : false
-  const toggleGroup = (key) => canEdit() ? applyPreviewEdit(togglePreviewGroup(items, groups, key)) : false
+  const toggleGroup = (key) => canEdit() ? applyPreviewEdit(togglePreviewGroup(items, groups, key, storeSnapshot().doc)) : false
   const setTarget = (sessionId, target) => canEdit() ? applyPreviewEdit(setPreviewTarget(items, groups, storeSnapshot().doc, sessionId, target)) : false
   const renameGroup = (ref, name) => canEdit() ? applyPreviewEdit(renamePreviewGroup(groups, ref, name)) : false
   const setParent = (ref, parentId) => canEdit() ? applyPreviewEdit(setPreviewParent(groups, storeSnapshot().doc, ref, parentId)) : false

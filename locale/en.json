@@ -653,7 +653,7 @@
   "organize.candidates.expandAll": "Expand all",
   "organize.candidates.onlyUngrouped": "Ungrouped only",
   "organize.candidates.ungrouped": "Ungrouped",
-  "organize.confirm.inlineHint": "Confirm the estimate below or adjust settings above to re-estimate.",
+  "organize.confirm.inlineHint": "Click Confirm below to start, or adjust settings above to re-estimate.",
   "organize.preview.details": "Run details",
   "organize.preview.doneEditGroup": "Done",
   "organize.preview.editGroup": "Edit",
@@ -672,5 +672,13 @@
   "organize.run.substepSummary": "Parallel summaries",
   "organize.run.substepCluster": "Parallel clustering",
   "organize.run.substepQuick": "Parallel organize",
-  "organize.run.substepValidate": "Merge & validate"
+  "organize.run.substepValidate": "Merge & validate",
+  "organize.candidates.refresh": "Refresh list",
+  "organize.candidates.deselectMatched": "Deselect matches",
+  "organize.candidates.noMatches": "No sessions match your search.",
+  "organize.candidates.clearSearch": "Clear search",
+  "organize.preview.mergeConfirm": "Confirm merge",
+  "organize.preview.emptyFilter": "No items match the current filter.",
+  "organize.entry.checking": "Checking Smart organize status…",
+  "organize.entry.busy": "Wait for pending group changes to finish before starting Smart organize."
 }

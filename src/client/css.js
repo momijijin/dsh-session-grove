@@ -604,6 +604,7 @@ export const CSS = `
  * ------------------------------------------------------------------------- */
 .dsg-profile-menu { position: relative; display: inline-flex; flex: none; }
 .dsg-profile-trigger {
+  position: relative;
   appearance: none;
   flex: none;
   width: 24px;
@@ -620,6 +621,20 @@ export const CSS = `
 }
 .dsg-profile-trigger:hover { background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, CanvasText 10%, transparent)); color: var(--dsw-alias-label-primary, CanvasText); }
 .dsg-profile-trigger:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary, CanvasText); outline-offset: -2px; }
+.dsg-profile-organize-dot {
+  position: absolute;
+  top: 3px;
+  inset-inline-end: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-business-primary, #4d6bfe);
+  box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-layer-1, Canvas);
+  pointer-events: none;
+}
+.dsg-profile-organize-dot[data-phase="preview"] {
+  background: var(--dsw-alias-state-success, #22c55e);
+}
 /* 0.4.0-beta.64: left/right moved to JS (logical inline-start, so RTL mirrors
  * without a physical override); the box caps at the viewport. */
 .dsg-profile-popover {
@@ -1226,6 +1241,15 @@ export const CSS = `
 .dsg-organize-candidate-list::-webkit-scrollbar-thumb:hover {
   background: var(--dsw-alias-scrollbar-hover-l2, color-mix(in srgb, CanvasText 36%, transparent));
 }
+.dsg-organize-dock {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-block-size: 40%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .dsg-organize-footer { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
 .dsg-organize-status { min-inline-size: 0; overflow-wrap: anywhere; text-align: start; }
 .dsg-organize-actions { flex: 0 1 auto; flex-wrap: wrap; min-inline-size: 0; margin-inline-start: auto; }
@@ -1331,7 +1355,19 @@ export const CSS = `
   color: var(--dsw-alias-label-secondary, CanvasText);
   font-variant-numeric: tabular-nums;
 }
-.dsg-organize-tree-children > .dsg-organize-candidate { padding-inline-start: calc(28px + var(--dsg-tree-depth, 0) * 16px); }
+.dsg-organize-tree-children > .dsg-organize-candidate,
+.dsg-organize-candidate-list > .dsg-organize-candidate { padding-inline-start: calc(28px + var(--dsg-tree-depth, 0) * 16px); }
+.dsg-organize-candidate-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 0.5px dashed var(--dsw-alias-border-l3, color-mix(in srgb, CanvasText 22%, transparent));
+  background: var(--dsw-alias-bg-layer-1, Canvas);
+}
 .dsg-organize-candidate input { flex: none; width: 14px; height: 14px; margin: 2px 0 0; accent-color: var(--dsw-alias-state-business-primary, #4d6bfe); cursor: pointer; }
 @media (max-height: 220px) {
   .dsg-organize-layout > .dsg-dialog-content.dsg-organize-content { flex: none; overflow: visible; }
@@ -1459,12 +1495,16 @@ label.dsg-organize-logic-field > .dsg-organize-select-wrap { width: 100%; }
     min-block-size: 0;
     align-items: stretch;
   }
-  .dsg-organize-pane-scope { overflow: hidden; }
   .dsg-organize-pane-config { overflow-y: auto; padding-inline-end: 2px; }
-  .dsg-organize-candidate-list { flex: 1 1 auto; min-block-size: 240px; max-block-size: none; }
+  .dsg-organize-candidate-list { flex: 1 1 auto; min-block-size: 140px; max-block-size: none; }
   .dsg-organize-model-settings > :first-child:not(:only-child):not(label) { flex: 1 0 100%; }
   .dsg-organize-model-settings > label { flex: 1 1 calc(50% - 4px); min-inline-size: 0; }
   .dsg-organize-target { min-width: 190px; max-width: 280px; }
+}
+@container (max-width: 520px) {
+  .dsg-organize-group-tools { grid-template-columns: minmax(0, 1fr); }
+  .dsg-organize-item { flex-wrap: wrap; }
+  .dsg-organize-item-actions { flex-wrap: wrap; max-inline-size: 100%; }
 }
 @container (max-width: 420px) {
   .dsg-organize-layout { gap: 8px; padding: 10px; }
@@ -1488,6 +1528,24 @@ label.dsg-organize-logic-field > .dsg-organize-select-wrap { width: 100%; }
   border-radius: 8px;
   border: 0.5px solid var(--dsw-alias-border-l2, color-mix(in srgb, CanvasText 18%, transparent));
   background: var(--dsw-alias-bg-layer-1, Canvas);
+}
+.dsg-organize-group[data-unchecked="true"] {
+  opacity: 0.62;
+  border-style: dashed;
+}
+.dsg-organize-group[data-unchecked="true"]:hover,
+.dsg-organize-group[data-unchecked="true"]:focus-within {
+  opacity: 0.88;
+}
+.dsg-organize-preview-virtual {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-block-size: 440px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--dsw-alias-scrollbar-bg-l2, color-mix(in srgb, CanvasText 24%, transparent)) transparent;
 }
 .dsg-organize-group-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .dsg-organize-group-name {
@@ -1614,8 +1672,13 @@ label.dsg-organize-logic-field > .dsg-organize-select-wrap { width: 100%; }
 .dsg-organize-details-panel[hidden] { display: none; }
 .dsg-organize-group-tools > label { display: grid; align-content: end; gap: 2px; font-size: var(--dsg-font-11, 11px); }
 .dsg-organize-group-tools :is(input, select) { box-sizing: border-box; inline-size: 100%; min-inline-size: 0; text-overflow: ellipsis; }
+.dsg-organize-merge-row { display: flex; align-items: center; gap: 4px; min-inline-size: 0; }
+.dsg-organize-merge-row > .dsg-organize-merge { flex: 1 1 auto; min-inline-size: 0; }
+.dsg-organize-merge-confirm { flex: none; height: 30px; padding: 0 8px; white-space: nowrap; }
+.dsg-organize-merge-confirm:disabled { opacity: .45; cursor: not-allowed; }
 .dsg-profile-organize-reason { white-space: normal; overflow-wrap: anywhere; font-size: var(--dsg-font-11, 11px); }
 .dsg-organize-item { display: flex; align-items: flex-start; gap: 8px; padding: 6px 4px 0; border-top: 0.5px solid var(--dsw-alias-border-l2, color-mix(in srgb, CanvasText 12%, transparent)); }
+.dsg-organize-item-unchanged { padding-inline-start: 8px; }
 .dsg-organize-check { display: inline-flex; align-items: center; justify-content: center; flex: none; padding-top: 2px; cursor: pointer; }
 .dsg-organize-check input { width: 14px; height: 14px; margin: 0; accent-color: var(--dsw-alias-state-business-primary, #4d6bfe); cursor: pointer; }
 .dsg-organize-item-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
@@ -1645,7 +1708,30 @@ label.dsg-organize-logic-field > .dsg-organize-select-wrap { width: 100%; }
 .dsg-organize-item-allowed { color: var(--dsw-alias-state-success, CanvasText); }
 .dsg-organize-item-actions { display: flex; align-items: center; flex: none; gap: 6px; }
 .dsg-organize-item-actions .dsg-organize-link { flex: none; white-space: nowrap; }
+.dsg-organize-item-actions .dsg-organize-target { min-inline-size: 0; }
 .dsg-organize-target { max-width: 180px; }
+.dsg-organize-target-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  max-inline-size: 180px;
+  min-inline-size: 0;
+  cursor: pointer;
+  text-align: start;
+}
+.dsg-organize-target-trigger:hover { background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, CanvasText 8%, transparent)); }
+.dsg-organize-target-label {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dsg-organize-target-chevron {
+  display: inline-flex;
+  flex: none;
+  color: var(--dsw-alias-label-secondary, CanvasText);
+}
 .dsg-organize-link {
   appearance: none;
   border: 0;
@@ -1678,6 +1764,7 @@ label.dsg-organize-logic-field > .dsg-organize-select-wrap { width: 100%; }
   color: var(--dsw-alias-state-warning, CanvasText);
 }
 .dsg-organize-empty { padding: 10px; font-size: var(--dsg-font-13, 13px); line-height: 20px; color: var(--dsw-alias-label-secondary, CanvasText); }
+.dsg-organize-filter-empty { text-align: center; }
 .dsg-organize-skipped { display: flex; flex-direction: column; gap: 2px; font-size: var(--dsg-font-11, 11px); line-height: 16px; color: var(--dsw-alias-label-secondary, CanvasText); }
 .dsg-organize-skipped-row { display: flex; flex-wrap: wrap; column-gap: 6px; }
 .dsg-organize-skipped-row > bdi { min-inline-size: 0; color: var(--dsw-alias-label-primary, CanvasText); }

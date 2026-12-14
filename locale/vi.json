@@ -653,7 +653,7 @@
   "organize.candidates.expandAll": "Mở rộng tất cả",
   "organize.candidates.onlyUngrouped": "Chỉ chưa phân nhóm",
   "organize.candidates.ungrouped": "Chưa phân nhóm",
-  "organize.confirm.inlineHint": "Xác nhận ước tính bên dưới để bắt đầu hoặc chỉnh cài đặt bên trên để ước tính lại.",
+  "organize.confirm.inlineHint": "Nhấp Xác nhận bên dưới để bắt đầu hoặc chỉnh cài đặt bên trên để ước tính lại.",
   "organize.preview.details": "Chi tiết chạy",
   "organize.preview.doneEditGroup": "Xong",
   "organize.preview.editGroup": "Sửa",
@@ -672,5 +672,13 @@
   "organize.run.substepSummary": "Tóm tắt song song",
   "organize.run.substepCluster": "Gom nhóm song song",
   "organize.run.substepQuick": "Sắp xếp song song",
-  "organize.run.substepValidate": "Gộp và xác thực"
+  "organize.run.substepValidate": "Gộp và xác thực",
+  "organize.candidates.refresh": "Làm mới danh sách",
+  "organize.candidates.deselectMatched": "Bỏ chọn kết quả khớp",
+  "organize.candidates.noMatches": "Không có phiên nào khớp với tìm kiếm của bạn.",
+  "organize.candidates.clearSearch": "Xóa tìm kiếm",
+  "organize.preview.mergeConfirm": "Xác nhận gộp",
+  "organize.preview.emptyFilter": "Không có mục nào khớp với bộ lọc hiện tại.",
+  "organize.entry.checking": "Đang kiểm tra trạng thái Sắp xếp thông minh…",
+  "organize.entry.busy": "Hãy chờ các thay đổi nhóm đang xử lý hoàn tất trước khi bắt đầu."
 }

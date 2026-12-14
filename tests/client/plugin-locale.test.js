@@ -303,15 +303,17 @@ const loadBundledClient = async ({ warnings = [], doc = null } = {}) => {
   return { bundleSource, client: factory(fakeRequire), sandbox }
 }
 
-test('all 19 locales resolve synchronously with full 623-key dictionaries and zero require.async in lib/client.js', async (t) => {
+test('all 19 locales resolve synchronously with full dictionaries and zero require.async in lib/client.js', async (t) => {
   assert.equal(ALL_LANGUAGES.length, 19)
-  assert.equal(FULL_KEY_COUNT, 623)
+  assert.ok(FULL_KEY_COUNT >= 623)
+  const referenceKeys = Object.keys(en).sort()
 
   for (const lang of ALL_LANGUAGES) {
     assert.equal(needsLazyDictionary(lang), false, `${lang} must not need lazy loading`)
     assert.equal(await loadLazyDictionary(lang), null, `${lang} lazy loader is a no-op`)
     const dict = dictionaryFor(lang)
     assert.equal(Object.keys(dict).length, FULL_KEY_COUNT, `${lang} must have all ${FULL_KEY_COUNT} keys`)
+    assert.deepEqual(Object.keys(dict).sort(), referenceKeys, `${lang} key set must match en`)
   }
   assert.equal(dictionaryFor('ru'), ru)
   assert.equal(dictionaryFor('ja'), ja)

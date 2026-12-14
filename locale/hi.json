@@ -653,7 +653,7 @@
   "organize.candidates.expandAll": "सभी खोलें",
   "organize.candidates.onlyUngrouped": "केवल असमूहित",
   "organize.candidates.ungrouped": "असमूहित",
-  "organize.confirm.inlineHint": "शुरू करने के लिए नीचे अनुमान की पुष्टि करें या फिर से अनुमान लगाने के लिए ऊपर सेटिंग बदलें।",
+  "organize.confirm.inlineHint": "शुरू करने के लिए नीचे पुष्टि बटन पर क्लिक करें या फिर से अनुमान लगाने के लिए ऊपर सेटिंग बदलें।",
   "organize.preview.details": "रन विवरण",
   "organize.preview.doneEditGroup": "पूर्ण",
   "organize.preview.editGroup": "संपादित करें",
@@ -672,5 +672,13 @@
   "organize.run.substepSummary": "समानांतर सारांश",
   "organize.run.substepCluster": "समानांतर समूहन",
   "organize.run.substepQuick": "समानांतर व्यवस्था",
-  "organize.run.substepValidate": "मिलाएँ और जाँचें"
+  "organize.run.substepValidate": "मिलाएँ और जाँचें",
+  "organize.candidates.refresh": "सूची ताज़ा करें",
+  "organize.candidates.deselectMatched": "मिलान का चयन हटाएँ",
+  "organize.candidates.noMatches": "आपकी खोज से कोई सत्र मेल नहीं खाता।",
+  "organize.candidates.clearSearch": "खोज साफ़ करें",
+  "organize.preview.mergeConfirm": "मिलाने की पुष्टि करें",
+  "organize.preview.emptyFilter": "वर्तमान फ़िल्टर से कोई आइटम मेल नहीं खाता।",
+  "organize.entry.checking": "स्मार्ट व्यवस्था स्थिति की जाँच हो रही है…",
+  "organize.entry.busy": "स्मार्ट व्यवस्था शुरू करने से पहले लंबित समूह परिवर्तनों के पूरा होने की प्रतीक्षा करें।"
 }

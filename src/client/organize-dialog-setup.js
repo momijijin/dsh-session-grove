@@ -1,10 +1,15 @@
 /** Setup, candidate-tree, model picker, and estimate-confirmation subviews for the smart-organize modal. */
-import { createElement } from 'react'
+import { createElement, useState } from 'react'
 import { MAX_ORGANIZE_CONCURRENCY, ORGANIZE_DEFAULT_CONCURRENCY, QUICK_BATCH_SIZE } from '../core/organize-limits.js'
 import { UNGROUPED_NODE_KEY, buildCandidateTree, filterCandidateTree, groupCheckState } from '../core/organize-tree.js'
+import { computeVirtualWindow } from '../core/virtual-list.js'
 import { renderGlyph } from './icons.js'
 
 const h = createElement
+
+const CANDIDATE_VIRTUAL_THRESHOLD = 80
+const CANDIDATE_ROW_HEIGHT = 36
+const CANDIDATE_DEFAULT_VIEWPORT = 320
 
 const PRESET_OPTIONS = Object.freeze([
   ['project-stage', 'organize.logic.preset.projectStage'],
@@ -210,54 +215,40 @@ const collectTreeKeys = (tree) => {
   return keys
 }
 
-const CandidateFields = ({ t, picker, handlers, treeExpanded = {}, onToggleNode, onSetTreeExpanded }) => {
-  const state = picker.state
-  const items = Array.isArray(picker.items) ? picker.items : []
-  const groups = Array.isArray(picker.groups) ? picker.groups : []
-  const query = typeof picker.query === 'string' ? picker.query : ''
-  const visibleItems = Array.isArray(picker.visibleItems) ? picker.visibleItems : []
-  const matchCount = Number.isInteger(picker.matchCount) ? picker.matchCount : visibleItems.length
-  const selectedIds = Array.isArray(picker.selectedIds) ? picker.selectedIds : []
-  const selectedCount = Number.isInteger(picker.selectedCount) ? picker.selectedCount : selectedIds.length
-  const missing = picker.missing === true
-  const selected = new Set(selectedIds)
-  const ready = state === 'ready'
-  const fullTree = buildCandidateTree(items, groups)
-  const filtered = filterCandidateTree(fullTree, query)
-  const hasQuery = query.trim() !== ''
-  const allGroupKeys = collectTreeKeys(filtered)
-  const isNodeExpanded = (key) => Object.hasOwn(treeExpanded, key)
-    ? treeExpanded[key] === true
-    : (hasQuery ? filtered.autoExpandKeys.has(key) : key === UNGROUPED_NODE_KEY)
-  const allExpanded = allGroupKeys.length > 0 && allGroupKeys.every((key) => isNodeExpanded(key))
-  const ungroupedCount = Number.isInteger(picker.ungroupedCount)
-    ? picker.ungroupedCount
-    : items.filter((row) => (row?.groupId ?? null) === null).length
-  const ungroupedSelectedCount = Number.isInteger(picker.ungroupedSelectedCount)
-    ? picker.ungroupedSelectedCount
-    : selectedIds.filter((id) => (items.find((row) => row.id === id)?.groupId ?? null) === null).length
-  const groupedSelectedCount = Number.isInteger(picker.groupedSelectedCount)
-    ? picker.groupedSelectedCount
-    : Math.max(0, selectedCount - ungroupedSelectedCount)
-  const hasGroupedCandidates = items.some((row) => (row?.groupId ?? null) !== null)
-  const candidateAction = (label, id, onClick, disabled) => h('button', {
-    type: 'button', class: 'dsg-dialog-cancel', 'data-testid': `session-groups-organize-candidates-${id}`, onClick, disabled,
-  }, t(label))
-
-  const renderTreeNode = (node, depth = 0) => {
-    const isUngrouped = node.key === UNGROUPED_NODE_KEY
-    const label = isUngrouped ? t('organize.candidates.ungrouped') : node.name
+const flattenCandidateRows = (filtered, isNodeExpanded) => {
+  const rows = []
+  const visit = (node, depth) => {
     const expanded = isNodeExpanded(node.key)
-    const check = groupCheckState(node, selected)
-    return h('div', {
-      key: `tree-${node.key}`,
-      class: 'dsg-organize-tree-group',
-      'data-group-key': node.key,
-      'data-depth': depth,
-      'data-expanded': expanded ? 'true' : 'false',
-      style: depth > 0 ? { '--dsg-tree-depth': depth } : undefined,
-    },
-      h('div', { class: 'dsg-organize-tree-row' },
+    rows.push({ kind: 'group', key: `tree-${node.key}`, node, depth, expanded })
+    if (!expanded) return
+    for (const child of node.children) visit(child, depth + 1)
+    for (const session of node.directSessions) {
+      rows.push({ kind: 'session', key: session.id, session, groupKey: node.key, depth })
+    }
+  }
+  if (filtered.ungrouped) visit(filtered.ungrouped, 0)
+  for (const group of filtered.groups ?? []) visit(group, 0)
+  return rows
+}
+
+const CandidateList = ({ rows, selected, t, handlers, onToggleNode }) => {
+  const virtualized = rows.length > CANDIDATE_VIRTUAL_THRESHOLD
+  const [scrollState, setScrollState] = useState(() => ({ scrollTop: 0, viewportHeight: CANDIDATE_DEFAULT_VIEWPORT }))
+
+  const renderRow = (row) => {
+    if (row.kind === 'group') {
+      const { node, depth, expanded } = row
+      const isUngrouped = node.key === UNGROUPED_NODE_KEY
+      const label = isUngrouped ? t('organize.candidates.ungrouped') : node.name
+      const check = groupCheckState(node, selected)
+      return h('div', {
+        key: row.key,
+        class: 'dsg-organize-tree-row',
+        'data-group-key': node.key,
+        'data-depth': depth,
+        'data-expanded': expanded ? 'true' : 'false',
+        style: depth > 0 ? { '--dsg-tree-depth': depth } : undefined,
+      },
         h('button', {
           type: 'button',
           class: 'dsg-organize-tree-toggle',
@@ -283,26 +274,110 @@ const CandidateFields = ({ t, picker, handlers, treeExpanded = {}, onToggleNode,
         ),
         h('span', { class: 'dsg-organize-tree-badge', 'data-testid': 'session-groups-organize-tree-count' },
           `${check.selected}/${check.total}`),
+      )
+    }
+    const { session: { id, title, cwd }, groupKey, depth } = row
+    return h('label', {
+      key: row.key,
+      class: 'dsg-organize-candidate',
+      'data-group-key': groupKey,
+      'data-depth': depth,
+      style: depth > 0 ? { '--dsg-tree-depth': depth } : undefined,
+    },
+      h('input', {
+        type: 'checkbox', value: id, checked: selected.has(id), 'data-testid': 'session-groups-organize-candidate',
+        onChange: (event) => handlers.toggleCandidate(id, event.target.checked),
+      }),
+      h('span', null,
+        h('span', { dir: 'auto' }, title?.trim() || t('session.untitled')),
+        cwd ? h('span', { class: 'dsg-organize-hint', dir: 'auto' }, cwd) : null,
       ),
-      expanded ? h('div', { class: 'dsg-organize-tree-children' },
-        ...node.children.map((child) => renderTreeNode(child, depth + 1)),
-        ...node.directSessions.map(({ id, title, cwd }) => h('label', {
-          key: id,
-          class: 'dsg-organize-candidate',
-          'data-group-key': node.key,
-        },
-          h('input', {
-            type: 'checkbox', value: id, checked: selected.has(id), 'data-testid': 'session-groups-organize-candidate',
-            onChange: (event) => handlers.toggleCandidate(id, event.target.checked),
-          }),
-          h('span', null,
-            h('span', { dir: 'auto' }, title?.trim() || t('session.untitled')),
-            cwd ? h('span', { class: 'dsg-organize-hint', dir: 'auto' }, cwd) : null,
-          ),
-        )),
-      ) : null,
     )
   }
+
+  if (!virtualized) {
+    return h('div', {
+      class: 'dsg-organize-candidate-list',
+      'data-testid': 'session-groups-organize-candidate-list',
+      'data-virtualized': 'false',
+    }, ...rows.map(renderRow))
+  }
+
+  const win = computeVirtualWindow({
+    scrollTop: scrollState.scrollTop,
+    viewportHeight: scrollState.viewportHeight,
+    rowCount: rows.length,
+    rowHeight: CANDIDATE_ROW_HEIGHT,
+    gap: 0,
+    overscan: 8,
+  })
+  const onScroll = (event) => {
+    const target = event?.currentTarget
+    if (!target) return
+    const nextTop = target.scrollTop ?? 0
+    const nextHeight = target.clientHeight > 0 ? target.clientHeight : scrollState.viewportHeight
+    if (nextTop !== scrollState.scrollTop || nextHeight !== scrollState.viewportHeight) {
+      setScrollState({ scrollTop: nextTop, viewportHeight: nextHeight })
+    }
+  }
+  return h('div', {
+    class: 'dsg-organize-candidate-list',
+    'data-testid': 'session-groups-organize-candidate-list',
+    'data-virtualized': 'true',
+    onScroll,
+  },
+    win.topPad > 0 ? h('div', {
+      key: 'spacer-top',
+      class: 'dsg-virtual-spacer',
+      'data-testid': 'session-groups-organize-candidates-spacer-top',
+      'aria-hidden': 'true',
+      style: { height: `${win.topPad}px`, flexShrink: 0 },
+    }) : null,
+    ...rows.slice(win.start, win.end).map(renderRow),
+    win.bottomPad > 0 ? h('div', {
+      key: 'spacer-bottom',
+      class: 'dsg-virtual-spacer',
+      'data-testid': 'session-groups-organize-candidates-spacer-bottom',
+      'aria-hidden': 'true',
+      style: { height: `${win.bottomPad}px`, flexShrink: 0 },
+    }) : null,
+  )
+}
+
+const CandidateFields = ({ t, picker, handlers, treeExpanded = {}, onToggleNode, onSetTreeExpanded }) => {
+  const state = picker.state
+  const items = Array.isArray(picker.items) ? picker.items : []
+  const groups = Array.isArray(picker.groups) ? picker.groups : []
+  const query = typeof picker.query === 'string' ? picker.query : ''
+  const visibleItems = Array.isArray(picker.visibleItems) ? picker.visibleItems : []
+  const matchCount = Number.isInteger(picker.matchCount) ? picker.matchCount : visibleItems.length
+  const selectedIds = Array.isArray(picker.selectedIds) ? picker.selectedIds : []
+  const selectedCount = Number.isInteger(picker.selectedCount) ? picker.selectedCount : selectedIds.length
+  const missing = picker.missing === true
+  const selected = new Set(selectedIds)
+  const ready = state === 'ready'
+  const filtered = picker.filteredCandidateTree ?? filterCandidateTree(buildCandidateTree(items, groups), query)
+  const hasQuery = query.trim() !== ''
+  const allGroupKeys = collectTreeKeys(filtered)
+  const isNodeExpanded = (key) => Object.hasOwn(treeExpanded, key)
+    ? treeExpanded[key] === true
+    : (hasQuery ? filtered.autoExpandKeys.has(key) : key === UNGROUPED_NODE_KEY)
+  const allExpanded = allGroupKeys.length > 0 && allGroupKeys.every((key) => isNodeExpanded(key))
+  const ungroupedCount = Number.isInteger(picker.ungroupedCount)
+    ? picker.ungroupedCount
+    : items.filter((row) => (row?.groupId ?? null) === null).length
+  const ungroupedSelectedCount = Number.isInteger(picker.ungroupedSelectedCount)
+    ? picker.ungroupedSelectedCount
+    : selectedIds.filter((id) => (items.find((row) => row.id === id)?.groupId ?? null) === null).length
+  const groupedSelectedCount = Number.isInteger(picker.groupedSelectedCount)
+    ? picker.groupedSelectedCount
+    : Math.max(0, selectedCount - ungroupedSelectedCount)
+  const hasGroupedCandidates = items.some((row) => (row?.groupId ?? null) !== null)
+  const hasMatchedSelection = hasQuery && visibleItems.some(({ id }) => selected.has(id))
+  const candidateAction = (label, id, onClick, disabled) => h('button', {
+    type: 'button', class: 'dsg-dialog-cancel', 'data-testid': `session-groups-organize-candidates-${id}`, onClick, disabled,
+  }, t(label))
+  const flatRows = ready ? flattenCandidateRows(filtered, isNodeExpanded) : []
 
   return h('fieldset', { class: 'dsg-organize-editor', 'data-testid': 'session-groups-organize-candidates' },
     h('legend', { class: 'dsg-organize-label' }, t('organize.candidates.select')),
@@ -322,11 +397,16 @@ const CandidateFields = ({ t, picker, handlers, treeExpanded = {}, onToggleNode,
         !ready || ungroupedCount === 0),
       candidateAction('organize.candidates.selectAll', 'all', () => handlers.selectCandidates(true),
         !ready || visibleItems.length === 0 || visibleItems.every(({ id }) => selected.has(id))),
-      candidateAction('organize.candidates.clear', 'clear', () => handlers.selectCandidates(false), selectedCount === 0),
+      candidateAction(
+        hasQuery ? 'organize.candidates.deselectMatched' : 'organize.candidates.clear',
+        'clear',
+        () => handlers.selectCandidates(false),
+        hasQuery ? (!ready || !hasMatchedSelection) : selectedCount === 0,
+      ),
       candidateAction(allExpanded ? 'organize.candidates.collapseAll' : 'organize.candidates.expandAll', 'expand-all',
         () => onSetTreeExpanded?.(Object.fromEntries(allGroupKeys.map((key) => [key, !allExpanded]))),
         !ready || allGroupKeys.length === 0),
-      candidateAction('icon.refresh', 'refresh', handlers.refreshCandidates, state === 'loading'),
+      candidateAction('organize.candidates.refresh', 'refresh', handlers.refreshCandidates, state === 'loading'),
     ),
     state === 'error' ? h('div', { class: 'dsg-organize-hint', role: 'alert' }, t('organize.candidates.loadError')) :
       h('div', { class: 'dsg-organize-candidate-counts dsg-organize-hint', role: 'status' },
@@ -349,12 +429,26 @@ const CandidateFields = ({ t, picker, handlers, treeExpanded = {}, onToggleNode,
           t('organize.candidates.archivedExcludedHint'))
       : null,
     ready && missing ? h('div', { class: 'dsg-organize-hint', role: 'alert' }, t('organize.candidates.adjust')) : null,
-    ready && visibleItems.length > 0 && (filtered.ungrouped !== null || filtered.groups.length > 0)
-      ? h('div', { class: 'dsg-organize-candidate-list' },
-          filtered.ungrouped ? renderTreeNode(filtered.ungrouped, 0) : null,
-          ...filtered.groups.map((node) => renderTreeNode(node, 0)),
-        )
-      : null,
+    ready && visibleItems.length > 0 && flatRows.length > 0
+      ? h(CandidateList, { rows: flatRows, selected, t, handlers, onToggleNode })
+      : ready && hasQuery
+        ? h('div', {
+            class: 'dsg-organize-candidate-empty',
+            role: 'status',
+            'data-testid': 'session-groups-organize-candidates-empty-search',
+          },
+            h('span', { class: 'dsg-organize-hint' }, t('organize.candidates.noMatches')),
+            h('button', {
+              type: 'button',
+              class: 'dsg-dialog-cancel dsg-organize-inline-action',
+              'data-testid': 'session-groups-organize-candidates-clear-search',
+              onClick: () => {
+                onSetTreeExpanded?.({})
+                handlers.setCandidateQuery?.('')
+              },
+            }, t('organize.candidates.clearSearch')),
+          )
+        : null,
   )
 }
 

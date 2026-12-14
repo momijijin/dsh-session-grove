@@ -653,7 +653,7 @@
   "organize.candidates.expandAll": "Bentangkan semua",
   "organize.candidates.onlyUngrouped": "Hanya tanpa grup",
   "organize.candidates.ungrouped": "Tanpa grup",
-  "organize.confirm.inlineHint": "Konfirmasi estimasi di bawah atau ubah pengaturan di atas untuk menghitung ulang.",
+  "organize.confirm.inlineHint": "Klik Konfirmasi di bawah untuk memulai, atau ubah pengaturan di atas untuk menghitung ulang.",
   "organize.preview.details": "Detail proses",
   "organize.preview.doneEditGroup": "Selesai",
   "organize.preview.editGroup": "Ubah",
@@ -672,5 +672,13 @@
   "organize.run.substepSummary": "Ringkasan paralel",
   "organize.run.substepCluster": "Pengelompokan paralel",
   "organize.run.substepQuick": "Penataan paralel",
-  "organize.run.substepValidate": "Gabungkan & validasi"
+  "organize.run.substepValidate": "Gabungkan & validasi",
+  "organize.candidates.refresh": "Muat ulang daftar",
+  "organize.candidates.deselectMatched": "Batalkan pilihan hasil",
+  "organize.candidates.noMatches": "Tidak ada sesi yang cocok dengan pencarian Anda.",
+  "organize.candidates.clearSearch": "Hapus pencarian",
+  "organize.preview.mergeConfirm": "Konfirmasi gabung",
+  "organize.preview.emptyFilter": "Tidak ada item yang cocok dengan filter saat ini.",
+  "organize.entry.checking": "Memeriksa status Rapikan cerdas…",
+  "organize.entry.busy": "Tunggu hingga perubahan grup yang tertunda selesai sebelum memulai."
 }

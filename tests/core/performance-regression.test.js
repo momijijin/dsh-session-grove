@@ -4,6 +4,7 @@ import { performance } from 'node:perf_hooks'
 import { buildRenderTree } from '../../src/shared/model.js'
 import { findArchiveViolation } from '../../src/shared/archive.js'
 import { buildSearchIndex } from '../../src/core/search.js'
+import { buildPreview, pendingDisplayItems, toEditableItem } from '../../src/core/organize-preview-model.js'
 import { createTranslator, dictionaryFor, registerRuntimeDictionary } from '../../src/client/i18n/translator.js'
 import { formatDateTime } from '../../src/client/i18n/date-format.js'
 import { localeCandidates } from '../../src/client/i18n/locale-id.js'
@@ -227,4 +228,51 @@ test('i18n hot path caches locale resolution, Intl.PluralRules and Intl.DateTime
   registerRuntimeDictionary('zz', customDict)
   assert.notEqual(before, customDict)
   assert.equal(dictionaryFor('zz-Test'), customDict)
+})
+
+test('pendingDisplayItems and buildPreview scale linearly for 1,500 items across 60 existing and 20 new groups', () => {
+  const { doc } = buildLargeCatalog()
+  const newGroups = Array.from({ length: 20 }, (_, i) => ({ ref: `n-${i}`, name: `New Group ${i}`, parentId: null }))
+  const items = []
+  let newCursor = 0
+  let existingCursor = 0
+  for (let i = 0; i < SESSION_COUNT; i += 1) {
+    let target
+    if (i % 10 === 0) {
+      target = null
+    } else if (i % 10 === 1) {
+      // Points at an archived leaf group (g-leaf-0 is archived in buildLargeCatalog).
+      target = { kind: 'existing', id: 'g-leaf-0' }
+    } else if (i % 2 === 0) {
+      target = { kind: 'new', ref: `n-${newCursor % newGroups.length}` }
+      newCursor += 1
+    } else {
+      target = { kind: 'existing', id: `g-root-${existingCursor % 20}` }
+      existingCursor += 1
+    }
+    items.push(toEditableItem({
+      sessionId: `s-${i}`,
+      title: `Session ${i}`,
+      confidence: i % 3 === 0 ? 'low' : 'high',
+      selected: i % 3 !== 0 && target !== null,
+      target,
+    }))
+  }
+
+  // Warmup once, then measure.
+  pendingDisplayItems(items, newGroups, doc)
+  buildPreview({ items, groups: newGroups, doc, plan: { planId: 'perf-plan', warnings: [] } })
+
+  const started = performance.now()
+  const pending = pendingDisplayItems(items, newGroups, doc)
+  const preview = buildPreview({ items, groups: newGroups, doc, plan: { planId: 'perf-plan', warnings: [] } })
+  const elapsed = performance.now() - started
+
+  // 150 null targets + 150 archived g-leaf-0 targets = 300 pending items.
+  assert.equal(pending.length, 300)
+  assert.equal(preview.pending.length, 300)
+  assert.equal(preview.summary.pendingCount, 300)
+  assert.equal(preview.groups.length, 20)
+  assert.equal(preview.existing.length, 20)
+  assert.ok(elapsed < 150, `pendingDisplayItems + buildPreview (1,500 items) took ${elapsed.toFixed(1)}ms, expected < 150ms`)
 })

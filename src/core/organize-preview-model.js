@@ -7,7 +7,7 @@
  * translator) are passed explicitly.
  */
 import { MAX_NEW_GROUPS } from './organize-limits.js'
-import { effectiveArchived } from '../shared/archive.js'
+import { effectiveArchived, effectiveArchivedSet } from '../shared/archive.js'
 import { MAX_GROUP_NAME } from '../shared/constants.js'
 import { findGroup } from '../shared/model.js'
 
@@ -79,15 +79,22 @@ const copyItem = (item) => ({
   warnings: [...item.warnings],
 })
 
-const lookupGroup = (doc, groupId) => {
-  if (!doc || !Array.isArray(doc.groups)) return null
-  return findGroup(doc, groupId)
-}
-
 /** An existing target must still exist and must not be effectively archived. */
 const isUsableExistingTarget = (doc, groupId) => {
   if (!doc || !Array.isArray(doc.groups) || !findGroup(doc, groupId)) return false
   return effectiveArchived(doc, groupId) !== true
+}
+
+const buildValidExistingIds = (doc) => {
+  if (!doc || !Array.isArray(doc.groups)) return null
+  const archived = effectiveArchivedSet(doc)
+  const valid = new Set()
+  for (const group of doc.groups) {
+    if (group && typeof group.id === 'string' && group.id !== '' && !archived.has(group.id)) {
+      valid.add(group.id)
+    }
+  }
+  return valid
 }
 
 const normalizeParent = (doc, parentId) => {
@@ -152,26 +159,31 @@ export const formatLogicUsed = ({ planLogic = null, logic = { preset: '', text: 
   return parts.length === 0 ? translate('organize.logic.hint') : parts.join(' · ')
 }
 
-const activePreviewItems = (items) =>
-  items.filter((item) => item.skipped !== true && !isUnchangedItem(item))
-
-/** Items that do not belong to any active (selected-carrying) new or existing group section. */
-export const pendingDisplayItems = (items, groups) => {
-  const notSkipped = activePreviewItems(items)
-  const visible = new Set()
-  for (const group of groups) {
-    const list = notSkipped.filter((item) => item.target?.kind === 'new' && item.target.ref === group.ref)
-    if (list.some((item) => item.selected)) for (const item of list) visible.add(item.sessionId)
+/** Items whose target is null or whose target group is missing/unavailable (O(N + G)). */
+export const pendingDisplayItems = (items, groups, doc = null) => {
+  const validNewRefs = new Set()
+  if (Array.isArray(groups)) {
+    for (const group of groups) {
+      if (typeof group?.ref === 'string' && group.ref !== '') validNewRefs.add(group.ref)
+    }
   }
-  for (const item of notSkipped) {
-    if (item.target?.kind !== 'existing') continue
-    const targetId = item.target.id
-    const sameTarget = notSkipped.filter(
-      (candidate) => candidate.target?.kind === 'existing' && candidate.target.id === targetId,
-    )
-    if (sameTarget.some((candidate) => candidate.selected)) visible.add(item.sessionId)
+  const validExistingIds = buildValidExistingIds(doc)
+  const pending = []
+  for (const item of items) {
+    if (item.skipped === true || isUnchangedItem(item)) continue
+    const target = item.target
+    if (target?.kind === 'new' && validNewRefs.has(target.ref)) continue
+    if (
+      target?.kind === 'existing' &&
+      typeof target.id === 'string' &&
+      target.id !== '' &&
+      (validExistingIds === null || validExistingIds.has(target.id))
+    ) {
+      continue
+    }
+    pending.push(item)
   }
-  return notSkipped.filter((item) => !visible.has(item.sessionId))
+  return pending
 }
 
 /** Collect baseline, per-item, and plan-level warning descriptors for the preview. */
@@ -203,43 +215,101 @@ export const buildPreview = ({
   baselineStale = false,
   logicUsed = '',
 } = {}) => {
-  const notSkipped = activePreviewItems(items)
-  const unchangedItems = items.filter((item) => item.skipped !== true && isUnchangedItem(item))
-  const groupSections = []
+  const validNewRefs = new Set()
+  const newMap = new Map()
   for (const group of groups) {
-    const list = notSkipped.filter((item) => item.target?.kind === 'new' && item.target.ref === group.ref)
-    if (!list.some((item) => item.selected)) continue
+    if (typeof group?.ref === 'string' && group.ref !== '') {
+      validNewRefs.add(group.ref)
+      newMap.set(group.ref, [])
+    }
+  }
+  const validExistingIds = buildValidExistingIds(doc)
+  const groupNameById = new Map()
+  if (doc && Array.isArray(doc.groups)) {
+    for (const group of doc.groups) {
+      if (group && typeof group.id === 'string' && group.id !== '') {
+        groupNameById.set(group.id, group.name)
+      }
+    }
+  }
+  const existingMap = new Map()
+  const pendingList = []
+  const unchangedList = []
+  const skippedList = []
+  let moveCount = 0
+  let fromGrouped = 0
+
+  for (const item of items) {
+    if (item.skipped === true) {
+      skippedList.push(copyItem(item))
+      continue
+    }
+    if (isUnchangedItem(item)) {
+      unchangedList.push(copyItem(item))
+      continue
+    }
+    if (isAppliedItem(item)) {
+      moveCount += 1
+      if (typeof item.sourceGroupId === 'string' && item.sourceGroupId !== '') fromGrouped += 1
+    }
+    const target = item.target
+    if (target?.kind === 'new' && validNewRefs.has(target.ref)) {
+      newMap.get(target.ref).push(item)
+    } else if (
+      target?.kind === 'existing' &&
+      typeof target.id === 'string' &&
+      target.id !== '' &&
+      (validExistingIds === null || validExistingIds.has(target.id))
+    ) {
+      let list = existingMap.get(target.id)
+      if (!list) {
+        list = []
+        existingMap.set(target.id, list)
+      }
+      list.push(item)
+    } else {
+      pendingList.push(copyItem(item))
+    }
+  }
+
+  const groupSections = []
+  let activeNewGroups = 0
+  for (const group of groups) {
+    const list = newMap.get(group.ref)
+    if (!list || list.length === 0) continue
+    let selectedCount = 0
+    const copied = []
+    for (const item of list) {
+      if (item.selected === true) selectedCount += 1
+      copied.push(copyItem(item))
+    }
+    if (selectedCount > 0) activeNewGroups += 1
     groupSections.push({
       ref: group.ref,
       name: group.name,
       parentId: group.parentId,
-      items: list.map(copyItem),
-      selectedCount: list.filter((item) => item.selected).length,
+      items: copied,
+      selectedCount,
       singleSession: list.length === 1,
     })
   }
-  const existingMap = new Map()
-  for (const item of notSkipped) {
-    if (item.target?.kind !== 'existing') continue
-    const list = existingMap.get(item.target.id) ?? []
-    list.push(item)
-    existingMap.set(item.target.id, list)
-  }
+
   const existingSections = []
   for (const [id, list] of existingMap) {
-    if (!list.some((item) => item.selected)) continue
+    let selectedCount = 0
+    const copied = []
+    for (const item of list) {
+      if (item.selected === true) selectedCount += 1
+      copied.push(copyItem(item))
+    }
     existingSections.push({
       id,
-      name: lookupGroup(doc, id)?.name ?? id,
-      items: list.map(copyItem),
-      selectedCount: list.filter((item) => item.selected).length,
+      name: groupNameById.get(id) ?? id,
+      items: copied,
+      selectedCount,
     })
   }
-  const pendingList = pendingDisplayItems(items, groups).map(copyItem)
-  const unchangedList = unchangedItems.map(copyItem)
-  const skippedList = items.filter((item) => item.skipped).map(copyItem)
-  const appliedList = items.filter(isAppliedItem)
-  const fromGrouped = appliedList.filter((item) => typeof item.sourceGroupId === 'string' && item.sourceGroupId !== '').length
+
   return {
     groups: groupSections,
     existing: existingSections,
@@ -247,9 +317,9 @@ export const buildPreview = ({
     unchanged: unchangedList,
     skipped: skippedList,
     summary: {
-      newGroups: groupSections.length,
-      moveCount: appliedList.length,
-      fromUngrouped: appliedList.length - fromGrouped,
+      newGroups: activeNewGroups,
+      moveCount,
+      fromUngrouped: moveCount - fromGrouped,
       fromGrouped,
       unchangedCount: unchangedList.length,
       pendingCount: pendingList.length,
@@ -266,9 +336,9 @@ export const buildPreview = ({
 
 const replaceAt = (list, index, value) => list.map((entry, current) => (current === index ? value : entry))
 
-const groupKeyItems = (items, groups, key) => {
+const groupKeyItems = (items, groups, key, doc = null) => {
   if (typeof key !== 'string') return []
-  if (key === 'pending') return pendingDisplayItems(items, groups)
+  if (key === 'pending') return pendingDisplayItems(items, groups, doc)
   if (key.startsWith('new:')) {
     const ref = key.slice(4)
     return items.filter((item) => item.skipped !== true && item.target?.kind === 'new' && item.target.ref === ref)
@@ -296,8 +366,8 @@ export const toggleItem = (items, sessionId) => {
 }
 
 /** Toggle all selectable items in a preview section (`pending`, `new:<ref>`, `existing:<id>`). */
-export const toggleGroup = (items, groups, key) => {
-  const list = groupKeyItems(items, groups, key).filter(itemSelectable)
+export const toggleGroup = (items, groups, key, doc = null) => {
+  const list = groupKeyItems(items, groups, key, doc).filter(itemSelectable)
   if (list.length === 0) return { changed: false, items }
   const selectAll = list.some((item) => item.selected !== true)
   const targetIds = new Set(list.map((item) => item.sessionId))

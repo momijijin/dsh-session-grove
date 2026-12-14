@@ -685,7 +685,7 @@
   "organize.candidates.expandAll": "Rozwiń wszystko",
   "organize.candidates.onlyUngrouped": "Tylko niepogrupowane",
   "organize.candidates.ungrouped": "Niepogrupowane",
-  "organize.confirm.inlineHint": "Potwierdź poniższe oszacowanie lub zmień ustawienia powyżej, aby przeliczyć.",
+  "organize.confirm.inlineHint": "Kliknij przycisk potwierdzenia poniżej, aby rozpocząć, lub zmień ustawienia powyżej, aby przeliczyć.",
   "organize.preview.details": "Szczegóły uruchomienia",
   "organize.preview.doneEditGroup": "Gotowe",
   "organize.preview.editGroup": "Edytuj",
@@ -704,5 +704,13 @@
   "organize.run.substepSummary": "Równoległe podsumowanie",
   "organize.run.substepCluster": "Równoległe grupowanie",
   "organize.run.substepQuick": "Równoległe porządkowanie",
-  "organize.run.substepValidate": "Scalanie i weryfikacja"
+  "organize.run.substepValidate": "Scalanie i weryfikacja",
+  "organize.candidates.refresh": "Odśwież listę",
+  "organize.candidates.deselectMatched": "Odznacz pasujące",
+  "organize.candidates.noMatches": "Brak sesji pasujących do wyszukiwania.",
+  "organize.candidates.clearSearch": "Wyczyść wyszukiwanie",
+  "organize.preview.mergeConfirm": "Potwierdź scalenie",
+  "organize.preview.emptyFilter": "Brak elementów pasujących do wybranego filtra.",
+  "organize.entry.checking": "Sprawdzanie stanu Inteligentnego porządkowania…",
+  "organize.entry.busy": "Poczekaj na zakończenie oczekujących zmian grup przed rozpoczęciem."
 }

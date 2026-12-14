@@ -653,7 +653,7 @@
   "organize.candidates.expandAll": "Tümünü genişlet",
   "organize.candidates.onlyUngrouped": "Yalnızca gruplanmamış",
   "organize.candidates.ungrouped": "Gruplanmamış",
-  "organize.confirm.inlineHint": "Aşağıdaki tahmini onaylayın veya yeniden tahmin için yukarıdaki ayarları değiştirin.",
+  "organize.confirm.inlineHint": "Başlamak için aşağıdaki Onayla düğmesine tıklayın veya yeniden tahmin için yukarıdaki ayarları değiştirin.",
   "organize.preview.details": "Çalıştırma ayrıntıları",
   "organize.preview.doneEditGroup": "Bitti",
   "organize.preview.editGroup": "Düzenle",
@@ -672,5 +672,13 @@
   "organize.run.substepSummary": "Paralel özetleme",
   "organize.run.substepCluster": "Paralel kümeleme",
   "organize.run.substepQuick": "Paralel düzenleme",
-  "organize.run.substepValidate": "Birleştir ve doğrula"
+  "organize.run.substepValidate": "Birleştir ve doğrula",
+  "organize.candidates.refresh": "Listeyi yenile",
+  "organize.candidates.deselectMatched": "Eşleşenlerin seçimini kaldır",
+  "organize.candidates.noMatches": "Aramanızla eşleşen oturum yok.",
+  "organize.candidates.clearSearch": "Aramayı temizle",
+  "organize.preview.mergeConfirm": "Birleştirmeyi onayla",
+  "organize.preview.emptyFilter": "Geçerli filtreyle eşleşen öğe yok.",
+  "organize.entry.checking": "Akıllı düzenleme durumu denetleniyor…",
+  "organize.entry.busy": "Başlatmadan önce bekleyen grup değişikliklerinin tamamlanmasını bekleyin."
 }

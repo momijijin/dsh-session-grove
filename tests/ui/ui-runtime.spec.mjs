@@ -2662,8 +2662,12 @@ test('OrganizeDialog filters duplicate titles by workspace and keeps the global 
   assert.equal(search.props['aria-label'], 'T:organize.candidates.search')
   search.props.onChange({ target: { value: '/target' } })
   assert.equal(get(match.tree, 'all').props.disabled, false)
+  assert.equal(textOf(get(match.tree, 'clear')), 'T:organize.candidates.deselectMatched')
+  assert.equal(get(match.tree, 'clear').props.disabled, false)
+  assert.equal(textOf(get(match.tree, 'refresh')), 'T:organize.candidates.refresh')
   get(match.tree, 'all').props.onClick()
-  assert.deepEqual(match.calls, [['query', '/target'], ['selectCandidates', true]])
+  get(match.tree, 'clear').props.onClick()
+  assert.deepEqual(match.calls, [['query', '/target'], ['selectCandidates', true], ['selectCandidates', false]])
   const candidates = flatten(match.tree).filter((node) => node.props?.['data-testid'] === 'session-groups-organize-candidate')
   assert.deepEqual(candidates.map(({ props }) => [props.value, props.checked]), [['b', true], ['c', false]])
   assert.ok(textOf(get(match.tree, 'matches')).includes('{"count":2}'))
@@ -2675,12 +2679,13 @@ test('OrganizeDialog filters duplicate titles by workspace and keeps the global 
     candidatePicker: { ...picker, query: 'none', visibleItems: [], matchCount: 0 },
   }))
   assert.equal(get(none.tree, 'all').props.disabled, true)
-  assert.equal(get(none.tree, 'clear').props.disabled, false)
+  assert.equal(get(none.tree, 'clear').props.disabled, true)
   assert.ok(textOf(get(none.tree, 'matches')).includes('{"count":0}'))
   assert.ok(textOf(get(none.tree, 'count')).includes('{"selected":2,"total":3}'))
   assert.equal(byTestId(none.tree, 'session-groups-organize-candidate'), undefined)
-  get(none.tree, 'clear').props.onClick()
-  assert.deepEqual(none.calls, [['selectCandidates', false]])
+  assert.ok(byTestId(none.tree, 'session-groups-organize-candidates-empty-search'))
+  byTestId(none.tree, 'session-groups-organize-candidates-clear-search').props.onClick()
+  assert.deepEqual(none.calls, [['query', '']])
 })
 
 test('OrganizeDialog disables admission when its authority or editor lock is unavailable', async () => {
@@ -2909,7 +2914,8 @@ test('OrganizePreview renders groups, pending rows and current/running badges', 
   assert.deepEqual(calls, ['apply'])
 })
 
-test('OrganizePreview wires selection, targets, rename, parent, merge, skip and allow', async () => {
+test('OrganizePreview wires selection, on-demand targets, rename, parent, safe merge, skip and allow', async () => {
+  const { OrganizePreview } = await import(new URL('../../src/client/organize-preview.js', import.meta.url))
   const changed = organizeItem('s-high', {
     selected: false,
     changed: true,
@@ -2920,9 +2926,13 @@ test('OrganizePreview wires selection, targets, rename, parent, merge, skip and 
   const snapshot = organizeSnapshot({
     state: 'ready',
     preview: {
-      groups: [{ ref: 'n1', name: 'New One', parentId: null, singleSession: false, selectedCount: 1, items: [changed] }],
+      groups: [
+        { ref: 'n1', name: 'New One', parentId: null, singleSession: false, selectedCount: 1, items: [changed] },
+        { ref: 'n2', name: 'New Two', parentId: null, singleSession: false, selectedCount: 0, items: [organizeItem('s-other', { selected: false, target: { kind: 'new', ref: 'n2' } })] },
+      ],
       existing: [],
       pending: [organizeItem('s-low', { selected: false, pending: true, confidence: 'low', target: null, selectable: false })],
+      unchanged: [organizeItem('s-keep', { selected: false, pending: false, selectable: false, sourceGroupId: 'g-1', target: { kind: 'existing', id: 'g-1' } })],
       warnings: [],
       empty: false,
       logicUsed: 'T:organize.logic.hint',
@@ -2930,38 +2940,131 @@ test('OrganizePreview wires selection, targets, rename, parent, merge, skip and 
     },
   })
   const { tree, calls } = await renderOrganize(snapshot)
-  const group = byTestId(tree, 'session-groups-organize-group')
+  // Filter pills show bucket counts.
+  assert.equal(byTestId(tree, 'session-groups-organize-filter-all').props['data-count'], '4')
+  assert.equal(byTestId(tree, 'session-groups-organize-filter-changes').props['data-count'], '0')
+  assert.equal(byTestId(tree, 'session-groups-organize-filter-needs-review').props['data-count'], '2')
+  // Unchecked group n2 renders dimmed with data-unchecked="true".
+  const allGroups = flatten(tree).filter((node) => node.props?.['data-testid'] === 'session-groups-organize-group')
+  const group = allGroups.find((g) => g.props['data-ref'] === 'n1')
+  const uncheckedGroup = allGroups.find((g) => g.props['data-ref'] === 'n2')
+  assert.equal(group.props['data-unchecked'], 'false')
+  assert.equal(uncheckedGroup.props['data-unchecked'], 'true')
   flatten(group)
     .filter((node) => node.type === 'input' && node.props?.type === 'checkbox')
     .at(0)
     .props.onChange()
-  const item = flatten(tree).find((node) => node.props?.['data-testid'] === 'session-groups-organize-item')
+  const item = flatten(group).find((node) => node.props?.['data-testid'] === 'session-groups-organize-item')
   const itemCheckbox = flatten(item).find((node) => node.type === 'input' && node.props?.type === 'checkbox')
   assert.equal(itemCheckbox.props.disabled, true, 'a changed row stays locked until allowChanged')
   itemCheckbox.props.onChange()
-  byTestId(tree, 'session-groups-organize-target').props.onChange({ target: { value: 'existing:g-1' } })
-  byTestId(tree, 'session-groups-organize-target').props.onChange({ target: { value: '' } })
-  byTestId(tree, 'session-groups-organize-rename').props.onBlur({ target: { value: 'Renamed' } })
-  byTestId(tree, 'session-groups-organize-rename').props.onKeyDown({ key: 'Enter', target: { value: 'Renamed 2' } })
-  byTestId(tree, 'session-groups-organize-parent').props.onChange({ target: { value: 'g-1' } })
-  byTestId(tree, 'session-groups-organize-parent').props.onChange({ target: { value: '' } })
-  byTestId(tree, 'session-groups-organize-merge').props.onChange({ target: { value: 'existing:g-1' } })
-  byTestId(tree, 'session-groups-organize-skip').props.onClick()
-  byTestId(tree, 'session-groups-organize-allow').props.onClick()
+  // At rest, target renders a lightweight button with 0 <option> elements.
+  const targetBtn = byTestId(item, 'session-groups-organize-target')
+  assert.equal(targetBtn.type, 'button')
+  assert.equal(flatten(item).filter((node) => node.type === 'option').length, 0)
+  // Safe merge: mergeOptions exclude self (new:n1); onChange does NOT immediately call mergeGroup; confirm button starts disabled.
+  const mergeSelect = byTestId(group, 'session-groups-organize-merge')
+  const mergeOptValues = flatten(mergeSelect).filter((n) => n.type === 'option').map((n) => n.props.value)
+  assert.equal(mergeOptValues.includes('new:n1'), false, 'mergeOptions must exclude self')
+  assert.equal(mergeOptValues.includes('new:n2'), true)
+  assert.equal(mergeOptValues.includes('existing:g-1'), true)
+  mergeSelect.props.onChange({ target: { value: 'existing:g-1' } })
+  const mergeConfirmDisabled = byTestId(group, 'session-groups-organize-merge-confirm')
+  assert.equal(mergeConfirmDisabled.props.disabled, true)
+  byTestId(group, 'session-groups-organize-rename').props.onBlur({ target: { value: 'Renamed' } })
+  byTestId(group, 'session-groups-organize-rename').props.onKeyDown({ key: 'Enter', target: { value: 'Renamed 2' } })
+  byTestId(group, 'session-groups-organize-parent').props.onChange({ target: { value: 'g-1' } })
+  byTestId(group, 'session-groups-organize-parent').props.onChange({ target: { value: '' } })
+  byTestId(item, 'session-groups-organize-skip').props.onClick()
+  byTestId(item, 'session-groups-organize-allow').props.onClick()
   assert.ok(byTestId(tree, 'session-groups-organize-limit'))
   assert.deepEqual(calls, [
     'group:new:n1',
     'toggle:s-high',
-    'target:s-high:{"kind":"existing","id":"g-1"}',
-    'target:s-high:null',
     'rename:n1:Renamed',
     'rename:n1:Renamed 2',
     'parent:n1:g-1',
     'parent:n1:null',
-    'merge:n1:{"kind":"existing","id":"g-1"}',
     'skip:s-high',
     'allow:s-high',
   ])
+
+  // Active target picker & confirmed merge via controlled OrganizePreview props.
+  const previewCalls = []
+  const previewHandlers = {
+    setTarget: (id, target) => previewCalls.push(`target:${id}:${JSON.stringify(target)}`),
+    mergeGroup: (ref, target) => previewCalls.push(`merge:${ref}:${JSON.stringify(target)}`),
+  }
+  const store = { doc: { groups: [{ id: 'g-1', name: 'Existing', parentId: null, sessionIds: [] }] } }
+  const activeTree = expand(OrganizePreview({
+    store,
+    t: organizeT,
+    snapshot,
+    handlers: previewHandlers,
+    activeTargetSessionId: 's-high',
+    onActiveTargetChange: (id) => previewCalls.push(`activate:${id}`),
+    pendingMergeTargets: { n1: 'existing:g-1' },
+    onPendingMergeTarget: (ref, val) => previewCalls.push(`pendingMerge:${ref}:${val}`),
+    unchangedOpen: true,
+  }))
+  const targetSelect = byTestId(activeTree, 'session-groups-organize-target-select')
+  assert.equal(targetSelect.type, 'select')
+  targetSelect.props.onChange({ target: { value: 'existing:g-1' } })
+  targetSelect.props.onChange({ target: { value: '' } })
+  const activeGroup = flatten(activeTree).find((n) => n.props?.['data-testid'] === 'session-groups-organize-group' && n.props['data-ref'] === 'n1')
+  const mergeConfirm = byTestId(activeGroup, 'session-groups-organize-merge-confirm')
+  assert.equal(mergeConfirm.props.disabled, false)
+  mergeConfirm.props.onClick()
+  assert.deepEqual(previewCalls, [
+    'target:s-high:{"kind":"existing","id":"g-1"}',
+    'activate:null',
+    'target:s-high:null',
+    'activate:null',
+    'pendingMerge:n1:',
+    'merge:n1:{"kind":"existing","id":"g-1"}',
+  ])
+
+  // Unchanged rows render cleanly without disabled checkbox or Skip button.
+  const unchangedSection = byTestId(activeTree, 'session-groups-organize-unchanged')
+  const unchangedRow = byTestId(unchangedSection, 'session-groups-organize-item')
+  assert.equal(unchangedRow.props['data-unchanged'], 'true')
+  assert.equal(flatten(unchangedRow).some((n) => n.type === 'input' && n.props?.type === 'checkbox'), false)
+  assert.equal(byTestId(unchangedRow, 'session-groups-organize-skip'), undefined)
+  assert.ok(byTestId(unchangedRow, 'session-groups-organize-target'))
+
+  // Empty filter shows explicit empty-filter notice.
+  const emptyFiltered = expand(OrganizePreview({
+    store,
+    t: organizeT,
+    snapshot,
+    handlers: {},
+    filter: 'changes',
+  }))
+  assert.ok(byTestId(emptyFiltered, 'session-groups-organize-filter-empty'))
+  assert.equal(textOf(byTestId(emptyFiltered, 'session-groups-organize-filter-empty')), 'T:organize.preview.emptyFilter')
+})
+
+test('ProfileMenu shows active organize status dot when running, applying or preview is ready', async () => {
+  const { ProfileMenu } = await import(new URL('../../src/client/profile-switcher.js', import.meta.url))
+  const store = profileSnapshot()
+  for (const [state, expectedPhase] of [['running', 'running'], ['applying', 'running'], ['ready', 'preview'], ['idle', null]]) {
+    installClientRuntime({
+      t: (key) => 'T:' + key,
+      organize: fakeOrganize(organizeSnapshot({ state })),
+    })
+    const tree = expand(ProfileMenu({ store, handlers: {}, open: false, onOpenChange: () => {} }))
+    const trigger = byTestId(tree, 'session-groups-profile-trigger')
+    const dot = byTestId(tree, 'session-groups-organize-active-dot')
+    if (expectedPhase) {
+      assert.equal(trigger.props['data-organize-active'], 'true', state)
+      assert.equal(trigger.props['data-organize-phase'], expectedPhase, state)
+      assert.ok(dot, state)
+      assert.equal(dot.props['data-phase'], expectedPhase, state)
+    } else {
+      assert.equal(trigger.props['data-organize-active'], undefined, state)
+      assert.equal(dot, undefined, state)
+    }
+  }
 })
 
 test('OrganizeDialog identifies partial selection and restores a skipped session by its ID', async () => {

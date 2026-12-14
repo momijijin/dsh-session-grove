@@ -17,6 +17,43 @@ const h = createElement
 
 const classNames = (...values) => values.filter(Boolean).join(' ')
 
+const ORGANIZE_RUNNING_STATES = new Set(['queued', 'running', 'cancelling', 'applying'])
+const ORGANIZE_PREVIEW_STATES = new Set(['ready', 'preview', 'preview-unsaved'])
+
+const organizeActiveKind = (snapshot) => {
+  if (!snapshot) return null
+  if (ORGANIZE_RUNNING_STATES.has(snapshot.state) || ORGANIZE_RUNNING_STATES.has(snapshot.run?.state)) {
+    return 'running'
+  }
+  if (ORGANIZE_PREVIEW_STATES.has(snapshot.state) || ORGANIZE_PREVIEW_STATES.has(snapshot.run?.state)) {
+    return 'preview'
+  }
+  return null
+}
+
+/**
+ * Subscribe a header/popover component to the organize controller.
+ *
+ * Opening the menu calls `refreshStatus()`, but that probe is asynchronous. A
+ * plain `getSnapshot()` read during render leaves the menu on the pre-probe
+ * disabled snapshot until the whole view remounts. Subscribing here makes the
+ * trigger badge and menu row update live whenever organize state changes.
+ */
+const useOrganizeSnapshot = () => {
+  const organize = rt()?.organize ?? null
+  const subscribe = useCallback(
+    (onChange) => {
+      if (typeof organize?.subscribe !== 'function') return () => {}
+      const unsubscribe = organize.subscribe(onChange)
+      return typeof unsubscribe === 'function' ? unsubscribe : () => {}
+    },
+    [organize]
+  )
+  const getSnapshot = useCallback(() => organize?.getSnapshot?.() ?? null, [organize])
+  const getServerSnapshot = useCallback(() => null, [])
+  return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)
+}
+
 // ---------------------------------------------------------------------------
 // Header chevron + popover (SPEC §9.1/§9.2)
 // ---------------------------------------------------------------------------
@@ -27,6 +64,8 @@ const classNames = (...values) => values.filter(Boolean).join(' ')
  */
 const ProfileMenu = ({ store, handlers, open = false, onOpenChange, onBeforeOpen }) => {
   const t = rt()?.t ?? ((key) => key)
+  const organizeSnapshot = useOrganizeSnapshot()
+  const organizeActive = organizeActiveKind(organizeSnapshot)
   const rootRef = useRef(null)
   const triggerRef = useRef(null)
   // I4/A13: closing (Escape, outside pointerdown, option pick) returns focus to
@@ -112,13 +151,22 @@ const ProfileMenu = ({ store, handlers, open = false, onOpenChange, onBeforeOpen
         'aria-haspopup': 'menu',
         'aria-expanded': open ? 'true' : 'false',
         'data-testid': 'session-groups-profile-trigger',
+        ...(organizeActive ? { 'data-organize-active': 'true', 'data-organize-phase': organizeActive } : {}),
         onClick: (event) => {
           event.stopPropagation()
           if (!open) onBeforeOpen?.()
           onOpenChange?.(!open)
         },
       },
-      renderGlyph(h, 'chevronDown', 14)
+      renderGlyph(h, 'chevronDown', 14),
+      organizeActive
+        ? h('span', {
+            class: 'dsg-profile-organize-dot',
+            'data-testid': 'session-groups-organize-active-dot',
+            'data-phase': organizeActive,
+            'aria-hidden': 'true',
+          })
+        : null
     ),
     open ? h(ProfilePopover, { store, handlers, onClose: closePopover, triggerRef }) : null
   )
@@ -143,29 +191,6 @@ const onProfileMenuKeyDown = (event) => {
 const profileItemCheck = (active, switchingHere) => {
   if (switchingHere) return h(StatusSpinner)
   return active ? renderGlyph(h, 'check', 14) : null
-}
-
-/**
- * Subscribe the popover to the organize controller.
- *
- * Opening the menu calls `refreshStatus()`, but that probe is asynchronous. A
- * plain `getSnapshot()` read during render leaves the menu on the pre-probe
- * disabled snapshot until the whole view remounts. Subscribing here makes the
- * row flip from disabled to enabled as soon as the probe publishes.
- */
-const useOrganizeSnapshot = () => {
-  const organize = rt()?.organize ?? null
-  const subscribe = useCallback(
-    (onChange) => {
-      if (typeof organize?.subscribe !== 'function') return () => {}
-      const unsubscribe = organize.subscribe(onChange)
-      return typeof unsubscribe === 'function' ? unsubscribe : () => {}
-    },
-    [organize]
-  )
-  const getSnapshot = useCallback(() => organize?.getSnapshot?.() ?? null, [organize])
-  const getServerSnapshot = useCallback(() => null, [])
-  return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)
 }
 
 /**

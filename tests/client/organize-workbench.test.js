@@ -935,3 +935,181 @@ test('RunningBody renders mode-specific substeps, inFlight counter, and tail wai
   assert.equal(byTestId(scanStage, 'session-groups-organize-substeps'), undefined)
   assert.equal(byTestId(scanStage, 'session-groups-organize-tail-hint'), undefined)
 })
+
+test('H4: candidate tree virtualizes >80 rows, renders empty-search notice, pins confirm dock and memoizes filteredCandidateTree', async (t) => {
+  const { OrganizeDialog } = await import('../../src/client/organize-dialog.js')
+  const { OrganizePreview } = await import('../../src/client/organize-preview.js')
+  const tt = (key, params) => params ? `T:${key}:${JSON.stringify(params)}` : `T:${key}`
+
+  // 1. Controller memoizes filteredCandidateTree across checkbox toggles and scopes filtered clear to matched items.
+  const { run } = makeWorkbenchHarness()
+  t.after(() => run.dispose())
+  await run.refreshStatus()
+  assert.equal(run.open(), true)
+  await settle()
+  if (run.getSnapshot().firstUse) assert.equal(run.ackFirstUse(), true)
+  const treeBefore = run.getSnapshot().candidatePicker.filteredCandidateTree
+  assert.ok(treeBefore)
+  assert.equal(run.toggleCandidate('s-u1', true), true)
+  const treeAfterToggle = run.getSnapshot().candidatePicker.filteredCandidateTree
+  assert.equal(treeAfterToggle, treeBefore, 'checkbox toggle must reuse memoized filteredCandidateTree')
+
+  // Select s-be1 as well, filter by "Backend", then clear -> deselects only s-be1, preserving s-u1.
+  assert.equal(run.toggleCandidate('s-be1', true), true)
+  assert.equal(run.setCandidateQuery('Backend'), true)
+  assert.notEqual(run.getSnapshot().candidatePicker.filteredCandidateTree, treeBefore)
+  assert.equal(run.selectCandidates(false), true)
+  assert.deepEqual(run.getSnapshot().candidatePicker.selectedIds, ['s-u1'])
+
+  // 2. Candidate tree > 80 rows virtualizes with spacer, <= 80 renders flat.
+  const manyItems = Array.from({ length: 120 }, (_, i) => ({
+    id: `s-${i}`, title: `Session ${i}`, cwd: `/w/${i}`, groupId: null,
+  }))
+  const makeSnap = (overrides = {}) => ({
+    state: 'idle',
+    open: true,
+    firstUse: false,
+    editable: true,
+    mode: 'quick',
+    logic: { preset: '', text: '' },
+    entry: { disabled: false, key: null, params: null },
+    model: { provider: 'prov', model: 'model' },
+    modelSelection: { provider: 'prov', model: 'model' },
+    modelPicker: { state: 'ready', groups: [{ id: 'prov', name: 'Prov', models: [{ id: 'model', name: 'Model' }] }] },
+    candidatePicker: {
+      state: 'ready',
+      items: manyItems,
+      groups: [],
+      query: '',
+      visibleItems: manyItems,
+      matchCount: manyItems.length,
+      selectedCount: 0,
+      selectedIds: [],
+      ungroupedCount: manyItems.length,
+      ungroupedSelectedCount: 0,
+      groupedSelectedCount: 0,
+      missing: false,
+      batchSize: 16,
+      concurrency: 3,
+    },
+    counts: null,
+    estimate: null,
+    usage: null,
+    overLimit: false,
+    confirm: null,
+    plan: null,
+    preview: { groups: [], existing: [], pending: [], unchanged: [], skipped: [], warnings: [], empty: false, logicUsed: '', limitHint: false },
+    applied: [],
+    skipped: [],
+    error: null,
+    undo: { available: false, reason: null },
+    cancelPrompt: false,
+    cancelPromptToken: null,
+    canCloseAndKeepRun: false,
+    canReconfigure: false,
+    runConcurrency: null,
+    canApply: false,
+    canStart: true,
+    canDismiss: true,
+    selectedCount: 0,
+    ...overrides,
+  })
+  const makeCtrl = (snapshot, extra = {}) => ({
+    subscribe: () => () => {},
+    getSnapshot: () => snapshot,
+    ...extra,
+  })
+
+  const virtualTree = expand(OrganizeDialog({ controller: makeCtrl(makeSnap()), t: tt }))
+  const listNode = byTestId(virtualTree, 'session-groups-organize-candidate-list')
+  assert.equal(listNode.props['data-virtualized'], 'true')
+  const renderedCandidates = allByTestId(virtualTree, 'session-groups-organize-candidate')
+  assert.ok(renderedCandidates.length > 0 && renderedCandidates.length < 40, `expected windowed rows, got ${renderedCandidates.length}`)
+  assert.ok(byTestId(virtualTree, 'session-groups-organize-candidates-spacer-bottom'))
+
+  // 3. Empty search renders explicit empty-search notice + Clear search button.
+  const queries = []
+  const emptySearchTree = expand(OrganizeDialog({
+    controller: makeCtrl(makeSnap({
+      candidatePicker: {
+        ...makeSnap().candidatePicker,
+        query: 'nonexistent',
+        visibleItems: [],
+        matchCount: 0,
+        selectedCount: 2,
+        selectedIds: ['s-0', 's-1'],
+      },
+    }), { setCandidateQuery: (q) => queries.push(q) }),
+    t: tt,
+  }))
+  const emptyNotice = byTestId(emptySearchTree, 'session-groups-organize-candidates-empty-search')
+  assert.ok(emptyNotice)
+  assert.ok(textOf(emptyNotice).includes('T:organize.candidates.noMatches'))
+  assert.equal(byTestId(emptySearchTree, 'session-groups-organize-candidates-clear').props.disabled, true)
+  byTestId(emptySearchTree, 'session-groups-organize-candidates-clear-search').props.onClick()
+  assert.deepEqual(queries, [''])
+
+  // 4. Confirming & estimating bars render inside pinned .dsg-organize-dock OUTSIDE scrollable .dsg-organize-content.
+  const confirmTree = expand(OrganizeDialog({
+    controller: makeCtrl(makeSnap({
+      state: 'confirming',
+      canConfirm: true,
+      confirm: { deep: false, overLimit: false, selectedCount: 2, candidateCount: 120 },
+      estimate: { calls: 1, inputTokens: 100, outputTokens: 50, totalTokens: 150, timeMs: 2000 },
+    })),
+    t: tt,
+  }))
+  const dock = byTestId(confirmTree, 'session-groups-organize-dock')
+  assert.ok(dock)
+  assert.ok(byTestId(dock, 'session-groups-organize-confirm-bar'))
+  const scrollContent = flatten(confirmTree).find((n) => typeof n.props?.class === 'string' && n.props.class.includes('dsg-organize-content'))
+  assert.equal(byTestId(scrollContent, 'session-groups-organize-confirm-bar'), undefined, 'confirm bar must sit outside scrollable content')
+
+  const estTree = expand(OrganizeDialog({
+    controller: makeCtrl(makeSnap({ state: 'estimating', startedAt: NOW - 500 })),
+    t: tt,
+  }))
+  const estDock = byTestId(estTree, 'session-groups-organize-dock')
+  assert.ok(estDock)
+  assert.ok(byTestId(estDock, 'session-groups-organize-progress'))
+
+  // 5. Large preview (> 80 items) virtualizes AND keeps static <option> count at 0 for target pickers.
+  const previewItems500 = Array.from({ length: 500 }, (_, i) => ({
+    sessionId: `p-${i}`,
+    title: `Preview ${i}`,
+    confidence: 'high',
+    selected: true,
+    pending: false,
+    selectable: true,
+    target: { kind: 'new', ref: 'n1' },
+    sourceGroupId: null,
+    warnings: [],
+  }))
+  const previewTree = expand(OrganizePreview({
+    store: { doc: { groups: Array.from({ length: 20 }, (_, i) => ({ id: `g-${i}`, name: `G${i}`, parentId: null })) } },
+    t: tt,
+    snapshot: {
+      preview: {
+        groups: [{ ref: 'n1', name: 'Big Group', parentId: null, singleSession: false, selectedCount: 500, items: previewItems500 }],
+        existing: [],
+        pending: [],
+        unchanged: [],
+        skipped: [],
+        warnings: [],
+        empty: false,
+      },
+    },
+    handlers: {},
+  }))
+  assert.ok(byTestId(previewTree, 'session-groups-organize-preview-virtual'))
+  const renderedPreviewItems = allByTestId(previewTree, 'session-groups-organize-item')
+  assert.ok(renderedPreviewItems.length > 0 && renderedPreviewItems.length < 40)
+  // Static target pickers must render buttons with 0 <option> elements inside preview item rows.
+  const targetOptionsInRows = renderedPreviewItems.flatMap((row) => flatten(row).filter((n) => n.type === 'option'))
+  assert.equal(targetOptionsInRows.length, 0)
+
+  // 6. CSS contracts for H4 dock, responsive narrow preview, and unclipped scope pane.
+  assert.match(CSS, /\.dsg-organize-dock\s*\{/)
+  assert.doesNotMatch(CSS, /\.dsg-organize-pane-scope\s*\{\s*overflow:\s*hidden;\s*\}/)
+  assert.match(CSS, /@container \(max-width: 520px\)\s*\{[\s\S]*?\.dsg-organize-group-tools\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);/)
+})

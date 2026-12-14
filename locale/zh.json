@@ -653,7 +653,7 @@
   "organize.candidates.expandAll": "展开全部",
   "organize.candidates.onlyUngrouped": "仅未分组",
   "organize.candidates.ungrouped": "未分组",
-  "organize.confirm.inlineHint": "确认下方预估即可开始，或直接修改上方配置重新估算。",
+  "organize.confirm.inlineHint": "点击下方确认按钮即可开始，或直接调整上方设置重新估算。",
   "organize.preview.details": "运行详情",
   "organize.preview.doneEditGroup": "完成",
   "organize.preview.editGroup": "编辑",
@@ -672,5 +672,13 @@
   "organize.run.substepSummary": "并发摘要",
   "organize.run.substepCluster": "并发聚类",
   "organize.run.substepQuick": "并发整理",
-  "organize.run.substepValidate": "合并与校验"
+  "organize.run.substepValidate": "合并与校验",
+  "organize.candidates.refresh": "刷新列表",
+  "organize.candidates.deselectMatched": "取消所选匹配项",
+  "organize.candidates.noMatches": "没有匹配当前搜索的会话。",
+  "organize.candidates.clearSearch": "清除搜索",
+  "organize.preview.mergeConfirm": "确认合并",
+  "organize.preview.emptyFilter": "当前筛选条件下没有匹配项。",
+  "organize.entry.checking": "正在检查智能整理状态…",
+  "organize.entry.busy": "请等待待处理的分组变更完成后再开始智能整理。"
 }

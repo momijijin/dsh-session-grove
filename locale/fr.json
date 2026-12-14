@@ -653,7 +653,7 @@
   "organize.candidates.expandAll": "Tout développer",
   "organize.candidates.onlyUngrouped": "Non groupées uniquement",
   "organize.candidates.ungrouped": "Non groupées",
-  "organize.confirm.inlineHint": "Confirmez l’estimation ci-dessous ou ajustez les paramètres ci-dessus pour réestimer.",
+  "organize.confirm.inlineHint": "Cliquez sur Confirmer ci-dessous pour démarrer, ou ajustez les paramètres ci-dessus pour réestimer.",
   "organize.preview.details": "Détails d’exécution",
   "organize.preview.doneEditGroup": "Terminer",
   "organize.preview.editGroup": "Modifier",
@@ -672,5 +672,13 @@
   "organize.run.substepSummary": "Synthèse parallèle",
   "organize.run.substepCluster": "Regroupement parallèle",
   "organize.run.substepQuick": "Tri parallèle",
-  "organize.run.substepValidate": "Fusion et validation"
+  "organize.run.substepValidate": "Fusion et validation",
+  "organize.candidates.refresh": "Actualiser la liste",
+  "organize.candidates.deselectMatched": "Désélectionner les résultats",
+  "organize.candidates.noMatches": "Aucune session ne correspond à votre recherche.",
+  "organize.candidates.clearSearch": "Effacer la recherche",
+  "organize.preview.mergeConfirm": "Confirmer la fusion",
+  "organize.preview.emptyFilter": "Aucun élément ne correspond au filtre actuel.",
+  "organize.entry.checking": "Vérification de l’état d’Organisation intelligente…",
+  "organize.entry.busy": "Attendez la fin des modifications de groupe en cours avant de lancer l’organisation."
 }

@@ -717,7 +717,7 @@
   "organize.candidates.expandAll": "توسيع الكل",
   "organize.candidates.onlyUngrouped": "غير المصنّفة فقط",
   "organize.candidates.ungrouped": "غير مصنّفة",
-  "organize.confirm.inlineHint": "أكّد التقدير أدناه للبدء، أو عدّل الإعدادات أعلاه لإعادة التقدير.",
+  "organize.confirm.inlineHint": "انقر على «تأكيد» أدناه للبدء، أو عدّل الإعدادات أعلاه لإعادة التقدير.",
   "organize.preview.details": "تفاصيل التشغيل",
   "organize.preview.doneEditGroup": "تم",
   "organize.preview.editGroup": "تعديل",
@@ -736,5 +736,13 @@
   "organize.run.substepSummary": "تلخيص متوازٍ",
   "organize.run.substepCluster": "تجميع متوازٍ",
   "organize.run.substepQuick": "تنظيم متوازٍ",
-  "organize.run.substepValidate": "دمج وتحقق"
+  "organize.run.substepValidate": "دمج وتحقق",
+  "organize.candidates.refresh": "تحديث القائمة",
+  "organize.candidates.deselectMatched": "إلغاء تحديد النتائج",
+  "organize.candidates.noMatches": "لا توجد جلسات تطابق بحثك.",
+  "organize.candidates.clearSearch": "مسح البحث",
+  "organize.preview.mergeConfirm": "تأكيد الدمج",
+  "organize.preview.emptyFilter": "لا توجد عناصر تطابق عامل التصفية الحالي.",
+  "organize.entry.checking": "جارٍ التحقق من حالة التنظيم الذكي…",
+  "organize.entry.busy": "انتظر اكتمال تغييرات المجموعات المعلّقة قبل بدء التنظيم الذكي."
 }

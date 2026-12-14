@@ -156,13 +156,29 @@ test('isUnchangedItem and isAppliedItem enforce exact target, skip, and sourceGr
 })
 
 test('buildPreview, pendingDisplayItems, and previewWarnings project sections, summaries, and warnings without closures', () => {
-  const items = sampleItems()
+  const items = [
+    ...sampleItems(),
+    toEditableItem({
+      sessionId: 's-unassigned',
+      title: 'No Target',
+      confidence: 'low',
+      selected: false,
+      target: null,
+    }),
+    toEditableItem({
+      sessionId: 's-archived-target',
+      title: 'Archived Target',
+      confidence: 'medium',
+      selected: false,
+      target: { kind: 'existing', id: 'g-arch' },
+    }),
+  ]
   const groups = sampleGroups()
   const doc = sampleDoc()
 
-  // n1 has s-1 selected so both s-1 and s-2 stay in n1; n2 has no selected items so s-changed and s-blocked appear in pending.
-  const pending = pendingDisplayItems(items, groups)
-  assert.deepEqual(pending.map((item) => item.sessionId), ['s-changed', 's-blocked'])
+  // n1 and n2 both remain as group cards (n2 with selectedCount: 0); pending only collects target === null or unavailable/archived targets.
+  const pending = pendingDisplayItems(items, groups, doc)
+  assert.deepEqual(pending.map((item) => item.sessionId), ['s-unassigned', 's-archived-target'])
 
   const preview = buildPreview({
     items,
@@ -173,12 +189,16 @@ test('buildPreview, pendingDisplayItems, and previewWarnings project sections, s
     logicUsed: 'Topic · Custom',
   })
 
-  assert.equal(preview.groups.length, 1)
+  assert.equal(preview.groups.length, 2)
   assert.equal(preview.groups[0].ref, 'n1')
   assert.equal(preview.groups[0].name, 'New Alpha')
   assert.equal(preview.groups[0].selectedCount, 1)
   assert.equal(preview.groups[0].singleSession, false)
   assert.deepEqual(preview.groups[0].items.map((item) => item.sessionId), ['s-1', 's-2'])
+  assert.equal(preview.groups[1].ref, 'n2')
+  assert.equal(preview.groups[1].name, 'Idle Bucket')
+  assert.equal(preview.groups[1].selectedCount, 0)
+  assert.deepEqual(preview.groups[1].items.map((item) => item.sessionId), ['s-changed', 's-blocked'])
 
   assert.equal(preview.existing.length, 1)
   assert.equal(preview.existing[0].id, 'g-work')
@@ -186,7 +206,7 @@ test('buildPreview, pendingDisplayItems, and previewWarnings project sections, s
   assert.deepEqual(preview.existing[0].items.map((item) => item.sessionId), ['s-move'])
 
   assert.deepEqual(preview.unchanged.map((item) => item.sessionId), ['s-stay'])
-  assert.deepEqual(preview.pending.map((item) => item.sessionId), ['s-changed', 's-blocked'])
+  assert.deepEqual(preview.pending.map((item) => item.sessionId), ['s-unassigned', 's-archived-target'])
   assert.deepEqual(preview.skipped, [])
   assert.deepEqual(preview.summary, {
     newGroups: 1,

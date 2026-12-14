@@ -509,7 +509,7 @@ const findItem = (snapshot, sessionId) => snapshot.preview.pending.find((item) =
 // ---------------------------------------------------------------------------
 test('entry is disabled until the status probe loads, then follows the matrix', async () => {
   const harness = createHarness()
-  assert.equal(harness.run.getSnapshot().entry.disabled, true)
+  assert.deepEqual(harness.run.getSnapshot().entry, { disabled: true, key: 'organize.entry.checking', params: null })
   await harness.run.refreshStatus()
   assert.deepEqual(harness.run.entry(), { disabled: false, key: null, params: null })
   assert.deepEqual(harness.run.getSnapshot().entry, { disabled: false, key: null, params: null })
@@ -557,19 +557,27 @@ test('entry is disabled for a foreign lock, a pending write and a non-ready docu
   await pending.run.refreshStatus()
   assert.deepEqual(pending.run.entry(), {
     disabled: true,
-    key: 'organize.disabled.noService',
-    params: { reason: 'busy' },
+    key: 'organize.entry.busy',
+    params: null,
   })
 
   const optimistic = createHarness()
   optimistic.store.dispatch('optimistic-doc', { doc: baseDoc() })
   await optimistic.run.refreshStatus()
-  assert.deepEqual(optimistic.run.entry().params, { reason: 'busy' })
+  assert.deepEqual(optimistic.run.entry(), {
+    disabled: true,
+    key: 'organize.entry.busy',
+    params: null,
+  })
 
   const loading = createHarness()
   loading.store.dispatch('load-start')
   await loading.run.refreshStatus()
-  assert.deepEqual(loading.run.entry().params, { reason: 'busy' })
+  assert.deepEqual(loading.run.entry(), {
+    disabled: true,
+    key: 'organize.entry.busy',
+    params: null,
+  })
 })
 
 test('a disabled entry refuses to open; an enabled entry dispatches the organize dialog', async () => {
@@ -680,11 +688,15 @@ test('quick estimate requires confirmation before admission and reads the cached
   assert.equal(estimatePayload.updatedAtById['s-blank'], undefined)
 
   const plan = harness.run.getSnapshot().preview
-  assert.equal(plan.groups.length, 1, 'only the group with a selected session is visible')
+  assert.equal(plan.groups.length, 2, 'unchecked new groups stay visible as dimmed cards')
   assert.equal(plan.groups[0].ref, 'n1')
+  assert.equal(plan.groups[0].selectedCount, 1)
+  assert.equal(plan.groups[1].ref, 'n2')
+  assert.equal(plan.groups[1].selectedCount, 0)
+  assert.equal(plan.summary.newGroups, 1, 'summary.newGroups counts only new groups with selectedCount > 0')
   assert.equal(plan.existing.length, 1)
   assert.equal(plan.existing[0].name, 'Existing')
-  assert.deepEqual(plan.pending.map((item) => item.sessionId), ['s-low', 's-none'])
+  assert.deepEqual(plan.pending.map((item) => item.sessionId), ['s-none'])
   assert.equal(plan.logicUsed, 'organize.logic.hint')
   assert.equal(harness.run.getSnapshot().canApply, true)
   assert.equal(harness.run.getSnapshot().usage.completeness, 'reported')
@@ -964,39 +976,46 @@ test('confidence defaults: high/medium selected, low pending; current/running ar
   assert.equal(low.current, false)
 })
 
-test('toggleItem and toggleGroup move items between sections and groups disappear when empty', async () => {
+test('toggleItem and toggleGroup retain unchecked group cards in place and update summary.newGroups', async () => {
   const harness = createHarness()
   await startQuick(harness)
-  // Unchecking the only selected member hides New One; its item joins pending.
+  // Unchecking the only selected member keeps New One as a dimmed card (selectedCount === 0) instead of moving it to pending.
   assert.equal(harness.run.toggleItem('s-high'), true)
   let snapshot = harness.run.getSnapshot()
-  assert.equal(snapshot.preview.groups.length, 0)
-  assert.ok(snapshot.preview.pending.some((item) => item.sessionId === 's-high'))
+  assert.equal(snapshot.preview.groups.length, 2)
+  assert.equal(snapshot.preview.groups.find((group) => group.ref === 'n1').selectedCount, 0)
+  assert.equal(snapshot.preview.summary.newGroups, 0)
+  assert.equal(snapshot.preview.pending.some((item) => item.sessionId === 's-high'), false)
   assert.equal(snapshot.selectedCount, 1)
-  // Re-checking restores the group.
+  // Re-checking restores selectedCount on n1.
   assert.equal(harness.run.toggleItem('s-high'), true)
   snapshot = harness.run.getSnapshot()
-  assert.equal(snapshot.preview.groups.length, 1)
-  assert.equal(snapshot.preview.groups[0].ref, 'n1')
+  assert.equal(snapshot.preview.groups.find((group) => group.ref === 'n1').selectedCount, 1)
+  assert.equal(snapshot.preview.summary.newGroups, 1)
 
-  // Group checkbox selects the whole group / clears it.
+  // Group checkbox selects the whole group / clears it while keeping the card in place.
   assert.equal(harness.run.toggleGroup('new:n1'), true)
-  assert.equal(harness.run.getSnapshot().preview.groups.length, 0)
-  assert.equal(harness.run.toggleGroup('new:n1'), true, 'the hidden group is re-selectable from pending')
-  assert.equal(harness.run.getSnapshot().preview.groups.length, 1)
+  assert.equal(harness.run.getSnapshot().preview.groups.find((group) => group.ref === 'n1').selectedCount, 0)
+  assert.equal(harness.run.getSnapshot().preview.summary.newGroups, 0)
+  assert.equal(harness.run.toggleGroup('new:n1'), true, 'the unchecked group card is re-selectable in place')
+  assert.equal(harness.run.getSnapshot().preview.groups.find((group) => group.ref === 'n1').selectedCount, 1)
+  assert.equal(harness.run.getSnapshot().preview.summary.newGroups, 1)
 
-  // Selecting the low-confidence item shows its group (n2) and clears pending.
+  // Selecting the low-confidence item activates its group (n2) and clears pending flag.
   assert.equal(harness.run.toggleItem('s-low'), true)
   snapshot = harness.run.getSnapshot()
   assert.deepEqual(
     snapshot.preview.groups.map((group) => group.ref).sort(),
     ['n1', 'n2'],
   )
+  assert.equal(snapshot.preview.groups.find((group) => group.ref === 'n2').selectedCount, 1)
+  assert.equal(snapshot.preview.summary.newGroups, 2)
   assert.equal(findItem(snapshot, 's-low').pending, false)
-  // Group-level toggle covers the existing-group section too.
+  // Group-level toggle covers the existing-group section too, keeping the card visible with selectedCount === 0.
   assert.equal(harness.run.toggleGroup('existing:g-1'), true)
   snapshot = harness.run.getSnapshot()
-  assert.equal(snapshot.preview.existing.length, 0)
+  assert.equal(snapshot.preview.existing.length, 1)
+  assert.equal(snapshot.preview.existing[0].selectedCount, 0)
   assert.equal(harness.run.toggleGroup('bogus'), false)
 })
 
@@ -1077,12 +1096,15 @@ test('setTarget switches to existing/new groups and rejects archived or unknown 
   )
   snapshot = harness.run.getSnapshot()
   assert.deepEqual(findItem(snapshot, 's-none').target, { kind: 'new', ref: 'n9' })
-  // Until the item is selected the fresh group stays hidden.
-  assert.equal(snapshot.preview.groups.some((group) => group.ref === 'n9'), false)
+  // The fresh group renders immediately as an unchecked card (selectedCount === 0) without inflating summary.newGroups.
+  assert.equal(snapshot.preview.groups.find((group) => group.ref === 'n9').selectedCount, 0)
+  assert.equal(snapshot.preview.summary.newGroups, 1)
   assert.equal(harness.run.toggleItem('s-none'), true)
   snapshot = harness.run.getSnapshot()
   assert.equal(snapshot.preview.groups.find((group) => group.ref === 'n9').name, 'New Nine')
   assert.equal(snapshot.preview.groups.find((group) => group.ref === 'n9').parentId, 'g-1')
+  assert.equal(snapshot.preview.groups.find((group) => group.ref === 'n9').selectedCount, 1)
+  assert.equal(snapshot.preview.summary.newGroups, 2)
   assert.equal(harness.run.setTarget('s-none', null), true)
   snapshot = harness.run.getSnapshot()
   assert.equal(findItem(snapshot, 's-none').target, null)
@@ -1112,13 +1134,15 @@ test('mergeGroup retargets items into an existing group or another new group', a
   await startQuick(harness)
   assert.equal(harness.run.mergeGroup('n1', { kind: 'existing', id: 'g-1' }), true)
   let snapshot = harness.run.getSnapshot()
-  assert.equal(snapshot.preview.groups.length, 0, 'the emptied new group disappears')
+  assert.deepEqual(snapshot.preview.groups.map((group) => group.ref), ['n2'], 'the merged group n1 disappears while n2 stays')
+  assert.equal(snapshot.preview.summary.newGroups, 0)
   assert.equal(findItem(snapshot, 's-high').target.id, 'g-1')
   assert.equal(snapshot.preview.existing.find((section) => section.id === 'g-1').items.length, 2)
 
   // Select the low item, then merge its group into the existing one.
   assert.equal(harness.run.toggleItem('s-low'), true)
   assert.equal(harness.run.getSnapshot().preview.groups[0].ref, 'n2')
+  assert.equal(harness.run.getSnapshot().preview.summary.newGroups, 1)
   assert.equal(harness.run.mergeGroup('n2', { kind: 'existing', id: 'g-1' }), true)
   snapshot = harness.run.getSnapshot()
   assert.equal(snapshot.preview.groups.length, 0)
@@ -3237,6 +3261,15 @@ test('250-candidate filtered selection uses exact IDs and never starts the model
   assert.deepEqual(h.api.calls.find(({ name }) => name === 'estimate').payload.selectedIds, ['A', 'B', 'D'])
   assert.equal(h.api.calls.filter(({ name }) => name === 'start').length, 0)
   assert.equal(h.run.adjust(), true)
+  // Filtered clear when 0 matches returns false and keeps existing selections intact.
+  assert.equal(h.run.selectCandidates(false), false)
+  assert.equal(h.run.getSnapshot().candidatePicker.selectedCount, 3)
+  // Filtered clear when query matches B & C deselects ONLY B, preserving unmatched A & D.
+  assert.equal(h.run.setCandidateQuery('DUPLICATE'), true)
+  assert.equal(h.run.selectCandidates(false), true)
+  assert.deepEqual(h.run.getSnapshot().candidatePicker.selectedIds, ['A', 'D'])
+  // Unfiltered clear clears all remaining selections.
+  assert.equal(h.run.setCandidateQuery(''), true)
   assert.equal(h.run.selectCandidates(false), true)
   assert.equal(h.run.getSnapshot().candidatePicker.selectedCount, 0)
   assert.equal(h.run.getSnapshot().canStart, false)

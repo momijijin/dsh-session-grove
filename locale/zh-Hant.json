@@ -653,7 +653,7 @@
   "organize.candidates.expandAll": "展開全部",
   "organize.candidates.onlyUngrouped": "僅未分組",
   "organize.candidates.ungrouped": "未分組",
-  "organize.confirm.inlineHint": "確認下方預估即可開始，或直接調整上方設定重新估算。",
+  "organize.confirm.inlineHint": "點擊下方確認按鈕即可開始，或直接調整上方設定重新估算。",
   "organize.preview.details": "執行詳情",
   "organize.preview.doneEditGroup": "完成",
   "organize.preview.editGroup": "編輯",
@@ -672,5 +672,13 @@
   "organize.run.substepSummary": "平行摘要",
   "organize.run.substepCluster": "平行分群",
   "organize.run.substepQuick": "平行整理",
-  "organize.run.substepValidate": "合併與驗證"
+  "organize.run.substepValidate": "合併與驗證",
+  "organize.candidates.refresh": "重新整理清單",
+  "organize.candidates.deselectMatched": "取消選取符合項目",
+  "organize.candidates.noMatches": "沒有符合搜尋條件的會話。",
+  "organize.candidates.clearSearch": "清除搜尋",
+  "organize.preview.mergeConfirm": "確認合併",
+  "organize.preview.emptyFilter": "目前篩選條件下沒有符合的項目。",
+  "organize.entry.checking": "正在檢查智慧整理狀態…",
+  "organize.entry.busy": "請等待目前進行中的分組變更完成後再開始智慧整理。"
 }

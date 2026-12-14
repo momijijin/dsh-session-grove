@@ -685,7 +685,7 @@
   "organize.candidates.expandAll": "Развернуть все",
   "organize.candidates.onlyUngrouped": "Только без группы",
   "organize.candidates.ungrouped": "Без группы",
-  "organize.confirm.inlineHint": "Подтвердите оценку ниже или измените настройки выше для пересчёта.",
+  "organize.confirm.inlineHint": "Нажмите «Подтвердить» ниже для запуска или измените настройки выше для пересчёта.",
   "organize.preview.details": "Детали запуска",
   "organize.preview.doneEditGroup": "Готово",
   "organize.preview.editGroup": "Изменить",
@@ -704,5 +704,13 @@
   "organize.run.substepSummary": "Параллельные сводки",
   "organize.run.substepCluster": "Параллельная группировка",
   "organize.run.substepQuick": "Параллельная сортировка",
-  "organize.run.substepValidate": "Объединение и проверка"
+  "organize.run.substepValidate": "Объединение и проверка",
+  "organize.candidates.refresh": "Обновить список",
+  "organize.candidates.deselectMatched": "Снять выбор совпадений",
+  "organize.candidates.noMatches": "Нет сессий, соответствующих запросу.",
+  "organize.candidates.clearSearch": "Очистить поиск",
+  "organize.preview.mergeConfirm": "Подтвердить объединение",
+  "organize.preview.emptyFilter": "Нет элементов, соответствующих текущему фильтру.",
+  "organize.entry.checking": "Проверка состояния Умной организации…",
+  "organize.entry.busy": "Дождитесь завершения текущих изменений групп перед запуском."
 }
