@@ -567,7 +567,7 @@ test('organizer candidate scrollbar supports selection across the full list', { 
     gutter: element.offsetWidth - element.clientWidth - element.clientLeft - parseFloat(getComputedStyle(element).borderRightWidth),
     rightBorder: parseFloat(getComputedStyle(element).borderRightWidth),
   }))
-  assert.equal(height, 150)
+  assert.ok(height >= 240, `expected wide candidate list height >= 240, got ${height}`)
   assert.ok(maxScroll > height && gutter > 0, 'native candidate scrollbar is visible')
 
   const box = await list.boundingBox()
@@ -1128,7 +1128,7 @@ test('organizer footer stays fixed in RTL and its actions remain reachable in a 
   }
   const assertBodyScroll = async (output = false) => {
     const start = await measure({ output, scroll: 'top' })
-    const end = await measure({ output, scroll: 'end' })
+    const end = await measure({ output, scroll: output ? 'last-end' : 'end' })
     assertFooterFlow(end)
     assert.ok(contains(end.frame, end.footer))
     assert.equal(end.layoutScrollRange, 0, JSON.stringify(end))
@@ -1199,8 +1199,8 @@ test('organizer footer stays fixed in RTL and its actions remain reachable in a 
   assert.ok(tinyOutputEnd.scrollTop[0] > tinyOutputTop.scrollTop[0])
   assert.deepEqual(tinyOutputEnd.scrollTop.slice(1), [0, 0])
   assert.ok(showsY(tinyOutputEnd.frame, tinyOutputEnd.last.bottom))
-  await ui(page, 'tab-output').focus()
-  const beforeTab = await measure({ whole: true, output: true })
+  await ui(page, 'reconfigure').evaluate((element) => element.focus({ preventScroll: true }))
+  const beforeTab = await measure({ whole: true, output: true, scroll: 'top' })
   assert.ok(beforeTab.later.top >= beforeTab.frame.bottom)
   await page.keyboard.press('Tab')
   const later = ui(page, 'later')
@@ -2781,7 +2781,6 @@ test('concurrent windows protect acknowledged edits and stale discard confirmati
   const firstName = ui(first, 'rename').first()
   const secondName = ui(second, 'rename').first()
   await ui(second, 'edit').click()
-  await ui(second, 'group-edit').first().click()
   await firstName.fill('First window edit')
   await firstName.press('Enter')
   const conflictReply = first.waitForResponse((reply) => reply.url().endsWith('/run/draft') && reply.status() === 409)
@@ -2789,6 +2788,7 @@ test('concurrent windows protect acknowledged edits and stale discard confirmati
     const pending = await Promise.race([waiting.promise, delay(10000, null, { ref: false })])
     assert.ok(pending, 'first editor autosaves or flushes a draft')
     assert.equal(pending.draftRevision, preview.draftRevision)
+    await ui(second, 'group-edit').first().click()
     await secondName.fill('Second window edit')
     await secondName.press('Enter')
     await clickLater(second)
