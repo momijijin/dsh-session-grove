@@ -448,3 +448,125 @@ test('docEqualsIgnoringRevision compares content and ignores only revision', () 
   assert.equal(docEqualsIgnoringRevision(null, before), false)
   assert.equal(docEqualsIgnoringRevision(before, null), false)
 })
+
+test('reconcile tracks grouped baselines, empty-string normalization and sourceGroupArchived', () => {
+  const snapshot = snapshotOf([
+    { id: 'same-group', title: 'Same', fingerprint: 'Same', sourceGroupId: 'g-1' },
+    { id: 'moved-other', title: 'Moved', fingerprint: 'Moved', sourceGroupId: 'g-1' },
+    { id: 'moved-ungrouped', title: 'Ungrouped', fingerprint: 'Ungrouped', sourceGroupId: 'g-1' },
+    { id: 'source-archived', title: 'Frozen', fingerprint: 'Frozen', sourceGroupId: 'g-1' },
+    { id: 'moved-and-archived', title: 'Both', fingerprint: 'Both', sourceGroupId: 'g-1' },
+    { id: 'empty-baseline', title: 'Empty', fingerprint: 'Empty', sourceGroupId: '' },
+  ])
+  const current = {
+    'same-group': currentEntry({ title: 'Same', fingerprint: 'Same', groupId: 'g-1', sourceGroupArchived: false }),
+    'moved-other': currentEntry({ title: 'Moved', fingerprint: 'Moved', groupId: 'g-2', sourceGroupArchived: false }),
+    'moved-ungrouped': currentEntry({ title: 'Ungrouped', fingerprint: 'Ungrouped', groupId: '', sourceGroupArchived: false }),
+    'source-archived': currentEntry({ title: 'Frozen', fingerprint: 'Frozen', groupId: 'g-1', sourceGroupArchived: true }),
+    'moved-and-archived': currentEntry({ title: 'Both', fingerprint: 'Both', groupId: 'g-2', sourceGroupArchived: true }),
+    'empty-baseline': currentEntry({ title: 'Empty', fingerprint: 'Empty', groupId: '' }),
+  }
+  const result = reconcile({ snapshot, current, allowChanged: [] })
+  assert.deepEqual(result, {
+    unchanged: ['same-group', 'empty-baseline'],
+    changed: [],
+    removed: [],
+    groupedElsewhere: ['moved-other', 'moved-ungrouped', 'moved-and-archived'],
+    archived: ['source-archived'],
+    changedReasons: {},
+  })
+})
+
+test('buildApplyPlan moves grouped sessions across groups, preserves source containers, skips drifted/frozen and ignores keep-in-place no-ops', () => {
+  let doc = emptyDoc()
+  doc = createGroup(doc, { name: 'Alpha' })
+  doc = createGroup(doc, { name: 'Beta' })
+  doc = createGroup(doc, { name: 'FrozenParent' })
+  const alphaId = idOf(doc, 'Alpha')
+  const betaId = idOf(doc, 'Beta')
+  const frozenParentId = idOf(doc, 'FrozenParent')
+  doc = createGroup(doc, { name: 'FrozenChild', parentId: frozenParentId })
+  const frozenChildId = idOf(doc, 'FrozenChild')
+  doc = assignSession(doc, 's-stay-1', alphaId)
+  doc = assignSession(doc, 's-stay-2', alphaId)
+  doc = assignSession(doc, 's-move-existing', alphaId)
+  doc = assignSession(doc, 's-move-new', betaId)
+  doc = assignSession(doc, 's-drifted', betaId)
+  doc = assignSession(doc, 's-frozen', frozenChildId)
+  doc = setGroupArchived(doc, frozenParentId, true)
+
+  const result = buildApplyPlan({
+    doc,
+    groups: [
+      { ref: 'n1', name: 'Fresh', parentId: null },
+      { ref: 'n-dup-alpha', name: 'Alpha', parentId: null },
+    ],
+    assignments: [
+      { sessionId: 's-stay-1', target: { kind: 'existing', id: alphaId } },
+      { sessionId: 's-stay-1', target: { kind: 'existing', id: betaId } },
+      { sessionId: 's-stay-2', target: { kind: 'new', ref: 'n-dup-alpha' } },
+      { sessionId: 's-move-existing', target: { kind: 'existing', id: betaId } },
+      { sessionId: 's-move-new', target: { kind: 'new', ref: 'n1' } },
+      { sessionId: 's-drifted', target: { kind: 'existing', id: alphaId } },
+      { sessionId: 's-frozen', target: { kind: 'existing', id: alphaId } },
+    ],
+    allowChanged: [],
+    reconcile: emptyReconcile(),
+    sourceGroupBySession: new Map([
+      ['s-stay-1', alphaId],
+      ['s-stay-2', alphaId],
+      ['s-move-existing', alphaId],
+      ['s-move-new', betaId],
+      ['s-drifted', alphaId],
+      ['s-frozen', frozenChildId],
+    ]),
+  })
+
+  const fresh = result.doc.groups.find((group) => group.name === 'Fresh')
+  assert.ok(fresh)
+  assert.deepEqual(result.applied, [
+    { sessionId: 's-move-existing', groupId: betaId },
+    { sessionId: 's-move-new', groupId: fresh.id },
+  ])
+  assert.deepEqual(result.skipped, [
+    { sessionId: 's-drifted', reason: 'groupedElsewhere' },
+    { sessionId: 's-frozen', reason: 'archived' },
+  ])
+  // Keep-in-place sessions stay untouched in original order and are absent from applied/skipped.
+  assert.deepEqual(result.doc.groups.find((group) => group.id === alphaId).sessionIds, ['s-stay-1', 's-stay-2'])
+  // Source container Beta remains intact; s-move-new left, s-drifted stayed, s-move-existing moved in.
+  assert.deepEqual(result.doc.groups.find((group) => group.id === betaId).sessionIds, ['s-drifted', 's-move-existing'])
+  assert.deepEqual(fresh.sessionIds, ['s-move-new'])
+  assert.equal(result.warnings.some((warning) => warning.code === 'duplicate-assignment' && warning.sessionId === 's-stay-1'), true)
+
+  // Moving the last session out of a group keeps the empty source container intact.
+  let soloDoc = emptyDoc()
+  soloDoc = createGroup(soloDoc, { name: 'Source' })
+  soloDoc = createGroup(soloDoc, { name: 'Dest' })
+  const sourceId = idOf(soloDoc, 'Source')
+  const destId = idOf(soloDoc, 'Dest')
+  soloDoc = assignSession(soloDoc, 's-last', sourceId)
+  const emptied = buildApplyPlan({
+    doc: soloDoc,
+    groups: [],
+    assignments: [{ sessionId: 's-last', target: { kind: 'existing', id: destId } }],
+    allowChanged: [],
+    reconcile: emptyReconcile(),
+    sourceGroupBySession: { 's-last': sourceId },
+  })
+  assert.deepEqual(emptied.applied, [{ sessionId: 's-last', groupId: destId }])
+  assert.deepEqual(emptied.skipped, [])
+  assert.deepEqual(emptied.doc.groups.find((group) => group.id === sourceId)?.sessionIds, [])
+  assert.deepEqual(emptied.doc.groups.find((group) => group.id === destId)?.sessionIds, ['s-last'])
+
+  // Prototype-key safety on plain-object sourceGroupBySession.
+  const protoCheck = buildApplyPlan({
+    doc: soloDoc,
+    groups: [],
+    assignments: [{ sessionId: 'toString', target: { kind: 'existing', id: destId } }],
+    allowChanged: [],
+    reconcile: emptyReconcile(),
+    sourceGroupBySession: {},
+  })
+  assert.deepEqual(protoCheck.applied, [{ sessionId: 'toString', groupId: destId }])
+})

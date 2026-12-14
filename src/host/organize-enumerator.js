@@ -31,6 +31,7 @@ import {
   summarizeCounts,
 } from '../core/organize-candidates.js'
 import { fingerprintOf } from '../core/organize-reconcile.js'
+import { effectiveArchived } from '../shared/archive.js'
 import { emptyDoc } from '../shared/model.js'
 import { probeLlm } from './organize-llm.js'
 
@@ -128,11 +129,11 @@ export const createOrganizeEnumerator = ({ profileManager, getService, readProfi
   }
 
   /**
-   * @param {{mode?: 'quick'|'deep', hint?: object, probe?: object, signal?: AbortSignal, profileId?: string, beforeMetadata?: () => Promise<void>, deduplicate?: boolean, includeExcerpts?: boolean}} options
+   * @param {{mode?: 'quick'|'deep', hint?: object, probe?: object, signal?: AbortSignal, profileId?: string, beforeMetadata?: () => Promise<void>, deduplicate?: boolean, includeExcerpts?: boolean, includeGrouped?: boolean}} options
    */
   const enumerate = async ({
     mode = 'quick', hint = {}, probe: knownProbe, signal, profileId: pinnedProfileId, beforeMetadata,
-    deduplicate = false, includeExcerpts = true,
+    deduplicate = false, includeExcerpts = true, includeGrouped = false,
   } = {}) => {
     signal?.throwIfAborted()
     const capability = knownProbe ?? (await probeOrganize(getService))
@@ -224,14 +225,22 @@ export const createOrganizeEnumerator = ({ profileManager, getService, readProfi
       if (deduplicate && (!isOrganizeSessionId(id) || all.has(id))) continue
       const live = record.live === true
       const groupId = assigned.get(id) ?? null
+      const sourceGroupArchived = groupId !== null && effectiveArchived(doc, groupId)
       const archivedFlag = archived.has(id)
-      if (!isEligibleCandidate({ origin: header.origin, archived: archivedFlag, assigned: groupId !== null })) {
+      if (!isEligibleCandidate({
+        origin: header.origin,
+        archived: archivedFlag,
+        assigned: groupId !== null,
+        includeGrouped,
+        sourceGroupArchived,
+      })) {
         excluded += 1
         all.set(id, {
           exists: true,
           origin: header.origin ?? null,
           archived: archivedFlag,
           groupId,
+          sourceGroupArchived,
           title: null,
           fingerprint: null,
           live,
@@ -263,6 +272,7 @@ export const createOrganizeEnumerator = ({ profileManager, getService, readProfi
         origin: header.origin ?? null,
         archived: archivedFlag,
         groupId,
+        sourceGroupArchived,
         title,
         fingerprint,
         live: isLive,
@@ -303,7 +313,7 @@ export const createOrganizeEnumerator = ({ profileManager, getService, readProfi
           lastPromptAt: projection?.values?.sessionListMetadata?.lastPromptAt,
           hintedAt: hint.updatedAtById?.[id],
         }),
-        groupId: null,
+        groupId,
         archived: false,
         fingerprint,
       })

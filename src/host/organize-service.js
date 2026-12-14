@@ -28,7 +28,7 @@ import {
 } from '../core/organize-limits.js'
 import { confidenceFlags, normalizeOrganizeOutput } from '../core/organize-plan.js'
 import { reconcile } from '../core/organize-reconcile.js'
-import { findArchiveViolation } from '../shared/archive.js'
+import { effectiveArchived, findArchiveViolation } from '../shared/archive.js'
 import { emptyDoc, hasControlChars, validateDoc } from '../shared/model.js'
 import {
   ORGANIZE_DEEP_CONCURRENCY,
@@ -371,7 +371,14 @@ export const createOrganizeService = ({
     }
     const requests = llm.planSummaries({ candidates, modelInfo, reasoningEffort })
     const summary = estimateRequests(requests, deepConcurrency)
-    const entries = candidates.map(({ id, title, cwd, updatedAt }) => ({ id, title, cwd, updatedAt, summary: estimatedSummaryText }))
+    const entries = candidates.map(({ id, title, cwd, updatedAt, groupId }) => ({
+      id,
+      title,
+      cwd,
+      updatedAt,
+      ...(typeof groupId === 'string' && groupId !== '' ? { groupId } : {}),
+      summary: estimatedSummaryText,
+    }))
     const cluster = estimateRequests(llm.planCluster({ doc, entries, modelInfo, reasoningEffort, ...options }), deepConcurrency)
     return { estimate: sumEstimate([summary, cluster]), requests, cluster }
   }
@@ -393,7 +400,12 @@ export const createOrganizeService = ({
     return snapshot.candidates.map((candidate) => {
       const assignment = assignments.get(candidate.id)
       const confidence = assignment?.confidence ?? 'low'
-      const flags = assignment === undefined ? { selected: false, pending: true } : confidenceFlags(confidence)
+      const sourceGroupId = typeof candidate.groupId === 'string' && candidate.groupId !== '' ? candidate.groupId : null
+      const target = assignment?.target ?? null
+      const unchanged = sourceGroupId !== null && target?.kind === 'existing' && target.id === sourceGroupId
+      const flags = unchanged
+        ? { selected: false, pending: false }
+        : (assignment === undefined ? { selected: false, pending: true } : confidenceFlags(confidence))
       return {
         sessionId: candidate.id,
         title: candidate.title,
@@ -403,7 +415,8 @@ export const createOrganizeService = ({
         confidence,
         selected: flags.selected,
         pending: flags.pending,
-        target: assignment?.target ?? null,
+        target,
+        ...(sourceGroupId === null ? {} : { sourceGroupId }),
         reason: assignment?.reason ?? unassigned.get(candidate.id) ?? '',
         warnings: [],
       }
@@ -556,7 +569,7 @@ export const createOrganizeService = ({
     return publish(payload)
   }
 
-  const candidates = async (requestedProfileId, publish = (payload) => payload) => {
+  const candidates = async (requestedProfileId, publish = (payload) => payload, { includeGrouped = false } = {}) => {
     const verifyRegistry = captureBaseline()
     const profileId = await activeProfileId()
     const verifyDocument = captureBaseline(profileId)
@@ -566,11 +579,27 @@ export const createOrganizeService = ({
     if (current === null) throw unavailable('profile-unavailable')
     if (requestedProfileId !== profileId) throw stale(current.revision)
     const probe = await probeStatus()
-    const snapshot = await enumerator.enumerate({ profileId, probe, deduplicate: true, includeExcerpts: false })
+    const withGrouped = includeGrouped === true
+    const snapshot = await enumerator.enumerate({
+      profileId, probe, deduplicate: true, includeExcerpts: false, includeGrouped: withGrouped,
+    })
     verifyRegistry()
     verifyDocument()
     if (snapshot.docRevision !== null && snapshot.docRevision !== current.revision) throw stale(snapshot.docRevision)
     if (!snapshot.available) throw unavailable(snapshot.reason)
+    if (withGrouped) {
+      const groups = snapshot.doc.groups
+        .filter((group) => !effectiveArchived(snapshot.doc, group.id))
+        .map(({ id, name, parentId }) => ({ id, name, parentId: parentId ?? null }))
+      return publish({
+        ok: true,
+        profileId,
+        candidates: snapshot.candidates.map(({ id, title, cwd, groupId }) => ({
+          id, title, cwd, groupId: groupId ?? null,
+        })),
+        groups,
+      })
+    }
     return publish({
       ok: true, profileId,
       candidates: snapshot.candidates.map(({ id, title, cwd }) => ({ id, title, cwd })),
@@ -588,6 +617,7 @@ export const createOrganizeService = ({
     const probe = await probeForSelection(body.modelSelection)
     const snapshot = await enumerator.enumerate({
       mode: body.mode, hint: body.hint, probe, deduplicate: body.selectedIds !== undefined,
+      includeGrouped: body.includeGrouped === true,
     })
     if (snapshot.profileId !== profileId || (snapshot.docRevision !== null && snapshot.docRevision !== current.revision)) {
       throw stale(snapshot.docRevision)
@@ -682,7 +712,8 @@ export const createOrganizeService = ({
     await check()
     enter('scan')
     const deduplicate = body.selectedIds !== undefined
-    const snapshot = await enumerator.enumerate({ mode: body.mode, hint: body.hint, probe, signal, deduplicate })
+    const includeGrouped = body.includeGrouped === true
+    const snapshot = await enumerator.enumerate({ mode: body.mode, hint: body.hint, probe, signal, deduplicate, includeGrouped })
     await check()
     if (profileId !== snapshot.profileId || (snapshot.docRevision !== null && docRevision !== snapshot.docRevision)) {
       throw stale(snapshot.docRevision)
@@ -809,10 +840,16 @@ export const createOrganizeService = ({
         docRevision,
         explicitModel: body.modelSelection !== undefined,
         sameParentOnly,
+        ...(includeGrouped ? { includeGrouped: true } : {}),
         snapshot: {
           mode: body.mode,
           deduplicate,
-          sessions: snapshot.candidates.map(({ id, title, fingerprint }) => ({ id, title, fingerprint })),
+          sessions: snapshot.candidates.map(({ id, title, fingerprint, groupId }) => ({
+            id,
+            title,
+            fingerprint,
+            ...(typeof groupId === 'string' && groupId !== '' ? { sourceGroupId: groupId } : {}),
+          })),
         },
         sessionIds: new Set(snapshot.candidates.map(({ id }) => id)),
         groupIdNonce: randomUUID(),
@@ -908,6 +945,7 @@ export const createOrganizeService = ({
     const snapshot = await enumerator.enumerate({
       mode: record.snapshot.mode,
       deduplicate: record.snapshot.deduplicate,
+      includeGrouped: record.includeGrouped === true,
       profileId: record.profileId,
       probe,
       beforeMetadata: async () => {
@@ -938,6 +976,7 @@ export const createOrganizeService = ({
       current: snapshot.all,
       allowChanged: body.allowChanged,
     })
+    const sourceGroupBySession = new Map(record.snapshot.sessions.map((row) => [row.id, row.sourceGroupId ?? null]))
     const built = buildApplyPlan({
       doc: current.doc,
       groups: body.groups,
@@ -945,6 +984,7 @@ export const createOrganizeService = ({
       allowChanged: body.allowChanged,
       reconcile: reconciliation,
       sameParentOnly: record.sameParentOnly,
+      sourceGroupBySession,
       allocateGroupId: (target, occupied) => allocateApplyGroupId(record.groupIdNonce, target, occupied),
     })
     assertCandidateDoc({ before: current.doc, next: built.doc, docRevision: current.revision })
@@ -975,7 +1015,8 @@ export const createOrganizeService = ({
     const current = await readDurableBaseline(record)
     const probe = record.explicitModel ? await enumerator.probe({ model: null }) : undefined
     const snapshot = await enumerator.enumerate({
-      profileId: record.profileId, mode: record.mode, deduplicate: record.deduplicate, probe, includeExcerpts: false,
+      profileId: record.profileId, mode: record.mode, deduplicate: record.deduplicate,
+      includeGrouped: record.includeGrouped === true, probe, includeExcerpts: false,
       beforeMetadata: async () => { await verify(); current.verify() },
     })
     current.verify()
@@ -1001,9 +1042,11 @@ export const createOrganizeService = ({
         : record.mode === 'deep' && originalById.get(id).title === hashedCurrent.get(id).title ? 'contentChanged' : 'titleChanged'
       return [id, reason]
     }))
+    const sourceGroupBySession = new Map(record.sessions.map((row) => [row.id, row.sourceGroupId ?? null]))
     const built = buildApplyPlan({
       doc: current.doc, groups: edits.groups ?? preview.groups, assignments, allowChanged, reconcile: reconciliation,
       sameParentOnly: record.sameParentOnly,
+      sourceGroupBySession,
       allocateGroupId: (target, occupied) => allocateApplyGroupId(record.groupIdNonce, target, occupied),
     })
     assertCandidateDoc({ before: current.doc, next: built.doc, docRevision: current.revision })

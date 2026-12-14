@@ -13,7 +13,7 @@ import { FIRST_TEXT_LIMIT, MAX_ORGANIZE_CONCURRENCY, OUTLINE_PROMPT_LIMIT, QUICK
 const isOrganizeSessionId = (id) =>
   typeof id === 'string' && id.length <= 128 && id.trim().length > 0 && !hasControlChars(id)
 
-const selectionError = ({ selectedIds, batchSize, concurrency }) => {
+const selectionError = ({ selectedIds, batchSize, concurrency, includeGrouped } = {}) => {
   if (selectedIds !== undefined && (!Array.isArray(selectedIds) || selectedIds.length === 0 ||
       !Array.from(selectedIds).every(isOrganizeSessionId) || new Set(selectedIds).size !== selectedIds.length)) {
     return { reason: 'selectedIds', message: 'selectedIds must be a non-empty array of unique session IDs' }
@@ -23,6 +23,9 @@ const selectionError = ({ selectedIds, batchSize, concurrency }) => {
   }
   if (concurrency !== undefined && (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > MAX_ORGANIZE_CONCURRENCY)) {
     return { reason: 'concurrency', message: `concurrency must be an integer from 1 to ${MAX_ORGANIZE_CONCURRENCY}` }
+  }
+  if (includeGrouped !== undefined && typeof includeGrouped !== 'boolean') {
+    return { reason: 'includeGrouped', message: 'includeGrouped must be a boolean' }
   }
   return null
 }
@@ -51,12 +54,23 @@ const deriveUpdatedAt = ({ createdAt, lastPromptAt, hintedAt } = {}) => {
 }
 
 /**
- * Top-level, ungrouped, non-archived session filter (spec §1.1 / §3.2).
+ * Top-level, non-archived session filter (spec §1.1 / §3.2).
  * `origin !== 'subagent'` is the host-visible "top-level" test; forks keep
- * their own header and are therefore eligible.
+ * their own header and are therefore eligible. Sessions inside effectively
+ * archived groups remain frozen; grouped sessions are eligible only when
+ * `includeGrouped === true`.
  */
-const isEligibleCandidate = ({ origin, archived, assigned } = {}) =>
-  origin !== 'subagent' && archived !== true && assigned !== true
+const isEligibleCandidate = ({
+  origin,
+  archived,
+  assigned,
+  includeGrouped = false,
+  sourceGroupArchived = false,
+} = {}) =>
+  origin !== 'subagent' &&
+  archived !== true &&
+  sourceGroupArchived !== true &&
+  (includeGrouped === true || assigned !== true)
 
 const localDayKey = (date) => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
 

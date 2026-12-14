@@ -143,7 +143,7 @@ const parseEstimateBody = (body) => {
   const runId = parseRunId(body.runId)
   if (!runId.ok) return runId
   if (!hasOnly(body, ['protocol', 'runId', 'profileId', 'mode', 'logic', 'updatedAtById', 'currentSessionId', 'modelSelection',
-    'selectedIds', 'batchSize', 'concurrency'])) {
+    'selectedIds', 'batchSize', 'concurrency', 'includeGrouped'])) {
     return rejection('body', 'unexpected background estimate field')
   }
   if (body.logic != null && !hasOnly(body.logic, ['preset', 'text', 'timeBuckets'])) return rejection('logic', 'unexpected logic field')
@@ -160,7 +160,7 @@ const parseEstimateBody = (body) => {
   }
   return accepted({
     protocol: background, profileId: profileId.value, mode: mode.value, logic: logic.value, hint: hint.value, modelSelection, runId: body.runId,
-    selectedIds: body.selectedIds, batchSize: body.batchSize, concurrency: body.concurrency,
+    selectedIds: body.selectedIds, batchSize: body.batchSize, concurrency: body.concurrency, includeGrouped: body.includeGrouped,
   })
 }
 
@@ -481,7 +481,8 @@ export const registerOrganizeRoutes = ({
       }
       const candidates = query?.has('candidates')
       const catalog = query?.get('catalog') === '1'
-      const ordinary = !candidates && !catalog
+      const hasIncludeGrouped = query?.has('includeGrouped') === true
+      const ordinary = !candidates && !catalog && !hasIncludeGrouped
       const record = (details) => {
         emitOrganizeEvent(log, {
           ...details, event: 'capability', phase: 'capability', operation: 'status',
@@ -497,13 +498,19 @@ export const registerOrganizeRoutes = ({
       try {
         if (invalidUrl) throw invalidUrl.error
         if (candidates) {
+          const includeGroupedValues = query.getAll('includeGrouped')
           if (query.get('candidates') !== '1' || query.has('catalog') || query.getAll('candidates').length !== 1 ||
-              query.getAll('profileId').length !== 1) {
-            return sendInvalid(res, rejection('query', 'candidate status requires one profile and cannot request a catalog'))
+              query.getAll('profileId').length !== 1 || includeGroupedValues.length > 1 ||
+              (includeGroupedValues.length === 1 && includeGroupedValues[0] !== '1')) {
+            return sendInvalid(res, rejection('query', 'candidate status requires one profile, optional includeGrouped=1, and cannot request a catalog'))
           }
           const parsed = parseProfileId({ profileId: query.get('profileId') })
           if (!parsed.ok) return sendInvalid(res, parsed)
-          return await service.candidates(parsed.value, (payload) => sendJson(res, 200, payload))
+          const includeGrouped = includeGroupedValues.length === 1
+          return await service.candidates(parsed.value, (payload) => sendJson(res, 200, payload), { includeGrouped })
+        }
+        if (hasIncludeGrouped) {
+          return sendInvalid(res, rejection('query', 'includeGrouped is only allowed with candidates=1'))
         }
         if (catalog) {
           const parsed = parseCurrentSessionId(query.get('currentSessionId'))

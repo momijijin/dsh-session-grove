@@ -48,9 +48,11 @@ export const validEdits = (value) => fields(value, ['groups', 'items']) &&
 const warning = (value) => fields(value, ['code'], ['sessionId', 'ref']) && warningCodes.has(value.code) &&
   (value.sessionId === undefined || shortId(value.sessionId)) && (value.ref === undefined || shortId(value.ref))
 const itemKeys = ['sessionId', 'title', 'updatedAt', 'current', 'running', 'confidence', 'selected', 'pending', 'target', 'warnings']
-const validItem = (item) => fields(item, itemKeys) && shortId(item.sessionId) && title(item.title) &&
+const optionalGroupId = (value) => value === undefined || value === null || shortId(value)
+const validItem = (item) => fields(item, itemKeys, ['sourceGroupId']) && shortId(item.sessionId) && title(item.title) &&
   (item.updatedAt === null || instant(item.updatedAt)) && ['current', 'running', 'selected', 'pending'].every((key) => boolean(item[key])) &&
   confidence(item.confidence) && validTarget(item.target) && (!item.selected || item.target !== null) &&
+  optionalGroupId(item.sourceGroupId) &&
   Array.isArray(item.warnings) && item.warnings.length === 0
 const targetRefsKnown = (items, groups) => {
   const refs = new Set(groups.map((group) => group.ref))
@@ -80,12 +82,13 @@ export const validPreview = (value, record) => {
 
 export const validRecord = (value, marker) => {
   if (!fields(value, ['planId', 'profileId', 'docRevision', 'baselineDigest', 'explicitModel', 'sameParentOnly',
-    'mode', 'deduplicate', 'groupIdNonce', 'sessions'])) return false
+    'mode', 'deduplicate', 'groupIdNonce', 'sessions'], ['includeGrouped'])) return false
   return token(value.planId) && marker.profileId === value.profileId && count(value.docRevision) &&
     digest(value.baselineDigest) && ['explicitModel', 'sameParentOnly', 'deduplicate'].every((key) => boolean(value[key])) &&
+    (value.includeGrouped === undefined || boolean(value.includeGrouped)) &&
     ['quick', 'deep'].includes(value.mode) && token(value.groupIdNonce) && Array.isArray(value.sessions) &&
-    value.sessions.every((item) => fields(item, ['id', 'title', 'fingerprint']) && shortId(item.id) &&
-      digest(item.title) && digest(item.fingerprint)) && unique(value.sessions, 'id')
+    value.sessions.every((item) => fields(item, ['id', 'title', 'fingerprint'], ['sourceGroupId']) && shortId(item.id) &&
+      digest(item.title) && digest(item.fingerprint) && optionalGroupId(item.sourceGroupId)) && unique(value.sessions, 'id')
 }
 
 export const comparisonHashes = ({ title: originalTitle, fingerprint }) => ({
@@ -111,10 +114,24 @@ export const buildDurablePreview = (result, snapshot, body, sameParentOnly) => {
     if (target?.kind === 'existing' && existing.has(target.id)) return { kind: 'existing', id: target.id }
     return null
   }
-  const items = result.items.map(({ sessionId, title, updatedAt, current, running, confidence, selected, pending, target }) => {
+  const sourceGroupById = new Map(snapshot.candidates.map((candidate) => [
+    candidate.id,
+    typeof candidate.groupId === 'string' && candidate.groupId !== '' ? candidate.groupId : null,
+  ]))
+  const items = result.items.map(({ sessionId, title, updatedAt, current, running, confidence, selected, pending, target, sourceGroupId: itemSourceGroupId }) => {
     const safe = safeTarget(target)
-    return { sessionId, title: safeTitle(title), updatedAt, current, running, confidence,
-      selected: safe !== null && selected, pending: safe === null || pending, target: safe, warnings: [] }
+    const sourceGroupId = sourceGroupById.has(sessionId)
+      ? sourceGroupById.get(sessionId)
+      : (typeof itemSourceGroupId === 'string' && itemSourceGroupId !== '' ? itemSourceGroupId : null)
+    const unchanged = sourceGroupId !== null && safe?.kind === 'existing' && safe.id === sourceGroupId
+    return {
+      sessionId, title: safeTitle(title), updatedAt, current, running, confidence,
+      selected: !unchanged && safe !== null && selected,
+      pending: !unchanged && (safe === null || pending),
+      target: safe,
+      ...(sourceGroupId === null ? {} : { sourceGroupId }),
+      warnings: [],
+    }
   })
   const ids = new Set(items.map(({ sessionId }) => sessionId))
   const warningRows = new Map()
@@ -127,8 +144,13 @@ export const buildDurablePreview = (result, snapshot, body, sameParentOnly) => {
     planId: result.planId, profileId: body.profileId, docRevision: result.snapshot.docRevision,
     baselineDigest: organizeDocDigest(snapshot.doc), explicitModel: body.modelSelection !== undefined,
     sameParentOnly, mode: body.mode, deduplicate: body.selectedIds !== undefined,
+    ...(body.includeGrouped === true ? { includeGrouped: true } : {}),
     groupIdNonce: randomUUID(),
-    sessions: snapshot.candidates.map((candidate) => ({ id: candidate.id, ...comparisonHashes(candidate) })),
+    sessions: snapshot.candidates.map((candidate) => ({
+      id: candidate.id,
+      ...comparisonHashes(candidate),
+      ...(typeof candidate.groupId === 'string' && candidate.groupId !== '' ? { sourceGroupId: candidate.groupId } : {}),
+    })),
   }
   return { ...result, snapshot: { ...result.snapshot, mode: body.mode,
     logic: { preset: body.logic.preset, custom: body.logic.text?.trim().length > 0 } },

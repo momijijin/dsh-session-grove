@@ -215,12 +215,21 @@ export const probeLlm = async (getService) => {
 
 /* ------------------------------------------------------------- prompt inputs */
 
-const candidateWire = (candidate) => ({
-  id: asString(candidate?.id),
-  title: candidate?.title ?? null,
-  cwd: candidate?.cwd ?? null,
-  updatedAt: Number.isFinite(candidate?.updatedAt) ? candidate.updatedAt : 0,
-})
+const REORGANIZE_RULE =
+  'Sessions with currentGroupId are already in that group; keep currentGroupId if it fits well, or assign another group only when it clearly fits better.'
+
+const nonEmptyGroupId = (value) => (typeof value === 'string' && value !== '' ? value : null)
+
+const candidateWire = (candidate) => {
+  const currentGroupId = nonEmptyGroupId(candidate?.groupId)
+  return {
+    id: asString(candidate?.id),
+    title: candidate?.title ?? null,
+    cwd: candidate?.cwd ?? null,
+    updatedAt: Number.isFinite(candidate?.updatedAt) ? candidate.updatedAt : 0,
+    ...(currentGroupId === null ? {} : { currentGroupId }),
+  }
+}
 
 /**
  * Fast-mode input JSON (spec §3.5): non-archived group tree, candidate
@@ -228,12 +237,15 @@ const candidateWire = (candidate) => ({
  */
 export const buildQuickInput = ({ doc, groups, candidates, logic } = {}) => {
   const list = Array.isArray(candidates) ? candidates : []
+  const sessions = list.map(candidateWire)
+  const hasGrouped = sessions.some((session) => session.currentGroupId !== undefined)
   return JSON.stringify({
     version: 1,
     logic: logic ?? { preset: '', text: '' },
     limits: { maxNewGroups: MAX_NEW_GROUPS },
+    ...(hasGrouped ? { reorganizeRule: REORGANIZE_RULE } : {}),
     groups: groups ?? promptGroups(doc),
-    sessions: list.map(candidateWire),
+    sessions,
   })
 }
 
@@ -260,30 +272,37 @@ export const buildSummaryInput = (candidate, limit = FIRST_TEXT_LIMIT) =>
 // Estimate entries carry `id`; the actual summary rows carry `sessionId`.
 const clusterEntryId = (entry) => asString(entry?.id ?? entry?.sessionId)
 
-const clusterEntry = (entry) => ({
-  id: clusterEntryId(entry),
-  title: entry?.title ?? null,
-  cwd: entry?.cwd ?? null,
-  updatedAt: Number.isFinite(entry?.updatedAt) ? entry.updatedAt : 0,
-  summary: asString(entry?.summary),
-  project: asString(entry?.project),
-  stage: asString(entry?.stage),
-  topics: Array.isArray(entry?.topics)
-    ? entry.topics.filter((topic) => typeof topic === 'string').slice(0, 4)
-    : [],
-  workItem: asString(entry?.workItem),
-})
+const clusterEntry = (entry) => {
+  const currentGroupId = nonEmptyGroupId(entry?.groupId)
+  return {
+    id: clusterEntryId(entry),
+    title: entry?.title ?? null,
+    cwd: entry?.cwd ?? null,
+    updatedAt: Number.isFinite(entry?.updatedAt) ? entry.updatedAt : 0,
+    ...(currentGroupId === null ? {} : { currentGroupId }),
+    summary: asString(entry?.summary),
+    project: asString(entry?.project),
+    stage: asString(entry?.stage),
+    topics: Array.isArray(entry?.topics)
+      ? entry.topics.filter((topic) => typeof topic === 'string').slice(0, 4)
+      : [],
+    workItem: asString(entry?.workItem),
+  }
+}
 
 /** Cluster input JSON (same output schema as fast mode, spec §3.4.2). */
 export const buildClusterInput = ({ doc, groups, logic, entries } = {}) => {
   const list = Array.isArray(entries) ? entries : []
   const tree = Array.isArray(groups) ? groups : promptGroups(doc)
+  const sessions = list.map(clusterEntry)
+  const hasGrouped = sessions.some((session) => session.currentGroupId !== undefined)
   return JSON.stringify({
     version: 1,
     logic: logic ?? { preset: '', text: '' },
     limits: { maxNewGroups: MAX_NEW_GROUPS },
+    ...(hasGrouped ? { reorganizeRule: REORGANIZE_RULE } : {}),
     groups: tree,
-    sessions: list.map(clusterEntry),
+    sessions,
   })
 }
 
@@ -1110,11 +1129,13 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
           failed.push(asString(candidate?.id))
           continue
         }
+        const groupId = nonEmptyGroupId(candidate?.groupId)
         results.set(index, {
           sessionId: asString(candidate?.id),
           title: candidate?.title ?? null,
           cwd: candidate?.cwd ?? null,
           updatedAt: Number.isFinite(candidate?.updatedAt) ? candidate.updatedAt : 0,
+          ...(groupId === null ? {} : { groupId }),
           ...summary,
         })
       }

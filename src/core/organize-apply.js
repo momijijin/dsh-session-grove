@@ -31,6 +31,20 @@ const groupIdOfSession = (doc, sessionId) => {
   return null
 }
 
+const normalizeGroupId = (value) => (typeof value === 'string' && value !== '' ? value : null)
+
+const expectedSourceGroupOf = (sourceGroupBySession, sessionId) => {
+  if (sourceGroupBySession instanceof Map) return normalizeGroupId(sourceGroupBySession.get(sessionId))
+  if (
+    sourceGroupBySession &&
+    typeof sourceGroupBySession === 'object' &&
+    Object.hasOwn(sourceGroupBySession, sessionId)
+  ) {
+    return normalizeGroupId(sourceGroupBySession[sessionId])
+  }
+  return null
+}
+
 /**
  * Build the next doc for one apply. Pure: `doc` is never mutated.
  *
@@ -47,6 +61,7 @@ const buildApplyPlan = ({
   reconcile,
   allocateGroupId,
   sameParentOnly = false,
+  sourceGroupBySession,
 } = {}) => {
   const baseDoc = asDoc(doc)
   const reconciliation = reconcile && typeof reconcile === 'object' ? reconcile : {}
@@ -134,7 +149,10 @@ const buildApplyPlan = ({
     else if (changed.has(sessionId) && !allowed.has(sessionId)) {
       reason = changedReasons[sessionId] ?? 'titleChanged'
     }
-    if (!reason && groupIdOfSession(baseDoc, sessionId) !== null) reason = 'groupedElsewhere'
+    const actualGroupId = groupIdOfSession(baseDoc, sessionId)
+    const expectedSourceGroupId = expectedSourceGroupOf(sourceGroupBySession, sessionId)
+    if (!reason && actualGroupId !== expectedSourceGroupId) reason = 'groupedElsewhere'
+    if (!reason && actualGroupId !== null && effectiveArchived(baseDoc, actualGroupId)) reason = 'archived'
 
     let destination = null
     if (!reason) {
@@ -153,6 +171,9 @@ const buildApplyPlan = ({
       } else {
         reason = 'invalid-target'
       }
+    }
+    if (!reason && destination.kind === 'existing' && actualGroupId !== null && destination.id === actualGroupId) {
+      continue
     }
     planEntries.push(reason ? { sessionId, reason } : { sessionId, destination })
   }

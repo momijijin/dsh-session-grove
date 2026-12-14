@@ -14,6 +14,8 @@
 
 const asString = (value) => (typeof value === 'string' ? value : '')
 
+const normalizeGroupId = (value) => (typeof value === 'string' && value !== '' ? value : null)
+
 const asNumber = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null)
 
 /** Stable fingerprint for one session (spec §3.2). */
@@ -79,11 +81,13 @@ const reconcile = ({ snapshot, current, allowChanged } = {}) => {
       result.removed.push(id)
       continue
     }
-    if (entry.groupId !== null && entry.groupId !== undefined && entry.groupId !== '') {
+    const expectedGroupId = normalizeGroupId(session.sourceGroupId)
+    const actualGroupId = normalizeGroupId(entry.groupId)
+    if (actualGroupId !== expectedGroupId) {
       result.groupedElsewhere.push(id)
       continue
     }
-    if (entry.archived === true) {
+    if (entry.archived === true || entry.sourceGroupArchived === true) {
       result.archived.push(id)
       continue
     }
