@@ -15,11 +15,11 @@ A free-form grouping layer over the DSH Desktop workspace/session sidebar. Sessi
 
 The site covers installation and the 60-second start, groups, session assignment, profiles, search, header status, settings/AI control, data and backups, FAQ and per-version update notes. The same entry is linked from the first-run hint/card and from the plugin settings page.
 
-- Current version: **0.4.0-beta.66** (published 2026-11-16; the previous published release is **0.4.0-beta.65**, 2026-11-13; before that **0.4.0-beta.64**, 2026-11-12)
-- DSH range: `>=0.2.0-rc.2 <0.3.0`; verified on community DSH Desktop Stable 2.0.18 (DSH 0.2.1-rc.2) and official DeepSeek Harness desktop 0.2.2.0 (DSH 0.2.2-rc.1)
-- Not supported: community DSH Desktop Beta and NEXT
+- Current release: **0.4.0-beta.67** (2026-12-14; previous release **0.4.0-beta.66**, 2026-11-16; before that **0.4.0-beta.65**, 2026-11-13)
+- DSH range: `>=0.2.0-rc.2 <0.4.0`; verified on community DSH Desktop Stable 2.0.18 (DSH `0.2.1-rc.2`), DSH Desktop 0.14.0 (`0.2.2-rc.1`), official DeepSeek Harness desktop 0.2.2.0 (`0.2.2-rc.1`), and **DSH NEXT 2.0.27-next** (`0.3.0-rc.1`, via the `dsh-0.3` adapter)
+- Not supported: community DSH Desktop Beta and unverified future breaking channels outside `>=0.2.0-rc.2 <0.4.0`
 - CI runs the Node-level gate on Ubuntu, Windows and macOS; the real DSH UI has been verified on Windows only
-- 19 UI dictionaries, following the host language; there is no plugin-level language switch
+- 19 UI dictionaries (623 keys, with 17 lazy locale chunks), following the host language; there is no plugin-level language switch
 - MIT
 
 ## Install
@@ -45,6 +45,7 @@ Local tarball and CLI installs are maintainer/debug paths only; see [docs/RELEAS
 - profiles: named group configurations, switch after a read-only difference preview, undo, archive;
 - archive: independent session/group tri-states; an archived group's recursive subtree becomes structurally read-only while its sessions stay open;
 - search across titles, workspaces and group paths; header running/waiting/unread counters;
+- optional **Smart Organize** (default off, host `ctx.llm` only): cascading tri-state selection tree across ungrouped and active custom groups, Quick/Deep modes with configurable multi-way concurrency (`1..8`), inline estimate confirmation, live in-flight & sub-stage progress, editable durable preview with keep-in-place separation, single guarded Apply and strict Undo;
 - optional AI control through the host-native `session_grove_control` tool (all gates off by default).
 
 ## Configuration

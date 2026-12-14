@@ -6,15 +6,21 @@
 
 ## Maintainer documentation
 
-Use these for the current `0.4.0-beta.67` codebase (the auto-organize batch:
-smart organize is **default off** and calls only the host `ctx.llm`; the host
-enumerates ungrouped, non-archived and non-subagent sessions without reading a
-session log, runs the `background-v2` lifecycle with durable drafts and
-receipts, applies through a single host guarded CAS, and supports strict Undo
-when the page holds the matching before snapshot; **9**
-`/dsh-session-grove/organize/*` routes — `status`, `estimate`, `plan`, `apply`,
-`cancel`, `run/start`, `run/status`, `run/result`, `run/draft` — with no
-`/organize/signal`; `DOC_VERSION` stays 1 and `docs/CONTRACTS.md` is untouched).
+Use these for the current `0.4.0-beta.67` codebase (the smart-organize + DSH
+`0.3` adapter batch: `engines.dsh: >=0.2.0-rc.2 <0.4.0` via `dsh-0.2` and
+`dsh-0.3` onion adapters; smart organize is **default off** and calls only the
+host `ctx.llm`; the host enumerates non-archived, non-subagent ungrouped
+sessions and opt-in active grouped sessions without reading a session log, runs
+the `background-v2` lifecycle with configurable multi-way concurrency (`1..8`),
+durable drafts and receipts, wide `920×700` dual-pane cascading tri-state tree
+workbench with zero-jump inline confirmation and live `inFlight` progress,
+applies through a single host guarded CAS preserving source containers and
+skipping keep-in-place no-ops, and supports strict Undo when the page holds the
+matching before snapshot; **623 keys × 19** dictionaries with 17 lazy locale
+chunks; **9** `/dsh-session-grove/organize/*` routes — `status`, `estimate`,
+`plan`, `apply`, `cancel`, `run/start`, `run/status`, `run/result`, `run/draft`
+— with no `/organize/signal`; `DOC_VERSION` stays 1 and `docs/CONTRACTS.md` is
+untouched).
 `.66` was the sidebar performance batch: the observation layer now ships
 **off** behind a two-end opt-in, and the batch lands the plugin-side work it
 measured — P2 CSS-variable width writes,

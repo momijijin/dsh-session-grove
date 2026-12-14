@@ -1,11 +1,11 @@
 # 架构：纯函数核心 + DSH 适配器
 
-当前实现：**0.4.0-beta.67**（**本地批次，无 tag/Release**；最近发布 `0.4.0-beta.66`，2026-11-16，GitHub Release + npm latest）<br>
+当前实现：**0.4.0-beta.67**（2026-12-14；上一发布 `0.4.0-beta.66`，2026-11-16，GitHub Release + npm latest）<br>
 支持宿主：`@deepseek-ai/dsh` 0.2.1-rc.2 / 0.2.1-rc.5 / 0.2.2-rc.1 / 0.3.0-rc.1（`engines.dsh`: `>=0.2.0-rc.2 <0.4.0`）<br>
-壳验证范围：2026-12-14 稳定化验证（代码 HEAD `2e5e870`，code-evidence 包 1,339,824 B / 282 files / SHA-256 `40DDE3D4…`）在官方 DeepSeek Harness 桌面版 0.2.2.0（`0.2.2-rc.1`，一次性隔离 home，agent 运行，非用户桌面验收）通过 `test:isolated`（narrow matrix 30/30）与 `test:ui-browser`；社区版 DSH Desktop 在本轮机器未安装，official 0.2.2.0 的 `test:locale-pack` / `test:all-locales` 受限于初始 `"Get started"` 欢迎遮罩，发版前仍需补跑新鲜的 locale 运行时扫描与用户桌面验收。更早的 `.67` 社区版隔离宿主记录（2026-11-17 / 2026-11-19 / 2026-11-28）及 `.65` / `.66` 历史证据见 [TEST-MATRIX.md](TEST-MATRIX.md)。<br>
-明确不支持：社区版 DSH Desktop Beta、社区版 DSH NEXT（`-next`）  
+壳验证范围：2026-12-14 release-prep 验证（代码 HEAD `1445a86`，code-evidence 包 1,394,860 B / 284 files / SHA-256 `69879A7A…`）已完成用户真实桌面验收（`DSH NEXT 2.0.27-next` / `@deepseek-ai/dsh 0.3.0-rc.1`，实测 103 与 187 会话 / 24 批并发深度整理、Apply、已分组级联树宽屏工作台及非中英多语言切换）；更早的 `2e5e870` 官方 DeepSeek Harness 桌面版 0.2.2.0（`0.2.2-rc.1`，agent 隔离运行）`test:isolated`（narrow matrix 30/30）与 `test:ui-browser` PASS、以及社区版历史证据见 [TEST-MATRIX.md](TEST-MATRIX.md)。<br>
+明确不支持：未经适配的旧版 Beta 壳或 `@deepseek-ai/dsh >=0.4.0`（`DSH NEXT 2.0.27-next` / `0.3.0-rc.1` 已由 `dsh-0.3` 适配器支持，见 [COMPATIBILITY.md](COMPATIBILITY.md)）<br>
 分发状态：`.60` 已上架 dshmarket；GitHub Release 附件与本地 beta tarball 仅维护者/调试路径。`.62` 是更早的发布版本（分组归档 + 双三态 + 结构锁）；`.63` 已发布（2026-11-12，首次引导漏斗 + 就地提示 + 文档站点入口），README 已瘦身为入口页；`.64` 已发布（2026-11-12，浮层统一策略）；`.65` 已发布（2026-11-13，对话框键盘时序修复 + 菜单滚动稳定性（S7）+ 架构债清理）；`.66` 已发布（2026-11-16，侧栏性能批次）。<br>
-测试基线（`.67`，2026-12-14）：**2181/2181** unit/contract、**96/96** UI runtime、**596 keys × 19** dictionaries，coverage **94.56% lines / 89.61% branches / 91.40% functions**（阈值 92/80/85；`src/host/routes.js` 91.36/85.91/100.00，`src/host/organize-run-host.js` 90.82/78.05/93.75）；`check:style`（292 files）、`check:lib`（`835c3ffef355`）、`check:release`（26/26 paths）与 `check-bundled-audit.mjs`（`react-dom`，threshold `high`）全绿；loopback Chromium `test:organize-lifecycle` **47/47 PASS**（509.3 s，长跑 322.991 s，0 次真实模型调用）；official 0.2.2.0 隔离宿主与历史社区宿主实录详见 [TEST-MATRIX.md](TEST-MATRIX.md#organizer-teardown-audit--coverage-stabilization-evidence-2026-12-14)。
+测试基线（`.67`，2026-12-14，代码 HEAD `1445a86`）：**2249/2249** unit/contract、**96/96** UI runtime、**623 keys × 19** dictionaries（含 17 个 lazy locale chunk），coverage **95.67% lines / 90.17% branches / 91.79% functions**（阈值 92/80/85）；`check:style`（303 files）、`check:lib`（`4ae08df9e0aa`）、`check:release`（26/26 paths）与 `check-bundled-audit.mjs`（`react-dom`，threshold `high`）全绿；较早 `2e5e870` 基线（含 loopback Chromium `test:organize-lifecycle` 47/47 PASS 与 official 0.2.2.0 隔离宿主）及历史社区宿主实录详见 [TEST-MATRIX.md](TEST-MATRIX.md)。
 
 插件按洋葱圈分层，宿主升级时只改外圈。
 
@@ -93,7 +93,7 @@ Host（`src/host/organize-*`）：
 
 - `organize-enumerator.js`：能力探测 + 候选枚举。只做一次 `sessionQuery.listSessions()` 加内存/projection 读取（live：`sessionProjections.snapshot`/`stateOf`、`sessionTitle.get`、`session.seq`；冷：`sessionProjectionCache.cachedSnapshot`/`cachedPredecessorTitle`、`sessionPersistence.stat`），**零日志 I/O**——不调用 `readTitleSnapshots`/`readSession`/`open().read()`。`llm` 四层探测（`get('llm')` → `listProviders()` → `agentDefaultModel.currentSelection()` → `listModels(provider)`）与 `sessionQuery`/`sessionProjectionCache`/`sessionProjections`/`agents`/`workspaceRegistry` 缺失时 fail-closed（`no-llm`/`no-query`/`no-cache`/`no-projections`/`no-agent`/`no-registry`），不把归档会话当候选，也不把“能力缺失”显示成“0 个候选”。
 - `organize-models.js`：借用宿主原生模型目录，只返回可路由模型和各自的思考档位；整理选项不写回会话或全局设置。
-- `organize-llm.js` / `organize-budget.js`：唯一的模型调用边界，只走宿主 `ctx.llm.prepareCall` → `stream`。估算、发送和格式修复复用宿主 `tokenMeter.estimateMessage` 与所选模型的原生窗口和回复保留量；`defaultMaxTokens` 是默认基线，不是硬上限。缺少可校验元数据或最小请求仍超限时不发送，不静默换模型或档位。快速批和聚类按完整请求装箱，深度摘要只缩短本次发送的摘录；不压缩真实会话、不丢候选。深度聚类还按有效输出预算限制每批候选数。聚类批串行执行，全部完成后合成一份预览。计量是估算，不是供应商实际计费。首条消息与摘要只进宿主提示词，不发给浏览器。
+- `organize-llm.js` / `organize-budget.js` / `organize-limits.js`：唯一的模型调用边界，只走宿主 `ctx.llm.prepareCall` → `stream`。估算、发送、单批上限与超时缩放结合所选模型的原生窗口/最大输出元数据与宿主 `tokenMeter.estimateMessage`；`defaultMaxTokens` 是默认基线，不是硬上限。缺少可校验元数据或最小请求仍超限时不发送，不静默换模型或档位。`promptGroups` 附带通用层级拓扑提示（`depth`/`childCount`/`sessionCount`），深度摘要提取客观 `stage` 以维持既有父/子分组结构。快速批、深度摘要与深度聚类均支持用户可配多路并发（`1–8`，UI 默认 `3`），运行快照上报实时 `inFlight` 与微阶段（摘要/分组并发/统一合并预览）。不压缩真实会话、不丢候选；计量是估算，不是供应商实际计费；首条消息与摘要只进宿主提示词，不发给浏览器。
 - 宿主每个存储身份只有一个执行或待处理槽。快速和深度均在估算后由用户确认。估算票据有效期 15 分钟，启动先保存最小接纳记录再返回 202。同一票据不会重复调用模型。关闭或取消时，已经派发的调用用量仍可结算。
 - 新任务落盘接纳后，宿主在状态快照中附同一次接纳的 `acceptedAt`。运行界面据此显示接纳后的耗时，刷新或在另一窗口观察同一任务时沿用相同起点。宿主报告运行失败时，界面以失败快照上的更新时间冻结该次耗时。
 - 生成完成后，宿主通过原子替换保存结构化建议、草稿版本和应用所需的候选基线。预览可跨宿主重启恢复，完整退出时未确认保存的编辑可能尚未落盘。应用成功或用户确认放弃后，宿主释放待处理槽。记录仅含恢复需要的字段，不含会话正文、提示词、模型摘要或自由文本理由。恢复中的任务需显式重启，已经完成的预览直接打开。
@@ -101,14 +101,14 @@ Host（`src/host/organize-*`）：
 - 草稿保存回执丢失时，状态或结果查询可在原有占用和配置授权下核对落盘记录。确认记录与待核实草稿一致后，宿主在内存中同步草稿、版本和状态序号。查询过程只读盘。
 - 草稿查询确认还是上个版本时，页面上的「重试保存」可以重放本页保留的原请求。完成核对前，预览继续只读。运行终态落盘遇到临时故障时，宿主在原有占用下按退避重试，确认终态后释放任务槽。
 - 应用重新对账候选并核对文档基线。宿主在保存应用意图后进入一次分组文档 CAS，确认成功后保留可查询的回执。明确未写的拒绝可按新版本调整后重试，结果未知的预览保持只读。通用分组提交及其文档格式维持原约定。
-- 事前候选用 `GET .../status?candidates=1&profileId=…` 读取当前 profile 的候选 ID、标题和工作区。候选读取、显式选择的估算/执行和 Apply 对账按宿主顺序取每个有效 ID 的第一条记录。`estimate` 将所选 ID 和每批上限（1–16，默认 16）绑定到票据。估算和执行重新核对候选，任一所选不再符合资格时返回 `organize-stale`。快速调用和深度聚类按上限及模型预算装箱，深度摘要仍每次一条。新请求的时间桶按模型批次裁剪。`estimate` 的请求体上限为 256 KiB，`run/draft` 为 2 MiB，`run/start`、`apply` 和 `cancel` 为 64 KiB。启动和应用先严格校验 UTF-8，用原始请求字节的 SHA-256 校验精确重放。
+- 事前候选用 `GET .../status?candidates=1&includeGrouped=1&profileId=…` 读取当前 profile 的未分组与活跃已分组候选 ID、标题、工作区与 `sourceGroupId`（已归档子树冻结、不进入候选）。候选读取、显式选择的估算/执行和 Apply 对账按宿主顺序取每个有效 ID 的第一条记录。`estimate` 将所选 ID、`includeGrouped`、每批上限（`1–16`，默认 `16`）与并发路数（`1–8`，默认 `3`）绑定到票据。估算和执行重新核对候选，任一所选不再符合资格时返回 `organize-stale`。已分组会话若目标与原分组相同，Apply 视为保持原地 no-op 并保留原分组容器（即使会话移出后为空）。快速调用和深度聚类按上限及模型预算装箱，深度摘要仍每次一条并支持并发调度。新请求的时间桶按模型批次裁剪。`estimate` 的请求体上限为 256 KiB，`run/draft` 为 2 MiB，`run/start`、`apply` 和 `cancel` 为 64 KiB。启动和应用先严格校验 UTF-8，用原始请求字节的 SHA-256 校验精确重放。
 - 诊断日志与优雅卸载排空（`src/host/routes.js` + `src/host/organize-routes.js`）：`routes.js` 通过跨重载注册表 `organizeLogWrites`（`Symbol.for('dsh-session-grove.organize-log-writes.v1')`）串行写 2 MiB 上限的 `dsh-session-grove.organize.ndjson`，保留 R3 `403 organize-disabled` 能力记录与 `pendingOrganizeLogWrite()` 可观测性，并向 `registerOrganizeRoutes` 注入有界排空回调 `flushLog`（`drainOrganizeLog(key, timeoutMs = 2000)`，单一定时器 `timer.unref?.()` 兜底、不阻断事件循环、永不 reject）。`organize-routes.js` 的 Cordis `effect` 卸载器在 `lifecycle.dispose()` 落定之后（无论 resolve——如 owner-claim 重试耗尽记 `dispose` `io` 日志后 resolve `false`——还是 reject）调用 `await flushLog()`，排空在途及卸载期间入队的日志写操作，同时原样透传 `lifecycle.dispose()` 的返回值或异常。
 
 Client（`src/client/organize-*`）：
 
 - 控制器从权威预览或回执恢复同一项任务。它在关闭待处理窗口和应用之前等待编辑保存，用草稿版本处理多窗口冲突。明确确认前不执行模型，断线不会自动重发启动或应用。查到成功回执后强制刷新当前分组文档。
 - 步骤条和进度正文使用同一阶段判断。等待首个状态时四步均待处理。宿主报告 Apply 已开始或结果不明时，预览标为已完成，Apply 为当前阶段。结果读取错误通过状态提示呈现。
-- 整理窗口使用 DialogHost 的移动、缩放、键盘和焦点管理。遮罩和窗口通过 React portal 挂到所属文档的 `body`，继承原侧栏的字号、字体和文字方向，侧栏折叠时仍可操作。首开以 560×600 CSS px 为基线，视口临时缩小时保留用户选择的尺寸。首次说明单独显示，准备页可按标题和工作区筛选会话。筛选下的全选保留其它已选会话，清空影响全部选择。预览里的已跳过会话可恢复。X 和 Escape 的明确停止或放弃确认绑定所见任务、宿主代际和对应版本。
+- 整理窗口使用 DialogHost 的移动、缩放、键盘和焦点管理。遮罩和窗口通过 React portal 挂到所属文档的 `body`，继承原侧栏的字号、字体和文字方向，侧栏折叠时仍可操作。首开以 `920×700` CSS px 宽屏双栏工作台为基线（窄容器自动折叠为单栏），视口临时缩小时保留用户选择的尺寸。首次说明单独显示；准备页左栏为支持级联三态勾选的未分组 + 活跃自定义分组树（`organize-tree.js`，支持按标题/工作区/分组名筛选与「仅未分组」/「全选匹配项」/「清空」），右栏承载模式、分组逻辑、模型/思考强度/单批上限/并发路数配置与原位无跳页估算确认卡（修改任意配置即自动失效估算并释放锁）。运行页展示确定性进度条、微阶段与实时在途数（`inFlight`）、尾批等待提示及显式「停止」/「重新配置」操作。预览页展示原分组徽章与默认折叠的「保持原位」段，已跳过会话可恢复。X 和 Escape 的明确停止或放弃确认绑定所见任务、宿主代际和对应版本。
 - `react-dom` portal 打包边界：`scripts/build-client.mjs` 将 `react-dom`（`19.2.8`）的轻量 `createPortal` production 入口（约 6.5 KB）直接打入 `lib/client.js`，`react` / `react/jsx-runtime` 保持 external 由宿主提供；`react-dom` 留在 `devDependencies`（宿主安装插件时不额外安装），MIT 声明附在 `THIRD-PARTY-NOTICES.txt`，并由 CI / release 工作流运行 `scripts/qa/check-bundled-audit.mjs` 做 `high`/`critical` 安全审计。因打包入口与宿主 React 19 内部接口（`__CLIENT_INTERNALS`）存在主版本耦合，未来宿主变更 React 主版本时需同步重建客户端 bundle（详见 [COMPATIBILITY.md](COMPATIBILITY.md)）。
 - `organize-run-observer.js` 用只读短轮询发现或跟踪任务。启动回包丢失时，宿主确认原票据未消费后，持有完整原请求的页面可手动重试。放弃回包不明时，页面在收到新的具名状态、确认方案身份和版本仍匹配后，才提示重试原放弃请求。重试按钮绑定所见方案的授权。已确认的其它方案终态可解除旧等待。轮询和重连只读。有本地指针时可按 `runId` 查询，首次浏览器访问只能发现宿主已登记且当前 profile 可见的任务。
 - 窗口失焦或隐藏时暂停轮询，重新聚焦后发起新的状态读取。宿主任务继续运行。
@@ -117,7 +117,7 @@ Client（`src/client/organize-*`）：
 - `organize-undo.js`：只保留一个内存快照（`beforeDoc/beforeRevision/afterRevision`），严格可用条件（同 profile、无乐观写、revision 与 ready 匹配）；结果页和菜单共享单飞撤销，经同一严格提交入口恢复整份 doc。准备新任务时仍保留上一轮撤销。页面能凭应用回执匹配自身保存的前置快照时才提供撤销。updater 在排队结束后重验快照身份、profile ID 和 epoch。仅权威成功且通过 revision 与内容校验才显示已撤销，回复不明时提醒检查分组并锁住该快照的再次提交。
 - 入口：`profile-switcher.js` 在 profile 列表之后、footer 之前插入分割线与「智能整理…/撤销上次整理」两行；图标用现有 `bulb`/`restore` 16px 字形；设置卡在 `skill-repair.js` 的 `CONFIG_FIELDS` 新增 `organize` 一行。
 
-纯逻辑在 `src/core/organize-plan.js`、`organize-candidates.js`、`organize-estimate.js`、`organize-reconcile.js`、`organize-apply.js`、`organize-lock.js`、`organize-limits.js`，不依赖 React/DSH/DOM。
+纯逻辑在 `src/core/organize-plan.js`、`organize-candidates.js`、`organize-estimate.js`、`organize-reconcile.js`、`organize-apply.js`、`organize-lock.js`、`organize-limits.js`、`organize-tree.js`，不依赖 React/DSH/DOM。
 
 ## 分组归档与子树冻结（0.4.0-beta.62）
 

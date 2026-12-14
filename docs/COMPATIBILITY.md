@@ -22,51 +22,21 @@ DSH 的 plugin client 是 **单个客户端 bundle**，没有为插件准备 `#i
 ## 当前支持线
 
 ```text
-主支持：@deepseek-ai/dsh 0.2.1-rc.2 / 0.2.1-rc.5 / 0.2.2-rc.1
-插件 engines.dsh: >=0.2.0-rc.2 <0.3.0
-当前树：0.4.0-beta.67（本地批次，无 tag/Release；最近发布 v0.4.0-beta.66，2026-11-16，GitHub Release + npm latest）
+主支持：@deepseek-ai/dsh 0.2.1-rc.2 / 0.2.1-rc.5 / 0.2.2-rc.1 / 0.3.0-rc.1
+插件 engines.dsh: >=0.2.0-rc.2 <0.4.0
+当前树：0.4.0-beta.67（准备发版批次；最近已发布 v0.4.0-beta.66，2026-11-16，GitHub Release + npm latest）
 
-已验证（`.65` 为历史 community 证据（2026-11-13，S7 code-evidence 包
-**842,325 bytes** / sha256 `F868…`，在 `a24a414` 树打包；S1–S6 历史证据包
-**835,756 bytes** / sha256 `AE0DE4AC…`，在 `a60f616` 代码树打包、包内 docs 早于
-证据段；HEAD 的 docs-current 重打包记录在 `AGENTS.md`；agent debug run at the
-user's explicit request：用户明确要求“这次你先跑”，因此两项 fresh-host e2e 由
-agent 执行、**不是**用户桌面验收（用户桌面手工验收是另一条证据，S7 的 5 条
-在 2026-11-13 PASS，见下文）。S1–S6 lane 的 fresh home 共两个（isolated
-`024652` + ui-browser `025209`，ui-browser 首跑与 02:57 重试复用 `025209`）：
-`test:isolated` PASS，**narrow matrix** 30 pass / 0 skip / 0 failure、71 截图；
-`test:ui-browser` 第 2 次 PASS（1 次干净失败 + 1 次同 home 复跑；首跑 log 只有
-12s 可见性超时、未保留失败截图，“Get started” 对话框在 3.5s 探测后挂载遮挡是从
-timeout 与 `e2e/ui-runtime.spec.mjs:74-82` 的推断，非直接观察；重试 PASS 依据 =
-exit 0 + `UI_RUNTIME` 行 + 无 FAIL + coverage JSON `pageErrors: []`；非插件问题）。
-S7 lane 用 F868 包在 fresh home `160323`（port 4493）全量 `test:isolated`
-**PASS**（narrow matrix 30 pass / 0 skip / 0 failure、71 截图、新菜单用例通过，
-宿主仍 community 2.0.18 / DSH 0.2.1-rc.2）；S7 菜单 5 条手工验收 **2026-11-13
-用户桌面 PASS**（profile `desktop`，plugin `0.4.0-beta.65`，`lib/client.js`
-662,743 B / `01F2B5B6…`；e2e probe 不针对真实右侧会话容器，故该手工 PASS 才是真实
-右侧面板的直接验证）。`.65` 本身无 locale 资源改动，但 release lane 仍复跑了
-locale 两项：final pack **849,797 bytes** / sha256 `1AB22F70…`（从 `ef33b20`
-树打包）在 fresh home `174117`（port 4494）`test:isolated` PASS（narrow matrix
-30 pass / 0 skip / 0 failure、71 截图），在 fresh home `174505`（port 4495，
-带 `e2e/fixtures/ja-locale-pack`）`test:locale-pack` PASS 与
-`test:all-locales` **23/23 PASS**；两者均为 agent run（非用户运行），用户桌面
-5 条菜单手工验收另计 2026-11-13 PASS，两个 host 均已停止）。
-上一轮 community `.64`
-（2026-11-12，插件 `.64` 包 + fresh home：`test:isolated` PASS，30 格窄视口矩阵、
-0 skip、69 截图；`test:ui-browser` PASS，另一 fresh home；`test:locale-pack`
-PASS 与 `test:all-locales` 23/23 PASS，均在带 `e2e/fixtures/ja-locale-pack` 的
-隔离实例（fresh home `<temp>\<isolated-home>`，port <ephemeral>））；历史序列：
-0.4.0-beta.63（2026-11-12，`test:isolated` + `test:locale-pack` +
-`test:all-locales` PASS，`test:ui-browser` 未跑）；official A+ O：
-0.4.0-beta.61；0.4.0-beta.62 / .63 / .64 / .65 的 official A+ O 未重跑；其后
-`.66` release-lane 证据见 `docs/TEST-MATRIX.md` 的 `.66` 块）：
+已验证宿主：
   community DSH Desktop Stable 2.0.18 (anywhere-labs) / DSH 0.2.1-rc.2
+  community DSH Desktop 0.14.0 (dsh-desktop) / DSH 0.2.2-rc.1
   official DeepSeek Harness desktop 0.2.2.0 / DSH 0.2.2-rc.1
     （官方 bundle DSH host/core 隔离 A+；0.4.0-beta.60 在 0.2.1.0 / rc.5 上另含维护者桌面窗口验收）
+  DSH NEXT 2.0.27-next / DSH 0.3.0-rc.1
+    （0.4.0-beta.67 通过 dsh-0.3 洋葱圈适配器支持；2026-12-14 完成 0.3.0-rc.1 隔离 web 冒烟及用户真实桌面验收——含真实 187 会话/24 批多路并发深度整理、已分组级联树重整理、宽屏工作台与多语言切换）
 
-明确不官方支持、不承诺兼容：
-  community DSH Desktop Beta
-  community DSH NEXT (-next channel)
+不预先承诺兼容：
+  community DSH Desktop Beta（未纳入回归的实验构建）
+  超出已测试 0.3.0-rc.1 的未来未验证 -next / 0.4+ 破坏性改动
 ```
 
 包级声明是 `package.json` 的 `engines.dsh`；插件管理器使用同一 DSH 兼容性检查。官方 `@deepseek-ai/*` 运行时包（包括 `@deepseek-ai/schemastery`）使用 `peerDependencies`，由 DSH 宿主提供；插件安装时不再携带重复副本。
@@ -77,11 +47,13 @@ PASS 与 `test:all-locales` 23/23 PASS，均在带 `e2e/fixtures/ja-locale-pack`
 
 | 桌面端/通道 | 支持状态 | 内置 DSH | 是否发布门禁 |
 |---|---|---|---|
-| community DSH Desktop Stable 2.0.18（anywhere-labs） | 支持；已验证 | `@deepseek-ai/dsh` 0.2.1-rc.2 | 是 |
-| 本机当前 DSH Desktop 0.14.0（`dsh-desktop`，`resources/app.asar`，profile `dsh-profile-web`） | 支持；已验证（agent A+ 2026-11-17，0.14.0 / 0.2.2-rc.1；8px host inset） | `@deepseek-ai/dsh` 0.2.2-rc.1 | 待正式 release 决策 |
-| official DeepSeek Harness desktop 0.2.2.0 | 支持；已验证（隔离 A+：`.67` 2026-12-14 agent 跑 `test:isolated` 30/30 + `test:ui-browser` PASS；`.61` 为早期基线，`.60` 的 0.2.1.0 另含桌面窗口验收） | `@deepseek-ai/dsh` 0.2.2-rc.1 | 是 |
+| community DSH Desktop Stable 2.0.18（anywhere-labs） | 支持；已验证（`.65`/`.66` 完整 A+ 与全语言基线） | `@deepseek-ai/dsh` 0.2.1-rc.2 | 是 |
+| DSH Desktop 0.14.0（`dsh-desktop`，`resources/app.asar`，profile `dsh-profile-web`） | 支持；已验证（agent A+ 2026-11-17 / 11-28，0.14.0 / 0.2.2-rc.1；8px host inset） | `@deepseek-ai/dsh` 0.2.2-rc.1 | 待正式 release 决策 |
+| official DeepSeek Harness desktop 0.2.2.0 | 支持；已验证（隔离 A+：`.67` 2026-12-14 `2e5e870` agent 跑 `test:isolated` 30/30 + `test:ui-browser` PASS；`.61` 为早期基线，`.60` 的 0.2.1.0 另含桌面窗口验收） | `@deepseek-ai/dsh` 0.2.2-rc.1 | 是 |
+| DSH NEXT 2.0.27-next（`DSH NEXT`） | **支持（`0.4.0-beta.67` 起经 `dsh-0.3` 适配器）**；已验证（2026-12-14 隔离 web 冒烟 PASS + 用户真实桌面深度并发整理、已分组重整理、宽屏工作台与非中英多语言切换验收 PASS） | `@deepseek-ai/dsh` 0.3.0-rc.1 | 是（0.3 线基线） |
 | community DSH Desktop Beta (`DSH Desktop Beta`, `.dsh-beta`) | **不支持；不承诺兼容** | 可能不同 | 否 |
-| community DSH NEXT (`DSH NEXT`, `-next`) | **不支持；不承诺兼容** | 可能不同 | 否 |
+
+2026-12-14 的 `.67` 0.3 线适配与真机验收（`dsh-0.3` 洋葱圈适配器、`engines.dsh: >=0.2.0-rc.2 <0.4.0`）：在隔离 `DSH NEXT 2.0.27-next`（`@deepseek-ai/dsh 0.3.0-rc.1`）web 实例中完成无鉴权 `401`、`200 /control/doctor`、`200 /load`（`mode=webServerAuthorize`）、`200 /organize/status` 冒烟，并在用户真实 `DSH NEXT 2.0.27-next` 桌面端完成实际模型深度整理（含 187 会话 / 24 批多路并发深度整理、已分组级联三态树重整理、宽屏工作台及非中英多语言切换）实机验收。详细记录与历史 0.2 线隔离宿主实录见 `docs/TEST-MATRIX.md`。
 
 2026-11-17 的 0.14.0 复跑是本机 agent debug run：`test:isolated`（fresh home `dsh-sg-e2e-20261117-154142`，port 4431；narrow matrix 30/0/0、71 截图）与 `test:ui-browser`（fresh home `dsh-sg-e2e-20261117-154430`，port 4432；`pageErrors []`）PASS。0.14.0 的 host inset 是 **8px**（community 2.0.18 是 12px）；e2e 改为测量 inset，因此 300px Tier D 的标题在 42–50px hysteresis 带内保持展开，而旧宿主仍在 300px 折叠。这个差异是宿主布局宽度造成的，不是插件崩溃；旧宿主证据仍保留。
 
@@ -114,12 +86,15 @@ PASS 与 `test:all-locales` 23/23 PASS，均在带 `e2e/fixtures/ja-locale-pack`
 
 `organize` 默认关闭；开启后仍按请求时能力检测，缺失即 fail-closed，不回退成“0 个候选”，也不影响分组/归档等既有功能：
 
-- 必需：`llm`（`get('llm')` → `listProviders()` → `agentDefaultModel.currentSelection()` → `listModels(provider)` 四层，任一失败给 `no-llm`/`no-provider`/`no-model`）、`sessionQuery.listSessions`、`sessionProjectionCache.cachedSnapshot` 与 `cachedPredecessorTitle`、`sessionProjections.snapshot` 与 `stateOf`、`agents.get`、`workspaceRegistry.archivedSessionIds`（必须是数组；缺失给 `no-registry`，归档会话不会被当候选）。
+- 必需（双代适配）：
+  - `llm`（`get('llm')` → `listProviders()` → `agentDefaultModel.currentSelection()` → `listModels(provider)` 四层，任一失败给 `no-llm`/`no-provider`/`no-model`）、`sessionQuery.listSessions`、`agents.get`、`workspaceRegistry.archivedSessionIds`（必须是数组；缺失给 `no-registry`，归档会话不会被当候选）；
+  - **DSH 0.2 端口（`dsh-0.2`）**：`sessionProjectionCache.cachedSnapshot` 与 `cachedPredecessorTitle`、`sessionProjections.snapshot` 与 `stateOf`、`connection.requestRejection` 请求门禁；
+  - **DSH 0.3 端口（`dsh-0.3`）**：`sessionProjections.getProjections` 与 `getProjectionsFromCache`（含 `acceptLowerFormatVersion` 前代标题回退）、`session.readonlyView().getState(key)` 活态读取、异步 `sessionPersistence.stat(id, { signal })`、`webServer.authorize` + `peer` 请求门禁与路由级 `auth`。
 - 可选/降级：`sessionTitle.get`（缺失时回退投影 `title`）、`sessionPersistence.stat`（冷会话取不到指纹时该条计入 `unverified` 并跳过，不猜）；live 枚举还需要 `sessions.get`（缺失给 `no-query`）。
-- 缺失时 `organize/status` 返回 `200 {available:false, reason}` 并禁用入口；`estimate`/`plan` 返回 `409 organize-unavailable{reason}`；配置关闭时 `status`/`estimate`/`plan`/`apply` 返回 `403 organize-disabled`，`cancel` 不受门禁（用于释放缓存计划）。DSH 版本范围不变（`>=0.2.0-rc.2 <0.3.0`）。
-- 0.2.2 起 `ctx.slots` 服务由 `@deepseek-ai/dsh-client-ui-renderer` 提供（`dsh-client-ui-slots` 是纯 core）；插件入口仍以 `inject: ['slots']` 等待服务，`dsh.client.inject` 同时列出 `ui-slots`（兼容旧宿主，宿主无该 row 时会跳过）与 `ui-renderer`。能力探测按服务签名，不按包名猜。
+- 缺失时 `organize/status` 返回 `200 {available:false, reason}` 并禁用入口；`estimate` 返回 `409 organize-unavailable{reason}`；配置关闭时 `status`/`estimate`/`apply` 返回 `403 organize-disabled`，`run/status` 与 `cancel` 不受门禁（用于观察或停止已有任务）。DSH 版本范围为 **`>=0.2.0-rc.2 <0.4.0`**。
+- 0.2.2 及 0.3 起 `ctx.slots` 服务由 `@deepseek-ai/dsh-client-ui-renderer` 提供（`dsh-client-ui-slots` 是纯 core）；插件入口仍以 `inject: ['slots']` 等待服务，`dsh.client.inject` 同时列出 `ui-slots`（兼容旧宿主，宿主无该 row 时会跳过）与 `ui-renderer`。能力探测按服务签名，不按包名猜。
 
-Beta 和 NEXT 是社区自己的实验通道。即使插件在某个 Beta/NEXT 构建里能加载，也不构成兼容承诺，不能替代 Stable 或官方桌面版的回归。
+对于未验证的 Beta 通道或超出 `0.3.0-rc.1` 的未来破坏性 `-next` / `0.4+` 变更，不预先承诺兼容，需按新版本适配器与回归验证后纳入矩阵。
 
 ## 运行时检测
 
@@ -181,28 +156,28 @@ client optional:
 
 ## 版本适配器选择器
 
-已把多 release line 的扩展点独立出来：
+已把多 release line 的扩展点独立为洋葱圈双代适配器：
 
 ```text
-src/adapters/dsh-0.2.js      当前 release line 的适配器
-src/adapters/dsh-selector.js 显式注册表 + 精确版本选择
-tests/client/dsh-selector.test.js 版本矩阵
+src/adapters/dsh-0.2.js      0.2 release line 适配器（requestRejection / cachedSnapshot / stateOf）
+src/adapters/dsh-0.3.js      0.3 release line 适配器（webServer.authorize + peer / getProjectionsFromCache / readonlyView / async stat）
+src/adapters/dsh-selector.js 显式注册表 + 精确版本选择 + 统一双代 host 端口
+tests/client/dsh-selector.test.js 版本与双代端口矩阵
 ```
 
 当前矩阵：
 
 ```text
 dsh-0.2  >=0.2.0-rc.2 <0.3.0   tested: 0.2.2-rc.1
+dsh-0.3  >=0.3.0-rc.1 <0.4.0   tested: 0.3.0-rc.1
 ```
 
 选择规则：
 
-- 宿主暴露 `dshVersion` / `runtimeVersion` 时，按精确版本选择；
-- 版本存在但不在矩阵内：host 拒绝挂载，不猜测;
-- 当前 DSH 未暴露稳定版本 service，因此正常路径回退到 capability detection；
-- 未来新增 0.3 支持时，新增 `dsh-0.3.js` 并注册，不在主流程写 `if (version >= ...)`。
-
-这不是假装已经支持 0.3：0.3 适配器和真实矩阵尚未存在，选择器会对它返回 unsupported。
+- 宿主暴露 `dshVersion` / `runtimeVersion` 时，按精确版本选择对应 release line 适配器；
+- 版本存在但不在矩阵内（如未来 `0.4.0`）：host 拒绝挂载，不猜测；
+- 宿主未暴露稳定版本 service 时，回退到能力检测并由 `dsh-selector.js` 按实际服务签名路由到 `dsh-0.2` 或 `dsh-0.3` 端口；
+- 未来新增 `0.4` 支持时，继续新增 `dsh-0.4.js` 并注册，不在主流程写 `if (version >= ...)`。
 
 ## 为什么优先能力检测
 

@@ -1,12 +1,59 @@
 # Test Matrix
 
 Status: `0.4.0-beta.67`<br>
-`.67` is the auto-organize (range A) batch: smart organize is **default off**
-and calls only the host `ctx.llm`; the host enumerates ungrouped, non-archived
-and non-subagent sessions without reading a session log, and the client
-previews the proposed changes before a single host CAS. An authoritative Apply receipt can enable strict Undo when the current page has the matching before document.
+`.67` is the **smart organize + DSH 0.3 adapter** batch (`engines.dsh: >=0.2.0-rc.2 <0.4.0`):
+smart organize is **default off** and calls only the host `ctx.llm`; the host
+enumerates non-archived, non-subagent ungrouped sessions (plus opt-in active
+grouped sessions via `includeGrouped`) without reading a session log, supports
+configurable multi-way concurrency (`1..8`), cascading tri-state tree selection,
+wide `920×700` dual-pane workbench with zero-jump inline confirmation and live
+`inFlight` / sub-stage progress, and previews proposed changes (separating
+keep-in-place no-ops) before a single host CAS. An authoritative Apply receipt
+can enable strict Undo when the current page has the matching before document.
 
-## Organizer teardown, audit & coverage stabilization evidence (2026-12-14)
+## Release-prep verification: DSH 0.3, concurrency, grouped reorganize & workbench (2026-12-14, HEAD `1445a86`)
+
+- Verified code HEAD `1445a864a0ba46e6a689119c7a0e165643e5035d`
+  (`feature/organize-batch-selection`, version `0.4.0-beta.67`, release-prep
+  tree; latest published tag prior to release remains `v0.4.0-beta.66`,
+  2026-11-16). Code-evidence tarball: **1,394,860 bytes**, **284 files**,
+  SHA-256 `69879A7A2FC4879BFAD3A789A061B8FFF65DF9D066DEE5E33C02576DEE3F8468`
+  (`lib/client.js` **1,123,648 B** / SHA-256 `B9BBE760…`). Documentation synced
+  after packaging.
+- Local gates (all PASS on `1445a86`):
+  - `npm run check:style`: **PASS** (**303 files**)
+  - `npm test` / `npm run check:coverage`: **2249/2249 PASS** (0 fail, 0 skip);
+    coverage **95.67% lines / 90.17% branches / 91.79% functions** (thresholds
+    92/80/85)
+  - `npm run check:ui`: **96/96 PASS**
+  - `npm run build` & `npm run check:lib`: **PASS** (`4ae08df9e0aa`,
+    `lib/client.js` **1,110,927 B** build output + 17 lazy locale chunks
+    **826,946 B**), `node --check lib/client.js` **PASS**
+  - `npm run check:release`: **PASS** (four version sources `0.4.0-beta.67`,
+    release note present, `.67` bundle stamp, **26/26** packaged paths)
+  - `node scripts/qa/check-bundled-audit.mjs`: **PASS** (`react-dom`,
+    threshold `high`)
+  - `npm pack --dry-run`: **PASS** (**284 files**); `git diff --check`: **PASS**
+  - Locales: **623 keys × 19 dictionaries** (100% key/placeholder/plural parity,
+    0 English leftovers across the 18 non-English dictionaries for new UI keys).
+- **DSH 0.3 (`DSH NEXT 2.0.27-next` / `@deepseek-ai/dsh 0.3.0-rc.1`) evidence**:
+  - Isolated `DSH NEXT 0.3.0-rc.1` live web smoke (agent run on P3 `0fe746c`
+    build): unauthenticated `401`, `200 /control/doctor`, `200 /load`
+    (`mode=webServerAuthorize`), and `200 /organize/status` **PASS**.
+  - **User real desktop acceptance on `DSH NEXT 2.0.27-next`** (2026-12-14):
+    - Real live-provider Deep organize runs verified end-to-end (103-session
+      run with zero `503`/truncations; 187-session / 24-batch concurrent Deep
+      organize with Apply completing cleanly);
+    - Cascading tri-state grouped-session selection, wide workbench UI, and
+      non-`zh`/`en` multi-language switching (via 17 synchronized lazy locale
+      chunks) verified normal by user on real desktop.
+- **Automated Playwright boundaries (truthful gaps)**:
+  - Automated Playwright suites (`test:isolated`, `test:ui-browser`,
+    `test:organize-lifecycle`, `test:locale-pack`, `test:all-locales`) were
+    **not** re-run on `1445a86`; the latest automated Playwright runs remain
+    `2e5e870` (2026-12-14, below) and `2026-11-28` (community 23/23 locales).
+
+## Organizer teardown, audit & coverage stabilization evidence (2026-12-14, historical HEAD `2e5e870`)
 
 - Verified code HEAD `2e5e870` (`feature/organize-batch-selection`, version
   `0.4.0-beta.67`, local unpublished batch; latest published release remains
