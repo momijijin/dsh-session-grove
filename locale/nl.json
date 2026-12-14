@@ -680,5 +680,8 @@
   "organize.preview.mergeConfirm": "Samenvoegen bevestigen",
   "organize.preview.emptyFilter": "Geen items komen overeen met het huidige filter.",
   "organize.entry.checking": "Status van Slim ordenen wordt gecontroleerd…",
-  "organize.entry.busy": "Wacht tot lopende groepswijzigingen zijn voltooid voordat je Slim ordenen start."
+  "organize.entry.busy": "Wacht tot lopende groepswijzigingen zijn voltooid voordat je Slim ordenen start.",
+  "dialog.sessionNamePlaceholder": "Sessienaam",
+  "dialog.nameRequired": "Voer een naam in.",
+  "skillRepair.saveFailed": "Kan de instelling niet opslaan. Probeer het opnieuw."
 }

@@ -680,5 +680,8 @@
   "organize.preview.mergeConfirm": "确认合并",
   "organize.preview.emptyFilter": "当前筛选条件下没有匹配项。",
   "organize.entry.checking": "正在检查智能整理状态…",
-  "organize.entry.busy": "请等待待处理的分组变更完成后再开始智能整理。"
+  "organize.entry.busy": "请等待待处理的分组变更完成后再开始智能整理。",
+  "dialog.sessionNamePlaceholder": "会话名称",
+  "dialog.nameRequired": "请输入名称。",
+  "skillRepair.saveFailed": "保存设置失败，请重试。"
 }

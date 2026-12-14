@@ -680,5 +680,8 @@
   "organize.preview.mergeConfirm": "統合を確定",
   "organize.preview.emptyFilter": "現在のフィルターに一致する項目はありません。",
   "organize.entry.checking": "スマート整理の状態を確認しています…",
-  "organize.entry.busy": "保留中のグループ変更が完了するまでお待ちください。"
+  "organize.entry.busy": "保留中のグループ変更が完了するまでお待ちください。",
+  "dialog.sessionNamePlaceholder": "セッション名",
+  "dialog.nameRequired": "名前を入力してください。",
+  "skillRepair.saveFailed": "設定を保存できませんでした。もう一度お試しください。"
 }

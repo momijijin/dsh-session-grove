@@ -680,5 +680,8 @@
   "organize.preview.mergeConfirm": "병합 확인",
   "organize.preview.emptyFilter": "현재 필터와 일치하는 항목이 없습니다.",
   "organize.entry.checking": "스마트 정리 상태를 확인하는 중…",
-  "organize.entry.busy": "대기 중인 그룹 변경이 완료될 때까지 기다려 주세요."
+  "organize.entry.busy": "대기 중인 그룹 변경이 완료될 때까지 기다려 주세요.",
+  "dialog.sessionNamePlaceholder": "세션 이름",
+  "dialog.nameRequired": "이름을 입력하세요.",
+  "skillRepair.saveFailed": "설정을 저장하지 못했습니다. 다시 시도하세요."
 }

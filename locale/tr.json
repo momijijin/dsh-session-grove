@@ -680,5 +680,8 @@
   "organize.preview.mergeConfirm": "Birleştirmeyi onayla",
   "organize.preview.emptyFilter": "Geçerli filtreyle eşleşen öğe yok.",
   "organize.entry.checking": "Akıllı düzenleme durumu denetleniyor…",
-  "organize.entry.busy": "Başlatmadan önce bekleyen grup değişikliklerinin tamamlanmasını bekleyin."
+  "organize.entry.busy": "Başlatmadan önce bekleyen grup değişikliklerinin tamamlanmasını bekleyin.",
+  "dialog.sessionNamePlaceholder": "Oturum adı",
+  "dialog.nameRequired": "Lütfen bir ad girin.",
+  "skillRepair.saveFailed": "Ayar kaydedilemedi. Lütfen tekrar deneyin."
 }

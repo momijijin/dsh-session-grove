@@ -94,7 +94,15 @@ const summaryStat = (t, labelKey, from, to, key) =>
     'span',
     { key, class: 'dsg-profile-preview-summary-stat', 'data-stat': key },
     h('span', { class: 'dsg-profile-preview-summary-label' }, t(labelKey)),
-    h('span', { class: 'dsg-profile-preview-summary-value' }, `${from ?? 0} → ${to ?? 0}`)
+    h(
+      'span',
+      { class: 'dsg-profile-preview-summary-value' },
+      String(from ?? 0),
+      ' ',
+      previewArrow('arrow'),
+      ' ',
+      String(to ?? 0)
+    )
   )
 
 /** Group changes → labelled blocks: added / removed / changed (+reordered). */

@@ -680,5 +680,8 @@
   "organize.preview.mergeConfirm": "ยืนยันการรวม",
   "organize.preview.emptyFilter": "ไม่มีรายการที่ตรงกับตัวกรองปัจจุบัน",
   "organize.entry.checking": "กำลังตรวจสอบสถานะการจัดระเบียบอัจฉริยะ…",
-  "organize.entry.busy": "โปรดรอให้การเปลี่ยนแปลงกลุ่มที่ค้างอยู่เสร็จสิ้นก่อนเริ่ม"
+  "organize.entry.busy": "โปรดรอให้การเปลี่ยนแปลงกลุ่มที่ค้างอยู่เสร็จสิ้นก่อนเริ่ม",
+  "dialog.sessionNamePlaceholder": "ชื่อเซสชัน",
+  "dialog.nameRequired": "กรุณากรอกชื่อ",
+  "skillRepair.saveFailed": "บันทึกการตั้งค่าไม่สำเร็จ กรุณาลองอีกครั้ง"
 }

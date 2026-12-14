@@ -680,5 +680,8 @@
   "organize.preview.mergeConfirm": "Confirm merge",
   "organize.preview.emptyFilter": "No items match the current filter.",
   "organize.entry.checking": "Checking Smart organize status…",
-  "organize.entry.busy": "Wait for pending group changes to finish before starting Smart organize."
+  "organize.entry.busy": "Wait for pending group changes to finish before starting Smart organize.",
+  "dialog.sessionNamePlaceholder": "Session name",
+  "dialog.nameRequired": "Please enter a name.",
+  "skillRepair.saveFailed": "Failed to save setting. Please try again."
 }

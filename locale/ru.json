@@ -712,5 +712,8 @@
   "organize.preview.mergeConfirm": "Подтвердить объединение",
   "organize.preview.emptyFilter": "Нет элементов, соответствующих текущему фильтру.",
   "organize.entry.checking": "Проверка состояния Умной организации…",
-  "organize.entry.busy": "Дождитесь завершения текущих изменений групп перед запуском."
+  "organize.entry.busy": "Дождитесь завершения текущих изменений групп перед запуском.",
+  "dialog.sessionNamePlaceholder": "Название сессии",
+  "dialog.nameRequired": "Введите название.",
+  "skillRepair.saveFailed": "Не удалось сохранить настройку. Попробуйте ещё раз."
 }

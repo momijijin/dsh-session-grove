@@ -404,6 +404,7 @@ const GroupNodeImpl = ({ node, depth, props, handlers, store }) => {
     {
       class: 'dsg-group',
       'data-color': groupColor(group),
+      'data-depth': String(displayDepth(depth)),
       'data-archived': effectiveArchived ? 'true' : 'false',
       'data-path-only': pathOnly ? 'true' : 'false',
       'data-contains-archived': containsArchived ? 'true' : 'false',

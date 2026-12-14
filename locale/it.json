@@ -680,5 +680,8 @@
   "organize.preview.mergeConfirm": "Conferma unione",
   "organize.preview.emptyFilter": "Nessun elemento corrisponde al filtro selezionato.",
   "organize.entry.checking": "Verifica dello stato di Organizzazione intelligente…",
-  "organize.entry.busy": "Attendi il completamento delle modifiche ai gruppi in corso prima di avviare."
+  "organize.entry.busy": "Attendi il completamento delle modifiche ai gruppi in corso prima di avviare.",
+  "dialog.sessionNamePlaceholder": "Nome della sessione",
+  "dialog.nameRequired": "Inserisci un nome.",
+  "skillRepair.saveFailed": "Impossibile salvare l’impostazione. Riprova."
 }

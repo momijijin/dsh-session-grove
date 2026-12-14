@@ -561,10 +561,10 @@ test('0.2.28 blocked and unread counters reuse the grouped dropdown contract', (
   assert.equal(zh['unread.empty'], '没有未读会话')
 })
 
-test('0.2.27 ungrouped inbox is session-only for drops and group move menus', () => {
+test('0.2.27 ungrouped inbox is session-only for drops while move-group offers root destination', () => {
   assert.match(components, /ungrouped\.sessionsOnly/)
   assert.match(components, /if \(drag\.kind === 'group'\)/)
-  assert.match(dialogHostBodies, /allowRoot: dialog\.kind !== 'move-group'/)
+  assert.match(dialogHostBodies, /allowRoot: true/)
   assert.equal(components.includes("previewGroupDrop(event, { kind: 'group-root-end' }"), false)
   assert.equal(components.includes("commitGroupDrop(drag.groupId, { kind: 'root-end' })"), false)
 })
@@ -1281,9 +1281,9 @@ test('0.2.14 dialog options use roomy padding and standard depth indent', () => 
   assert.match(option, /min-height:\s*36px/)
   assert.match(option, /padding:\s*6px 12px/)
   const footer = CSS.slice(CSS.indexOf('.dsg-dialog-confirm {'), CSS.indexOf('.dsg-dialog-confirm {') + 260)
-  assert.match(footer, /height:\s*32px/)
-  assert.match(footer, /padding:\s*0 16px/)
-  assert.match(groupPicker, /paddingLeft:\s*`\$\{12 \+ depth \* 16\}px`/)
+  assert.match(footer, /min-height:\s*32px/)
+  assert.match(footer, /padding:\s*5px 16px/)
+  assert.match(groupPicker, /paddingInlineStart:\s*`\$\{12 \+ depth \* 16\}px`/)
   assert.match(CSS, /\.dsg-dialog-list \{[^}]*padding:\s*8px/s)
   assert.match(CSS, /\.dsg-color-option \{[^}]*height:\s*36px/s)
 })

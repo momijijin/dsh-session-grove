@@ -680,5 +680,8 @@
   "organize.preview.mergeConfirm": "Confirmar fusión",
   "organize.preview.emptyFilter": "No hay elementos que coincidan con el filtro actual.",
   "organize.entry.checking": "Comprobando el estado de Organización inteligente…",
-  "organize.entry.busy": "Espera a que terminen los cambios de grupo pendientes antes de iniciar."
+  "organize.entry.busy": "Espera a que terminen los cambios de grupo pendientes antes de iniciar.",
+  "dialog.sessionNamePlaceholder": "Nombre de la sesión",
+  "dialog.nameRequired": "Introduce un nombre.",
+  "skillRepair.saveFailed": "No se pudo guardar la configuración. Inténtalo de nuevo."
 }

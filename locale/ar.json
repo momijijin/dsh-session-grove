@@ -744,5 +744,8 @@
   "organize.preview.mergeConfirm": "تأكيد الدمج",
   "organize.preview.emptyFilter": "لا توجد عناصر تطابق عامل التصفية الحالي.",
   "organize.entry.checking": "جارٍ التحقق من حالة التنظيم الذكي…",
-  "organize.entry.busy": "انتظر اكتمال تغييرات المجموعات المعلّقة قبل بدء التنظيم الذكي."
+  "organize.entry.busy": "انتظر اكتمال تغييرات المجموعات المعلّقة قبل بدء التنظيم الذكي.",
+  "dialog.sessionNamePlaceholder": "اسم الجلسة",
+  "dialog.nameRequired": "يرجى إدخال اسم.",
+  "skillRepair.saveFailed": "تعذّر حفظ الإعداد. يرجى المحاولة مرة أخرى."
 }

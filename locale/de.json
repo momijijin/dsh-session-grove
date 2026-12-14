@@ -680,5 +680,8 @@
   "organize.preview.mergeConfirm": "Zusammenführen",
   "organize.preview.emptyFilter": "Keine Einträge entsprechen dem aktuellen Filter.",
   "organize.entry.checking": "Status von „Intelligent organisieren“ wird geprüft…",
-  "organize.entry.busy": "Warten Sie, bis ausstehende Gruppenänderungen abgeschlossen sind."
+  "organize.entry.busy": "Warten Sie, bis ausstehende Gruppenänderungen abgeschlossen sind.",
+  "dialog.sessionNamePlaceholder": "Sitzungsname",
+  "dialog.nameRequired": "Bitte geben Sie einen Namen ein.",
+  "skillRepair.saveFailed": "Einstellung konnte nicht gespeichert werden. Bitte versuchen Sie es erneut."
 }

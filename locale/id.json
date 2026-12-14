@@ -680,5 +680,8 @@
   "organize.preview.mergeConfirm": "Konfirmasi gabung",
   "organize.preview.emptyFilter": "Tidak ada item yang cocok dengan filter saat ini.",
   "organize.entry.checking": "Memeriksa status Rapikan cerdas…",
-  "organize.entry.busy": "Tunggu hingga perubahan grup yang tertunda selesai sebelum memulai."
+  "organize.entry.busy": "Tunggu hingga perubahan grup yang tertunda selesai sebelum memulai.",
+  "dialog.sessionNamePlaceholder": "Nama sesi",
+  "dialog.nameRequired": "Masukkan nama terlebih dahulu.",
+  "skillRepair.saveFailed": "Gagal menyimpan pengaturan. Silakan coba lagi."
 }

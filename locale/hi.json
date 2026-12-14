@@ -680,5 +680,8 @@
   "organize.preview.mergeConfirm": "मिलाने की पुष्टि करें",
   "organize.preview.emptyFilter": "वर्तमान फ़िल्टर से कोई आइटम मेल नहीं खाता।",
   "organize.entry.checking": "स्मार्ट व्यवस्था स्थिति की जाँच हो रही है…",
-  "organize.entry.busy": "स्मार्ट व्यवस्था शुरू करने से पहले लंबित समूह परिवर्तनों के पूरा होने की प्रतीक्षा करें।"
+  "organize.entry.busy": "स्मार्ट व्यवस्था शुरू करने से पहले लंबित समूह परिवर्तनों के पूरा होने की प्रतीक्षा करें।",
+  "dialog.sessionNamePlaceholder": "सत्र का नाम",
+  "dialog.nameRequired": "कृपया नाम दर्ज करें।",
+  "skillRepair.saveFailed": "सेटिंग सहेजी नहीं जा सकी। कृपया पुनः प्रयास करें।"
 }

@@ -712,5 +712,8 @@
   "organize.preview.mergeConfirm": "Potwierdź scalenie",
   "organize.preview.emptyFilter": "Brak elementów pasujących do wybranego filtra.",
   "organize.entry.checking": "Sprawdzanie stanu Inteligentnego porządkowania…",
-  "organize.entry.busy": "Poczekaj na zakończenie oczekujących zmian grup przed rozpoczęciem."
+  "organize.entry.busy": "Poczekaj na zakończenie oczekujących zmian grup przed rozpoczęciem.",
+  "dialog.sessionNamePlaceholder": "Nazwa sesji",
+  "dialog.nameRequired": "Wpisz nazwę.",
+  "skillRepair.saveFailed": "Nie udało się zapisać ustawienia. Spróbuj ponownie."
 }

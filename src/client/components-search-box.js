@@ -91,6 +91,7 @@ const SearchBox = ({ store, handlers, sessionsById, workspaces, archivedSessionI
     const doc = globalThis.document
     const onKeyDown = (event) => {
       if (event.key !== 'Escape') return
+      if (doc?.querySelector?.('.dsg-dialog, .dsg-menu')) return
       if (visible) setOpen(false)
       else onDismiss?.()
     }
@@ -177,7 +178,7 @@ const SearchBox = ({ store, handlers, sessionsById, workspaces, archivedSessionI
     }
     if (event.key === 'Enter' && visible) {
       event.preventDefault()
-      select(activeIndex >= 0 ? results[activeIndex] : undefined)
+      select(activeIndex >= 0 ? results[activeIndex] : results[0])
     }
   }
 

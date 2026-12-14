@@ -614,7 +614,7 @@ const FlatFallback = ({ props, store, reason }) => {
           },
           h(SessionStatusCell, { statuses: [], hidden: true }),
           h('span', { class: 'dsg-session-title' }, sessionTitle(row, { blankLabel: t('session.blank'), untitledLabel: t('session.untitled') })),
-          h('span', { class: 'dsg-workspace-badge', style: { opacity: 1 } }, (() => {
+          h('span', { class: 'dsg-workspace-badge', style: { display: 'inline-block', opacity: 1 } }, (() => {
             const workspace = workspaceItems.find((item) => (item.sessionIds ?? []).includes(row.id))
             return workspace ? workspaceLabel(workspace) : t('session.noWorkspace')
           })())

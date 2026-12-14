@@ -680,5 +680,8 @@
   "organize.preview.mergeConfirm": "Xác nhận gộp",
   "organize.preview.emptyFilter": "Không có mục nào khớp với bộ lọc hiện tại.",
   "organize.entry.checking": "Đang kiểm tra trạng thái Sắp xếp thông minh…",
-  "organize.entry.busy": "Hãy chờ các thay đổi nhóm đang xử lý hoàn tất trước khi bắt đầu."
+  "organize.entry.busy": "Hãy chờ các thay đổi nhóm đang xử lý hoàn tất trước khi bắt đầu.",
+  "dialog.sessionNamePlaceholder": "Tên phiên",
+  "dialog.nameRequired": "Vui lòng nhập tên.",
+  "skillRepair.saveFailed": "Không thể lưu cài đặt. Vui lòng thử lại."
 }

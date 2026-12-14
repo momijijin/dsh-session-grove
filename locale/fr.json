@@ -680,5 +680,8 @@
   "organize.preview.mergeConfirm": "Confirmer la fusion",
   "organize.preview.emptyFilter": "Aucun élément ne correspond au filtre actuel.",
   "organize.entry.checking": "Vérification de l’état d’Organisation intelligente…",
-  "organize.entry.busy": "Attendez la fin des modifications de groupe en cours avant de lancer l’organisation."
+  "organize.entry.busy": "Attendez la fin des modifications de groupe en cours avant de lancer l’organisation.",
+  "dialog.sessionNamePlaceholder": "Nom de la session",
+  "dialog.nameRequired": "Veuillez saisir un nom.",
+  "skillRepair.saveFailed": "Impossible d’enregistrer le paramètre. Veuillez réessayer."
 }
