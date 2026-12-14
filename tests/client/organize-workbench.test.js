@@ -1111,7 +1111,22 @@ test('H4: candidate tree virtualizes >80 rows, renders empty-search notice, pins
   // 6. CSS contracts for H4 dock, responsive narrow preview, and unclipped scope pane.
   assert.match(CSS, /\.dsg-organize-dock\s*\{/)
   assert.doesNotMatch(CSS, /\.dsg-organize-pane-scope\s*\{\s*overflow:\s*hidden;\s*\}/)
-  assert.match(CSS, /@container \(max-width: 520px\)\s*\{[\s\S]*?\.dsg-organize-group-tools\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);/)
+  const narrow520Match = /@container \(max-width: 520px\)\s*\{(?:[^{}]|\{[^{}]*\})*\}/.exec(CSS)
+  assert.ok(narrow520Match, 'stylesheet must define @container (max-width: 520px)')
+  const narrow520Block = narrow520Match[0]
+  const narrow520Idx = narrow520Match.index
+  assert.match(narrow520Block, /\.dsg-organize-group-tools\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);\s*\}/)
+  assert.match(narrow520Block, /\.dsg-organize-item\s*\{\s*flex-wrap:\s*wrap;\s*\}/)
+  assert.match(narrow520Block, /\.dsg-organize-item-actions\s*\{\s*flex-wrap:\s*wrap;\s*max-inline-size:\s*100%;\s*\}/)
+  const baseGroupToolsIdx = CSS.indexOf('.dsg-organize-group-tools {')
+  const baseItemIdx = CSS.indexOf('.dsg-organize-item {')
+  const baseItemActionsIdx = CSS.indexOf('.dsg-organize-item-actions {')
+  assert.ok(baseGroupToolsIdx !== -1 && narrow520Idx > baseGroupToolsIdx, '@container (max-width: 520px) must follow base .dsg-organize-group-tools')
+  assert.ok(baseItemIdx !== -1 && narrow520Idx > baseItemIdx, '@container (max-width: 520px) must follow base .dsg-organize-item')
+  assert.ok(baseItemActionsIdx !== -1 && narrow520Idx > baseItemActionsIdx, '@container (max-width: 520px) must follow base .dsg-organize-item-actions')
+  const afterNarrow520 = CSS.slice(narrow520Idx + narrow520Block.length)
+  assert.doesNotMatch(afterNarrow520, /\.dsg-organize-(?:group-tools|item|item-actions)\s*\{/, 'no later rule may override @container (max-width: 520px)')
+  assert.doesNotMatch(CSS, /\.dsg-organize-item-actions\s*\{[^}]*max-inline-size:\s*52%/, 'narrow rules must not re-clamp .dsg-organize-item-actions to 52%')
 })
 
 const createStatefulModuleHarness = async (relativePath, tag) => {

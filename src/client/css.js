@@ -1501,11 +1501,6 @@ label.dsg-organize-logic-field > .dsg-organize-select-wrap { width: 100%; }
   .dsg-organize-model-settings > label { flex: 1 1 calc(50% - 4px); min-inline-size: 0; }
   .dsg-organize-target { min-width: 190px; max-width: 280px; }
 }
-@container (max-width: 520px) {
-  .dsg-organize-group-tools { grid-template-columns: minmax(0, 1fr); }
-  .dsg-organize-item { flex-wrap: wrap; }
-  .dsg-organize-item-actions { flex-wrap: wrap; max-inline-size: 100%; }
-}
 @container (max-width: 420px) {
   .dsg-organize-layout { gap: 8px; padding: 10px; }
   .dsg-organize-content { gap: 8px; }
@@ -1516,7 +1511,6 @@ label.dsg-organize-logic-field > .dsg-organize-select-wrap { width: 100%; }
   .dsg-organize-logic-row .dsg-organize-select { min-inline-size: 0; }
   .dsg-organize-progress-card { padding: 12px; }
   .dsg-organize-actions { gap: 8px; }
-  .dsg-organize-item-actions { max-inline-size: 52%; }
   .dsg-organize-item-actions .dsg-organize-target { min-inline-size: 0; }
 }
 .dsg-organize-preview { display: flex; flex-direction: column; gap: 10px; }
@@ -1806,6 +1800,11 @@ label.dsg-organize-logic-field > .dsg-organize-select-wrap { width: 100%; }
 .dsg-organize-output-note { color: var(--dsw-alias-label-tertiary, CanvasText); font-size: var(--dsg-font-11, 11px); line-height: 16px; overflow-wrap: anywhere; }
 .dsg-organize-output-warning { color: var(--dsw-alias-state-warning-primary, var(--dsw-alias-label-secondary, CanvasText)); font-size: var(--dsg-font-11, 11px); line-height: 16px; }
 .dsg-organize-output-empty { color: var(--dsw-alias-label-tertiary, CanvasText); font-size: var(--dsg-font-12, 12px); }
+@container (max-width: 520px) {
+  .dsg-organize-group-tools { grid-template-columns: minmax(0, 1fr); }
+  .dsg-organize-item { flex-wrap: wrap; }
+  .dsg-organize-item-actions { flex-wrap: wrap; max-inline-size: 100%; }
+}
 .dsg-organize-backdrop[dir="rtl"] .dsg-organize-mode,
 .dsg-organize-backdrop[dir="rtl"] .dsg-organize-item-title,
 .dsg-organize-backdrop[dir="rtl"] .dsg-organize-group-name { text-align: right; }
