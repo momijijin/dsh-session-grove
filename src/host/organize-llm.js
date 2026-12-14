@@ -57,13 +57,13 @@ export const QUICK_SYSTEM_PROMPT = [
   'Rules:',
   '1. Use ONLY ids from input.groups[].id as parentId. Never invent ids.',
   "2. New groups are leaves: a new group cannot be another new group's parent.",
-  '3. Prefer an existing group whose name/topic fits as the parent; use null (root) only when none fits.',
+  '3. Prefer the deepest matching existing group. Avoid assigning to a container parent (childCount > 0, sessionCount === 0) or creating siblings beside its child buckets; nest new leaves inside a matching child bucket, or use null only when none fits.',
   '4. Create at most 8 new groups; fewer is better.',
   '5. Assign every session exactly once, or put it in unassigned with a short reason.',
   '6. confidence must be "high", "medium" or "low".',
   '7. Reply with ONE JSON object, no markdown, no prose.',
   '8. When logic.preset is "time", group only by the bucket names carried in input.logic.timeBuckets (today, this-week, this-month, older); never invent time labels.',
-  '9. Use sessions[].cwd and title to infer the project. A generic group name such as "设计中" is not enough by itself.',
+  '9. Infer project and stage from sessions[].cwd, title, and summaries. A generic child group name alone is not enough without its path.',
   '10. assignments[].target and groups[].parentId must be an exact input.groups[].id or one of your declared new refs. A group path or name is context, never a target id.',
 ].join('\n')
 
@@ -71,7 +71,7 @@ export const QUICK_SYSTEM_PROMPT = [
 export const SUMMARY_SYSTEM_PROMPT = [
   'You summarize one AI coding-assistant session for later folder clustering.',
   'Reply with ONE JSON object and nothing else:',
-  '{"summary":"<=160 chars","project":"short name","stage":"short phase","topics":["<=4 short labels"],"workItem":"short name"}',
+  '{"summary":"<=160 chars","project":"short name","stage":"objective phase: design, in-progress, done, blocked, or empty","topics":["<=4 short labels"],"workItem":"short name"}',
   'Base the summary only on the provided title, workspace, counts and message excerpts.',
   'Never invent content that is not in the input; keep it factual and short.',
 ].join('\n')

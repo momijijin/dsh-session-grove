@@ -49,10 +49,12 @@ const normalizeGroupName = (value) => {
 }
 
 /**
- * Existing groups offered to the model, in doc order: `{id,name,path}` for
- * every effectively non-archived group. Archived groups and their whole
- * subtree are excluded so the prompt whitelist can never name one (rule 1)
- * while the apply half re-checks archive state anyway (spec §3.5/§3.10).
+ * Existing groups offered to the model, in doc order:
+ * `{id,name,path,depth,childCount,sessionCount}` for every effectively
+ * non-archived group. Archived groups and their whole subtree are excluded so
+ * the prompt whitelist can never name one (rule 1) and never inflate parent
+ * `childCount`, while the apply half re-checks archive state anyway (spec
+ * §3.5/§3.10).
  */
 const promptGroups = (doc) => {
   const source = asDoc(doc)
@@ -60,6 +62,16 @@ const promptGroups = (doc) => {
   const byId = new Map()
   for (const group of groups) {
     if (group && typeof group.id === 'string' && !byId.has(group.id)) byId.set(group.id, group)
+  }
+  const active = []
+  const childCounts = new Map()
+  for (const group of groups) {
+    if (!group || typeof group.id !== 'string' || group.id === '') continue
+    if (effectiveArchived(source, group.id)) continue
+    active.push(group)
+    if (typeof group.parentId === 'string' && group.parentId !== '' && group.parentId !== group.id) {
+      childCounts.set(group.parentId, (childCounts.get(group.parentId) ?? 0) + 1)
+    }
   }
   const pathOf = (group) => {
     const names = []
@@ -72,15 +84,19 @@ const promptGroups = (doc) => {
         ? null
         : byId.get(current.parentId) ?? null
     }
-    return names.join(' / ')
+    return { path: names.join(' / '), depth: names.length }
   }
-  const out = []
-  for (const group of groups) {
-    if (!group || typeof group.id !== 'string' || group.id === '') continue
-    if (effectiveArchived(source, group.id)) continue
-    out.push({ id: group.id, name: normalizeGroupName(group.name), path: pathOf(group) })
-  }
-  return out
+  return active.map((group) => {
+    const { path, depth } = pathOf(group)
+    return {
+      id: group.id,
+      name: normalizeGroupName(group.name),
+      path,
+      depth,
+      childCount: childCounts.get(group.id) ?? 0,
+      sessionCount: Array.isArray(group.sessionIds) ? group.sessionIds.length : 0,
+    }
+  })
 }
 
 /**

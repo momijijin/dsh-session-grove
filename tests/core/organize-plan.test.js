@@ -679,7 +679,45 @@ test('promptGroups tolerates malformed rows and dangling parents', () => {
       null,
     ],
   }
-  assert.deepEqual(promptGroups(doc), [{ id: 'g1', name: 'A', path: 'A' }])
+  assert.deepEqual(promptGroups(doc), [
+    { id: 'g1', name: 'A', path: 'A', depth: 1, childCount: 0, sessionCount: 0 },
+  ])
+})
+
+test('promptGroups emits structural depth, childCount and sessionCount while excluding archived subtrees', () => {
+  const doc = {
+    groups: [
+      { id: 'root', name: 'Project', parentId: null, sessionIds: [] },
+      { id: 'stage-a', name: 'Design', parentId: 'root', sessionIds: ['s1', 's2'] },
+      { id: 'leaf', name: 'Auth', parentId: 'stage-a', sessionIds: ['s3'] },
+      { id: 'stage-arch', name: 'Archived Stage', parentId: 'root', archived: true, sessionIds: ['s4'] },
+      { id: 'arch-child', name: 'Hidden Leaf', parentId: 'stage-arch', sessionIds: ['s5'] },
+      { id: 'no-sessions', name: 'Sparse', parentId: 'root' },
+    ],
+  }
+  assert.deepEqual(promptGroups(doc), [
+    { id: 'root', name: 'Project', path: 'Project', depth: 1, childCount: 2, sessionCount: 0 },
+    { id: 'stage-a', name: 'Design', path: 'Project / Design', depth: 2, childCount: 1, sessionCount: 2 },
+    { id: 'leaf', name: 'Auth', path: 'Project / Design / Auth', depth: 3, childCount: 0, sessionCount: 1 },
+    { id: 'no-sessions', name: 'Sparse', path: 'Project / Sparse', depth: 2, childCount: 0, sessionCount: 0 },
+  ])
+})
+
+test('promptGroups excludes self-loops from childCount and terminates safely on two-node cycles', () => {
+  const doc = {
+    groups: [
+      { id: 'self', name: 'Loop', parentId: 'self', sessionIds: ['s1'] },
+      { id: 'self-child', name: 'Child', parentId: 'self', sessionIds: [] },
+      { id: 'cyc-a', name: 'Alpha', parentId: 'cyc-b', sessionIds: ['s2', 's3'] },
+      { id: 'cyc-b', name: 'Beta', parentId: 'cyc-a', sessionIds: [] },
+    ],
+  }
+  assert.deepEqual(promptGroups(doc), [
+    { id: 'self', name: 'Loop', path: 'Loop', depth: 1, childCount: 1, sessionCount: 1 },
+    { id: 'self-child', name: 'Child', path: 'Loop / Child', depth: 2, childCount: 0, sessionCount: 0 },
+    { id: 'cyc-a', name: 'Alpha', path: 'Beta / Alpha', depth: 2, childCount: 1, sessionCount: 2 },
+    { id: 'cyc-b', name: 'Beta', path: 'Alpha / Beta', depth: 2, childCount: 1, sessionCount: 0 },
+  ])
 })
 
 test('legalizeParents tolerates non-array input and groups without refs', () => {
