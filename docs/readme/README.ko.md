@@ -6,7 +6,7 @@
 
 ## 설치
 
-**DSH 플러그인 마켓(dshmarket)**에서 `dsh-session-grove`를 설치하거나 CLI로 추가하세요.
+**DSH 플러그인 마켓**(dshmarket)에서 `dsh-session-grove`를 설치하거나 CLI로 추가하세요.
 
 ```bash
 dsh plugin add dsh-session-grove
