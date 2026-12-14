@@ -259,13 +259,13 @@ test('DSH 0.3 organize enumerator handles getProjectionsFromCache, live errors, 
       },
     }),
   }
-  const liveLegacyFallback = { seq: 9 }
+  const liveNoReadonlyView = { seq: 9 }
   const liveBrokenProjection = { seq: 10 }
 
   const liveMap = new Map([
     ['s-live-good', liveGood],
     ['s-live-meta-err', liveMetaError],
-    ['s-live-fallback', liveLegacyFallback],
+    ['s-live-no-rv', liveNoReadonlyView],
     ['s-live-err', liveBrokenProjection],
   ])
 
@@ -275,7 +275,7 @@ test('DSH 0.3 organize enumerator handles getProjectionsFromCache, live errors, 
       listSessions: async () => [
         { header: { id: 's-live-good', origin: 'user', createdAt: 1000 }, live: true },
         { header: { id: 's-live-meta-err', origin: 'user', createdAt: 1001 }, live: true },
-        { header: { id: 's-live-fallback', origin: 'user', createdAt: 1002 }, live: true },
+        { header: { id: 's-live-no-rv', origin: 'user', createdAt: 1002 }, live: true },
         { header: { id: 's-live-err', origin: 'user', createdAt: 1003 }, live: true },
         { header: { id: 's-cold-sqlite', origin: 'user', createdAt: 1004 }, live: false },
         { header: { id: 's-cold-jsonl', origin: 'user', createdAt: 1005 }, live: false },
@@ -292,7 +292,7 @@ test('DSH 0.3 organize enumerator handles getProjectionsFromCache, live errors, 
         }
         return {
           values: {
-            title: session === liveGood ? 'Live Good' : session === liveMetaError ? 'Live Meta Err' : 'Live Fallback',
+            title: session === liveGood ? 'Live Good' : session === liveMetaError ? 'Live Meta Err' : 'Live No RV',
             turnOutline: { turns: [{ prompt: 'Outline fallback prompt' }] },
             sessionStats: { turns: 2, steps: 3 },
             sessionListMetadata: { blank: false, lastPromptAt: 2000 },
@@ -301,8 +301,8 @@ test('DSH 0.3 organize enumerator handles getProjectionsFromCache, live errors, 
       },
       stateOf(session, key) {
         deprecatedStateOfCalls += 1
-        if (session === liveLegacyFallback && key === 'titleInput') {
-          return { first: { text: 'Fallback stateOf prompt' } }
+        if (session === liveNoReadonlyView && key === 'titleInput') {
+          return { first: { text: 'Must never consult 0.2 stateOf on 0.3 host' } }
         }
         return undefined
       },
@@ -367,9 +367,9 @@ test('DSH 0.3 organize enumerator handles getProjectionsFromCache, live errors, 
   assert.equal(readLiveProjection(getService, liveBrokenProjection, ['title']), undefined)
   assert.equal(byId.get('s-live-good')?.firstText, 'Live readonlyView prompt')
   assert.equal(byId.get('s-live-meta-err')?.firstText, 'Outline fallback prompt')
-  assert.equal(byId.get('s-live-fallback')?.firstText, 'Fallback stateOf prompt')
-  // Only the live session without readonlyView invoked deprecated stateOf.
-  assert.equal(deprecatedStateOfCalls, 1)
+  // Pure DSH 0.3 adapter never falls back to 0.2 stateOf; missing readonlyView degrades to turnOutline.
+  assert.equal(byId.get('s-live-no-rv')?.firstText, 'Outline fallback prompt')
+  assert.equal(deprecatedStateOfCalls, 0)
 
   // SQLite cold stat (no sizeBytes) produces stable `fs:<revision>|` fingerprint and predecessor title.
   assert.equal(byId.get('s-cold-sqlite')?.title, 'Predecessor SQLite Title')
@@ -506,18 +506,43 @@ test('preferredOrganizeModel reads DSH 0.3 readonlyView modelSelection without d
   )
   assert.equal(stateOfCalled, false)
 
-  // Fallback to sessionProjections.stateOf when readonlyView is absent.
-  const legacyService = (name) => {
+  // Pure DSH 0.3 host never falls back to 0.2 stateOf when readonlyView is absent; degrades to catalog default.
+  let pure03StateOfCalled = false
+  const pure03NoReadonly = (name) => {
     if (name === 'sessions') return { get: () => ({}) }
     if (name === 'sessionProjections') {
       return {
         getProjectionsFromCache() {},
+        stateOf() {
+          pure03StateOfCalled = true
+          return { next: { provider: 'prov', model: 'flash', reasoningEffort: 'max' } }
+        },
+      }
+    }
+    return null
+  }
+  assert.deepEqual(preferredOrganizeModel(pure03NoReadonly, catalog, 's-1'), {
+    provider: 'prov',
+    model: 'default-model',
+    reasoningEffort: 'low',
+  })
+  assert.equal(pure03StateOfCalled, false)
+
+  // Pure DSH 0.2 host reads live modelSelection through sessionProjections.stateOf.
+  const pure02Service = (name) => {
+    if (name === 'sessions') return { get: () => ({}) }
+    if (name === 'sessionProjectionCache') {
+      return { cachedSnapshot() {}, cachedPredecessorTitle() {} }
+    }
+    if (name === 'sessionProjections') {
+      return {
+        snapshot() {},
         stateOf: () => ({ next: { provider: 'prov', model: 'flash', reasoningEffort: 'max' } }),
       }
     }
     return null
   }
-  assert.deepEqual(preferredOrganizeModel(legacyService, catalog, 's-1'), {
+  assert.deepEqual(preferredOrganizeModel(pure02Service, catalog, 's-1'), {
     provider: 'prov',
     model: 'flash',
     reasoningEffort: 'max',
@@ -612,8 +637,8 @@ test('adapter host ports swallow non-abort errors and cover fallback branches sa
   assert.equal(await DSH_0_2_ADAPTER.host.readColdStat(() => null, 's-1'), undefined)
   assert.equal(await DSH_0_3_ADAPTER.host.readColdStat(() => null, 's-1'), undefined)
 
-  // 0.3 readLiveProjection falls back to snapshot, handles throws, and handles nullish snapshots.
-  const snapFallback03 = (name) =>
+  // Pure 0.3 host never falls back to 0.2 snapshot/stateOf and handles throws safely.
+  const pure03WithoutGetProjections = (name) =>
     name === 'sessionProjections'
       ? {
           getProjectionsFromCache() { throw new Error('cache fail') },
@@ -621,13 +646,36 @@ test('adapter host ports swallow non-abort errors and cover fallback branches sa
           stateOf() { throw new Error('state fail') },
         }
       : null
-  assert.deepEqual(readLiveProjection(snapFallback03, {}, ['title']), { values: { keys: ['title'] } })
-  assert.equal(readColdProjection(snapFallback03, {}, ['title']), undefined)
-  assert.equal(readColdPredecessorTitle(snapFallback03, {}), null)
+  assert.equal(DSH_0_3_ADAPTER.host.probeProjection(pure03WithoutGetProjections), 'no-projections')
+  assert.equal(readLiveProjection(pure03WithoutGetProjections, {}, ['title']), undefined)
+  assert.equal(readColdProjection(pure03WithoutGetProjections, {}, ['title']), undefined)
+  assert.equal(readColdPredecessorTitle(pure03WithoutGetProjections, {}), null)
   assert.equal(
-    readLiveState(snapFallback03, { readonlyView() { throw new Error('rv fail') } }, 'titleInput'),
+    readLiveState(pure03WithoutGetProjections, { readonlyView() { throw new Error('rv fail') } }, 'titleInput'),
     undefined,
   )
+
+  // Pure 0.2 host serves snapshot/stateOf cleanly through DSH_0_2_ADAPTER.
+  const pure02Projections = (name) => {
+    if (name === 'sessionProjectionCache') {
+      return {
+        cachedSnapshot: (_h, keys) => ({ values: { keys } }),
+        cachedPredecessorTitle: () => ({ values: { title: 'Legacy Title' } }),
+      }
+    }
+    if (name === 'sessionProjections') {
+      return {
+        snapshot: (_s, keys) => ({ values: { keys } }),
+        stateOf: (_s, key) => ({ key }),
+      }
+    }
+    return null
+  }
+  assert.equal(DSH_0_2_ADAPTER.host.probeProjection(pure02Projections), null)
+  assert.deepEqual(readLiveProjection(pure02Projections, {}, ['title']), { values: { keys: ['title'] } })
+  assert.deepEqual(readLiveState(pure02Projections, {}, 'titleInput'), { key: 'titleInput' })
+  assert.deepEqual(readColdProjection(pure02Projections, {}, ['title']), { values: { keys: ['title'] } })
+  assert.equal(readColdPredecessorTitle(pure02Projections, {}), 'Legacy Title')
 
   const throwingLive03 = (name) =>
     name === 'sessionProjections'

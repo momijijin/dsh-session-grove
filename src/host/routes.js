@@ -35,6 +35,7 @@ import { projectOrganizeEvent } from './organize-run-diagnostics.js'
 import { registerProfileRoutes } from './profile-routes.js'
 import { storageIdentity } from './storage-identity.js'
 import { COMMIT_PATH, DEBUG_PATH, DIAGNOSTICS_PATH, LOAD_PATH, MAX_BODY_BYTES, MAX_CONTROL_BODY_BYTES, MAX_DIAGNOSTICS_BODY_BYTES, MAX_DIAGNOSTICS_FILE_BYTES, MAX_ORGANIZE_LOG_FILE_BYTES, MAX_PERF_BODY_BYTES, MAX_PERF_FILE_BYTES, ORGANIZE_LOG_FILE_NAME, PERF_PATH, SKILL_REPAIR_PATH, DEFAULT_PROFILE_ID } from './constants.js'
+import { serviceOf } from '../adapters/dsh-capabilities.js'
 import { fenceRequest, probeConnection, routeAuthFor } from './fence.js'
 import { logInfo, logWarn } from './log.js'
 import { createLegacyProfileManager, isProfileManager } from './legacy-profile-manager.js'
@@ -226,13 +227,7 @@ export const registerRoutes = (ctx, store, options = {}) => {
     const code = peek.kind === 'missing' ? 'profile-missing' : 'profile-unhealthy'
     sendJson(res, 409, profileFailureResponse(code, activeId, profileHealth(peek)).body)
   }
-  const getService = (name) => {
-    try {
-      return ctx.get?.(name) ?? null
-    } catch {
-      return null
-    }
-  }
+  const getService = (name) => serviceOf(ctx, name) ?? null
   const controlToken = typeof options.controlToken === 'string' && options.controlToken.length > 0 ? options.controlToken : null
   const hasControlToken = (req) => {
     if (controlToken === null) return false
@@ -297,7 +292,7 @@ export const registerRoutes = (ctx, store, options = {}) => {
       sendJson(res, 503, {
         ok: false,
         code: 'fence-unavailable',
-        message: fence.clientMessage ?? 'connection.requestRejection is unavailable; refusing to serve group routes',
+        message: fence.clientMessage ?? 'no supported host request fence is available; refusing to serve group routes',
       })
       return true
     }

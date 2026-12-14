@@ -71,7 +71,7 @@ test('fenceRequest fails closed with 503 and never uses a weak loopback fallback
     allowed: false,
     status: 503,
     via: 'fail-closed',
-    reason: 'connection.requestRejection is unavailable',
+    reason: 'no supported host request fence is available',
   })
 
   // Loopback remote + same-origin headers + loopback Host grant nothing.
@@ -95,11 +95,16 @@ test('probeConnection and fenceRequest support DSH 0.3 webServer.authorize + adm
     mode: 'webServerAuthorize',
   })
 
-  // Missing connection stays fail-closed even when webServer.authorize exists.
+  // DSH 0.3 webServer.authorize works even without connection: valid peer passes, missing peer still fails closed with 503.
   const withoutConnection = makeContext({ webServer })
-  assert.equal(probeConnection(withoutConnection.ctx).mode, 'fail-closed')
+  assert.equal(probeConnection(withoutConnection.ctx).mode, 'webServerAuthorize')
   assert.equal(probeConnection(withoutConnection.ctx).webServerAuthorize, true)
-  assert.equal(fenceRequest(withoutConnection.ctx, makeRequest(), { principal: { kind: 'owner' } }).status, 503)
+  assert.deepEqual(fenceRequest(withoutConnection.ctx, makeRequest(), { principal: { kind: 'owner' } }), {
+    available: true,
+    allowed: true,
+    via: 'webServer.authorize',
+  })
+  assert.equal(fenceRequest(withoutConnection.ctx, makeRequest()).status, 503)
 
   // Missing or non-object peer fails closed with 503.
   const noPeer = fenceRequest(ctx, makeRequest())

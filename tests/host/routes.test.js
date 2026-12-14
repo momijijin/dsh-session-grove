@@ -206,7 +206,7 @@ test('the fence runs first: no connection -> 503 fence-unavailable on both route
   assert.deepEqual(load.json, {
     ok: false,
     code: 'fence-unavailable',
-    message: 'connection.requestRejection is unavailable; refusing to serve group routes',
+    message: 'no supported host request fence is available; refusing to serve group routes',
   })
 
   const commit = await mounted.call(

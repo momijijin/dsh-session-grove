@@ -31,7 +31,15 @@ import { createChangeHub } from './host/change-hub.js'
 import { removeManagedSkill, repairManagedSkill } from './host/skill-install.js'
 import { createControlTool } from './host/tool.js'
 import { inspectStorageHealth } from './host/storage-health.js'
-import { HOST_ORGANIZE_REQUIRED, HOST_REQUIRED, SUPPORTED_DSH_RANGE, compatibilityReport, detectHostCapabilities } from './adapters/dsh-capabilities.js'
+import {
+  HOST_DOCTOR_SERVICES,
+  HOST_ORGANIZE_REQUIRED,
+  HOST_REQUIRED,
+  SUPPORTED_DSH_RANGE,
+  compatibilityReport,
+  detectHostCapabilities,
+  serviceOf,
+} from './adapters/dsh-capabilities.js'
 import { resolveDshVersion, selectDshAdapter } from './adapters/dsh-selector.js'
 import { PLUGIN_VERSION, PERF_MEASURE_BUILD } from './shared/constants.js'
 
@@ -198,14 +206,9 @@ export const apply = (ctx, config = {}) => {
     doctorReport: () => doctorReport?.(),
   })
   doctorReport = async () => {
-    const serviceNames = ['sessions', 'workspaces', 'workspaceRegistry', 'sessionTitle', 'tools', 'locale', 'configForms']
     const services = {}
-    for (const serviceName of serviceNames) {
-      try {
-        services[serviceName] = ctx.get?.(serviceName) !== undefined
-      } catch {
-        services[serviceName] = false
-      }
+    for (const serviceName of HOST_DOCTOR_SERVICES) {
+      services[serviceName] = serviceOf(ctx, serviceName) !== undefined
     }
     const probe = probeConnection(ctx)
     const liveHostCapabilities = detectHostCapabilities(ctx)

@@ -13,6 +13,7 @@
  * instead of an empty candidate list (never "0 candidates").
  */
 
+import { serviceOf as resolveService } from '../adapters/dsh-capabilities.js'
 import {
   probeProjectionHost,
   readColdPredecessorTitle,
@@ -38,13 +39,7 @@ import { probeLlm } from './organize-llm.js'
 /** Projection units read per session; never includes `titleInput` (no wire). */
 const PROJECTION_KEYS = Object.freeze(['title', 'turnOutline', 'sessionStats', 'sessionListMetadata'])
 
-const serviceOf = (getService, name) => {
-  try {
-    return getService(name) ?? null
-  } catch {
-    return null
-  }
-}
+const serviceOf = (getService, name) => resolveService(getService, name) ?? null
 
 /**
  * Full capability probe: the four LLM layers plus every host service the

@@ -1,9 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 import {
   CLIENT_ORGANIZE_REQUIRED,
   CLIENT_REQUIRED,
+  HOST_DOCTOR_SERVICES,
   HOST_ORGANIZE_REQUIRED,
   HOST_ORGANIZE_REQUIRED_0_2,
   HOST_ORGANIZE_REQUIRED_0_3,
@@ -15,6 +18,13 @@ import {
   detectClientCapabilities,
   detectHostCapabilities,
 } from '../../src/adapters/dsh-capabilities.js'
+import { DSH_0_2_ADAPTER } from '../../src/adapters/dsh-0.2.js'
+import { DSH_0_3_ADAPTER } from '../../src/adapters/dsh-0.3.js'
+import { selectDshAdapter } from '../../src/adapters/dsh-selector.js'
+
+const packageManifest = JSON.parse(
+  readFileSync(fileURLToPath(new URL('../../package.json', import.meta.url)), 'utf8'),
+)
 
 test('host capability preflight reports the required webServer signature', () => {
   const full = detectHostCapabilities({
@@ -170,10 +180,24 @@ test('0.3.0-rc.1 host services are detected for fence and organize capabilities'
     supported: false,
     missing: ['sessionProjectionCacheSnapshot', 'sessionProjectionsSnapshot'],
   })
+
+  // DSH 0.3 request fence is available from webServer.authorize even when connection is absent.
+  const withoutConnection = detectHostCapabilities({
+    get: (name) => (name === 'webServer' ? { register() {}, authorize() {} } : undefined),
+  })
+  assert.equal(withoutConnection.connection, false)
+  assert.equal(withoutConnection.webServerAuthorize, true)
+  assert.equal(withoutConnection.requestFenceAvailable, true)
 })
 
-test('supported range spans DSH 0.2 and 0.3 release lines and records audited releases', () => {
-  assert.equal(SUPPORTED_DSH_RANGE, '>=0.2.0-rc.2 <0.4.0')
-  assert.equal(TESTED_DSH_VERSION, '0.2.2-rc.1')
-  assert.equal(TESTED_DSH_0_3_VERSION, '0.3.0-rc.1')
+test('supported range stays aligned with package.json and audited versions resolve to their adapters', () => {
+  assert.equal(SUPPORTED_DSH_RANGE, packageManifest.engines.dsh)
+  assert.match(packageManifest.peerDependencies['@deepseek-ai/dsh-home-paths'], /<0\.4\.0$/)
+  assert.equal(selectDshAdapter(TESTED_DSH_VERSION), DSH_0_2_ADAPTER)
+  assert.equal(selectDshAdapter(TESTED_DSH_0_3_VERSION), DSH_0_3_ADAPTER)
+  assert.equal(DSH_0_2_ADAPTER.supports(TESTED_DSH_0_3_VERSION), false)
+  assert.equal(DSH_0_3_ADAPTER.supports(TESTED_DSH_VERSION), false)
+  assert.equal(Object.isFrozen(HOST_DOCTOR_SERVICES), true)
+  assert.ok(HOST_DOCTOR_SERVICES.includes('sessions'))
+  assert.ok(HOST_DOCTOR_SERVICES.includes('locale'))
 })
