@@ -1,17 +1,26 @@
 # Test Matrix
 
-Status: `0.4.0-beta.67`<br>
-`.67` is the **smart organize + DSH 0.3 adapter** batch (`engines.dsh: >=0.2.0-rc.2 <0.4.0`):
-smart organize is **default off** and calls only the host `ctx.llm`; the host
-enumerates non-archived, non-subagent ungrouped sessions (plus opt-in active
-grouped sessions via `includeGrouped`) without reading a session log, supports
-configurable multi-way concurrency (`1..8`), cascading tri-state tree selection,
-wide `920×700` dual-pane workbench with zero-jump inline confirmation and live
-`inFlight` / sub-stage progress, and previews proposed changes (separating
-keep-in-place no-ops) before a single host CAS. An authoritative Apply receipt
-can enable strict Undo when the current page has the matching before document.
+Status: `0.4.0-beta.68`<br>
+`.68` is the **host onion hardening, bundled 19-locale i18n, and core/test refactoring** batch on `feature/fix-68-host-i18n-refactor` (`engines.dsh: >=0.2.0-rc.2 <0.4.0`, `peerDependencies["@deepseek-ai/dsh-home-paths"]: ">=0.2.1-rc.2 <0.4.0"`): all 19 packaged dictionaries (`623 keys × 19`) are synchronously bundled into a single `lib/client.js` (zero `require.async`, 17 obsolete `lib/client.locale-*.js` chunks removed), `dsh-0.3` and `dsh-selector.js` enforce pure `0.3` / same-generation fence+routeAuth invariants, host `locale` access moves behind `src/adapters/client-locale-port.js` with reactive `ctx.inject(['locale'])`, conflict-free registration and `<html lang>` fallback, and pure organize algorithms are extracted into `src/core/`. `DOC_VERSION` stays 1 and `docs/CONTRACTS.md` is untouched.
 
-## Release-prep verification: DSH 0.3, concurrency, grouped reorganize & workbench (2026-12-14, HEAD `1445a86`)
+## Host onion hardening, bundled 19-locale i18n & core/test refactor (2026-12-14, `0.4.0-beta.68` local batch)
+
+- Local batch on `feature/fix-68-host-i18n-refactor` (version `0.4.0-beta.68`; latest local release boundary `v0.4.0-beta.67`, 2026-12-14; latest remote published release `v0.4.0-beta.66`, 2026-11-16).
+- Local gates (all PASS on Windows, 2026-12-14):
+  - `npm run check:style`: **PASS** (**321 files**)
+  - `npm run check:core`: **224/224 PASS** (0 fail, 0 skip; zero import cycles, strict inward dependency direction, tightened `export { ... }` dead-export guard)
+  - `npm test` / `npm run check:coverage`: **2302/2302 PASS** (0 fail, 0 skip); coverage **95.98% lines / 90.82% branches / 92.33% functions** (thresholds 92/80/85)
+  - `npm run check:ui`: **97/97 PASS** (0 fail, 0 skip; includes live `SkillRepairCard`, `DocsCard`, and `FlatFallback` `locale-changed` re-render verification via `tests/support/dsh-primitives-stub.mjs` and `useSyncExternalStore` observation)
+  - `npm run build` & `npm run check:lib`: **PASS** (strict whole-directory `lib/` digest `e2e89ffbb29f`; single-file `lib/client.js` **2,015,470 B** on disk / SHA-256 `10D6012FDE93C96A83B04A23821B7519D705ABD37A0AE9C42818CDCCBCB62FCE`, zero `require.async`, 0 `lib/client.locale-*.js` files), `node --check lib/client.js` **PASS**
+  - `npm run check:release`: **PASS** (four version sources `0.4.0-beta.68`, `docs/release-notes/v0.4.0-beta.68.md` present, `.68` bundle stamp, **26/26** packaged paths)
+  - `node scripts/qa/check-bundled-audit.mjs`: **PASS** (`checked react-dom; threshold: high`)
+  - `npm pack --dry-run`: **PASS** (**278 files**, **1.4 MB** / **5.5 MB** unpacked, zero `lib/client.locale-*.js`); `git diff --check`: **PASS**
+  - Locales: **623 keys × 19 dictionaries**, all 19 packaged dictionaries synchronously bundled into `lib/client.js`, covered by `tests/client/plugin-locale.test.js` (zero-`require.async` lookup, DSH `0.3.0-rc.1` duplicate-locale registration fallback, `ctx.inject(['locale'])` late binding/reload, `<html lang>` `MutationObserver`, `REGION_SCRIPTS`, `workspace-toggle.setCopy`, `plugin.js` unmount/remount).
+- **Real-host & Playwright boundaries (truthful gaps)**:
+  - No automated Playwright suites (`test:isolated`, `test:ui-browser`, `test:organize-lifecycle`, `test:locale-pack`, `test:all-locales`) or real desktop acceptance runs have been executed on `0.4.0-beta.68` yet.
+  - Pending user desktop acceptance on **Official DeepSeek Harness `0.3.0-rc.1`** (install without `dsh-home-paths` peer warning, non-`zh`/`en` startup & live switching across sidebar / Settings / Workspace toggle / Organize) and **DSH NEXT `2.0.27-next`** (`0.3.0-rc.1` regression check). Latest real-host evidence remains `.67` below.
+
+## Release-prep verification: DSH 0.3, concurrency, grouped reorganize & workbench (2026-12-14, `0.4.0-beta.67` HEAD `1445a86`)
 
 - Verified code HEAD `1445a864a0ba46e6a689119c7a0e165643e5035d`
   (`feature/organize-batch-selection`, version `0.4.0-beta.67`, release-prep

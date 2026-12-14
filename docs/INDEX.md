@@ -6,8 +6,27 @@
 
 ## Maintainer documentation
 
-Use these for the current `0.4.0-beta.67` codebase (the smart-organize + DSH
-`0.3` adapter batch: `engines.dsh: >=0.2.0-rc.2 <0.4.0` via `dsh-0.2` and
+Use these for the current `0.4.0-beta.68` codebase (`feature/fix-68-host-i18n-refactor`
+— host onion hardening, bundled 19-locale single-file `lib/client.js`, and
+core/test refactoring; latest local release boundary: `v0.4.0-beta.67`,
+2026-12-14; latest remote published release: `v0.4.0-beta.66`, 2026-11-16).
+Highlights in `.68`: `peerDependencies["@deepseek-ai/dsh-home-paths"]` widened to
+`>=0.2.1-rc.2 <0.4.0` for Official DeepSeek Harness `0.3.0-rc.1`; pure `dsh-0.3`
+fence/projection, same-generation `fence`/`routeAuth` in `dsh-selector.js`,
+shared `serviceOf`/`HOST_DOCTOR_SERVICES`/`session-control.js`; all 19
+dictionaries (**623 keys × 19**) synchronously bundled into `lib/client.js`
+(zero `require.async`, 17 obsolete `lib/client.locale-*.js` removed) with
+adapter-pure `src/adapters/client-locale-port.js`, `ctx.inject(['locale'])`,
+conflict-safe registration, `<html lang>` `MutationObserver`, and live UI
+reactivity across Settings (`SkillRepairCard`/`DocsCard`), Workspace chrome, and
+`FlatFallback`; pure organize core extractions (`organize-prompt.js`,
+`organize-reply.js`, `organize-preview-model.js`, `organize-dialog-state.js`),
+shared `organize-pool.js`, and split client modules (`organize-draft-sync.js`,
+`organize-apply-guard.js`, `organize-dialog-setup.js`). See
+[release-notes/v0.4.0-beta.68.md](release-notes/v0.4.0-beta.68.md).
+
+Prior `.67` batch (`v0.4.0-beta.67`, 2026-12-14) delivered smart organize + the
+initial DSH `0.3` adapter (`engines.dsh: >=0.2.0-rc.2 <0.4.0` via `dsh-0.2` and
 `dsh-0.3` onion adapters; smart organize is **default off** and calls only the
 host `ctx.llm`; the host enumerates non-archived, non-subagent ungrouped
 sessions and opt-in active grouped sessions without reading a session log, runs
@@ -16,8 +35,7 @@ durable drafts and receipts, wide `920×700` dual-pane cascading tri-state tree
 workbench with zero-jump inline confirmation and live `inFlight` progress,
 applies through a single host guarded CAS preserving source containers and
 skipping keep-in-place no-ops, and supports strict Undo when the page holds the
-matching before snapshot; **623 keys × 19** dictionaries with 17 lazy locale
-chunks; **9** `/dsh-session-grove/organize/*` routes — `status`, `estimate`,
+matching before snapshot; **9** `/dsh-session-grove/organize/*` routes — `status`, `estimate`,
 `plan`, `apply`, `cancel`, `run/start`, `run/status`, `run/result`, `run/draft`
 — with no `/organize/signal`; `DOC_VERSION` stays 1 and `docs/CONTRACTS.md` is
 untouched).
@@ -76,7 +94,8 @@ request, not a user run:
 - [I18N.md](I18N.md) — localized resources, resolution, aliases and language limits
 - [TEST-MATRIX.md](TEST-MATRIX.md) — **single source of truth** for tested surfaces, languages and evidence levels
 - [RELEASE.md](RELEASE.md) — release, install, update and verification
-- [TEST-RESULTS.md](TEST-RESULTS.md) — `.67` local batch (2026-12-14) plus historical `.65` / `.63` / `0.4.0-beta.13` snapshots (TEST-MATRIX is current status)
+- [TEST-RESULTS.md](TEST-RESULTS.md) — `.68` local batch (2026-12-14) plus historical `.67` / `.65` / `.63` / `0.4.0-beta.13` snapshots (TEST-MATRIX is current status)
+- [release-notes/v0.4.0-beta.68.md](release-notes/v0.4.0-beta.68.md) — current `.68` batch release notes
 - [MIGRATION-0.4.md](MIGRATION-0.4.md) — manual old-identity migration
 - [BACKLOG.md](BACKLOG.md) — deferred render/performance work
 

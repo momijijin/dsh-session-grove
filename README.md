@@ -15,11 +15,11 @@ A free-form grouping layer over the DSH Desktop workspace/session sidebar. Sessi
 
 The site covers installation and the 60-second start, groups, session assignment, profiles, search, header status, settings/AI control, data and backups, FAQ and per-version update notes. The same entry is linked from the first-run hint/card and from the plugin settings page.
 
-- Current release: **0.4.0-beta.67** (2026-12-14; previous release **0.4.0-beta.66**, 2026-11-16; before that **0.4.0-beta.65**, 2026-11-13)
-- DSH range: `>=0.2.0-rc.2 <0.4.0`; verified on community DSH Desktop Stable 2.0.18 (DSH `0.2.1-rc.2`), DSH Desktop 0.14.0 (`0.2.2-rc.1`), official DeepSeek Harness desktop 0.2.2.0 (`0.2.2-rc.1`), and **DSH NEXT 2.0.27-next** (`0.3.0-rc.1`, via the `dsh-0.3` adapter)
+- Current version: **0.4.0-beta.68** (2026-12-14 local batch; latest local release boundary **v0.4.0-beta.67**, 2026-12-14; latest remote published release **v0.4.0-beta.66**, 2026-11-16)
+- DSH range: `>=0.2.0-rc.2 <0.4.0` (`peerDependencies["@deepseek-ai/dsh-home-paths"]`: `>=0.2.1-rc.2 <0.4.0`); supports Official DeepSeek Harness `0.3.0-rc.1` and `DSH NEXT 2.0.27-next` (`0.3.0-rc.1`, via the `dsh-0.3` adapter), plus verified `0.2.x` hosts (community DSH Desktop Stable 2.0.18 / `0.2.1-rc.2`, DSH Desktop 0.14.0 / `0.2.2-rc.1`, official DeepSeek Harness desktop 0.2.2.0 / `0.2.2-rc.1`)
 - Not supported: community DSH Desktop Beta and unverified future breaking channels outside `>=0.2.0-rc.2 <0.4.0`
 - CI runs the Node-level gate on Ubuntu, Windows and macOS; the real DSH UI has been verified on Windows only
-- 19 UI dictionaries (623 keys, with 17 lazy locale chunks), following the host language; there is no plugin-level language switch
+- 19 UI dictionaries (623 keys), all synchronously bundled into single-file `lib/client.js` (zero `require.async`), following the host language live with no plugin-level language switch
 - MIT
 
 ## Install

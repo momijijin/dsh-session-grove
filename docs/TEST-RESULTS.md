@@ -1,6 +1,31 @@
-# 0.4.0-beta.67 本地测试结果（当前轮）
+# 0.4.0-beta.68 本地测试结果（当前轮）
 
-> `docs/TEST-MATRIX.md` 仍是当前可重复验证状态、语言覆盖与测试缺口的**真相源**；本文件记录 2026-12-14 `.67` 准备发版候选树（`feature/organize-batch-selection`，代码 HEAD `1445a86`）的实际执行结果，并保留 `2e5e870` 稳定化轮以及 `0.4.0-beta.65`、`0.4.0-beta.63` 与 `0.4.0-beta.13` 历史轮快照（见下文）。最新已发布 tag 仍为 `v0.4.0-beta.66`（2026-11-16）。
+> `docs/TEST-MATRIX.md` 仍是当前可重复验证状态、语言覆盖与测试缺口的**真相源**；本文件记录 2026-12-14 `.68` 本地开发批次（`feature/fix-68-host-i18n-refactor`，洋葱圈适配器加固 + 19 语种全量内嵌 + 纯核心/测试重构）的实际门禁结果，并保留 `.67`（`1445a86` 与 `2e5e870`）、`0.4.0-beta.65`、`0.4.0-beta.63` 与 `0.4.0-beta.13` 历史轮快照（见下文）。最新本地发布边界为 `v0.4.0-beta.67`（2026-12-14），最新远端已发布 tag 仍为 `v0.4.0-beta.66`（2026-11-16）。
+
+- 日期：2026-12-14
+- 版本：`0.4.0-beta.68`（本地开发批次，分支 `feature/fix-68-host-i18n-refactor`；最新本地 tag `v0.4.0-beta.67`，最新远端发布 `v0.4.0-beta.66`）
+- 兼容范围：`engines.dsh: >=0.2.0-rc.2 <0.4.0`，`peerDependencies["@deepseek-ai/dsh-home-paths"]: ">=0.2.1-rc.2 <0.4.0"`
+
+## 本轮自动门禁（`.68`，2026-12-14，本地 Windows）
+
+- `npm run check:style`：**PASS**（**321 files**）
+- `npm run check:core`：**224/224 PASS**（0 fail / 0 skip；0 import cycle，严格内向依赖方向，收紧 `export { ... }` 死导出守卫）
+- `npm test` / `npm run check:coverage`：**2302/2302 PASS**（0 fail / 0 skip），all files **95.98% lines / 90.82% branches / 92.33% functions**（门禁 92/80/85）
+- `npm run check:ui`：**97/97 PASS**（0 fail / 0 skip；含 `SkillRepairCard`、`DocsCard`、`FlatFallback` 的 `locale-changed` 实时重渲染验证）
+- `npm run build` & `npm run check:lib`：**PASS**（整目录 `lib/` 严格哈希 `e2e89ffbb29f`；单文件 `lib/client.js` 磁盘 **2,015,470 bytes**，SHA-256 `10D6012FDE93C96A83B04A23821B7519D705ABD37A0AE9C42818CDCCBCB62FCE`，零 `require.async`，已通过用户授权回收站清理全部 17 个废弃 `lib/client.locale-*.js`）
+- `node --check lib/client.js`：**PASS**
+- `npm run check:release`：**PASS**（四处版本 `0.4.0-beta.68` 一致、`docs/release-notes/v0.4.0-beta.68.md` 存在、bundle 带版本戳、打包路径 **26/26** 存在）
+- `node scripts/qa/check-bundled-audit.mjs`：**PASS**（`checked react-dom; threshold: high`）
+- `npm pack --dry-run`：**PASS**（**278 files**，**1.4 MB** 压缩 / **5.5 MB** 解包，零 `lib/client.locale-*.js`）
+- `git diff --check`：**PASS**（0 warnings）
+- locale：**623 keys × 19 dictionaries**，全部 19 套词典同步内嵌于 `lib/client.js`（零 `require.async`）。
+- 边界与待实测项（如实记录）：本批次未在真实桌面宿主上跑自动化 Playwright 套件（`test:isolated`、`test:ui-browser`、`test:organize-lifecycle`、`test:locale-pack`、`test:all-locales`）或真机验收，待用户在 **Official DeepSeek Harness `0.3.0-rc.1`** 与 **`DSH NEXT 2.0.27-next`** 桌面端完成实测验收。
+
+---
+
+## 0.4.0-beta.67 历史轮（2026-12-14，HEAD `1445a86`）
+
+> 以下保留 `.67` 准备发版候选树（`feature/organize-batch-selection`，代码 HEAD `1445a86`）实测记录。
 
 - 日期：2026-12-14
 - 版本：`0.4.0-beta.67`（准备发版候选树；最近已发布 `v0.4.0-beta.66`，2026-11-16）

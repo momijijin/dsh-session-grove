@@ -1,7 +1,7 @@
 export const DOC_VERSION = 1
 
 /** Plugin version shipped in this build (also stamped into diagnostics traces). */
-export const PLUGIN_VERSION = '0.4.0-beta.67'
+export const PLUGIN_VERSION = '0.4.0-beta.68'
 
 /**
  * Performance-capture build switch for the 0.4.0-beta.66 sidebar performance

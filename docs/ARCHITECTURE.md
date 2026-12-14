@@ -1,11 +1,11 @@
 # 架构：纯函数核心 + DSH 适配器
 
-当前实现：**0.4.0-beta.67**（2026-12-14；上一发布 `0.4.0-beta.66`，2026-11-16，GitHub Release + npm latest）<br>
-支持宿主：`@deepseek-ai/dsh` 0.2.1-rc.2 / 0.2.1-rc.5 / 0.2.2-rc.1 / 0.3.0-rc.1（`engines.dsh`: `>=0.2.0-rc.2 <0.4.0`）<br>
-壳验证范围：2026-12-14 release-prep 验证（代码 HEAD `1445a86`，code-evidence 包 1,394,860 B / 284 files / SHA-256 `69879A7A…`）已完成用户真实桌面验收（`DSH NEXT 2.0.27-next` / `@deepseek-ai/dsh 0.3.0-rc.1`，实测 103 与 187 会话 / 24 批并发深度整理、Apply、已分组级联树宽屏工作台及非中英多语言切换）；更早的 `2e5e870` 官方 DeepSeek Harness 桌面版 0.2.2.0（`0.2.2-rc.1`，agent 隔离运行）`test:isolated`（narrow matrix 30/30）与 `test:ui-browser` PASS、以及社区版历史证据见 [TEST-MATRIX.md](TEST-MATRIX.md)。<br>
-明确不支持：未经适配的旧版 Beta 壳或 `@deepseek-ai/dsh >=0.4.0`（`DSH NEXT 2.0.27-next` / `0.3.0-rc.1` 已由 `dsh-0.3` 适配器支持，见 [COMPATIBILITY.md](COMPATIBILITY.md)）<br>
-分发状态：`.60` 已上架 dshmarket；GitHub Release 附件与本地 beta tarball 仅维护者/调试路径。`.62` 是更早的发布版本（分组归档 + 双三态 + 结构锁）；`.63` 已发布（2026-11-12，首次引导漏斗 + 就地提示 + 文档站点入口），README 已瘦身为入口页；`.64` 已发布（2026-11-12，浮层统一策略）；`.65` 已发布（2026-11-13，对话框键盘时序修复 + 菜单滚动稳定性（S7）+ 架构债清理）；`.66` 已发布（2026-11-16，侧栏性能批次）。<br>
-测试基线（`.67`，2026-12-14，代码 HEAD `1445a86`）：**2249/2249** unit/contract、**96/96** UI runtime、**623 keys × 19** dictionaries（含 17 个 lazy locale chunk），coverage **95.67% lines / 90.17% branches / 91.79% functions**（阈值 92/80/85）；`check:style`（303 files）、`check:lib`（`4ae08df9e0aa`）、`check:release`（26/26 paths）与 `check-bundled-audit.mjs`（`react-dom`，threshold `high`）全绿；较早 `2e5e870` 基线（含 loopback Chromium `test:organize-lifecycle` 47/47 PASS 与 official 0.2.2.0 隔离宿主）及历史社区宿主实录详见 [TEST-MATRIX.md](TEST-MATRIX.md)。
+当前实现：**0.4.0-beta.68**（2026-12-14 本地批次；最新本地发布边界 `v0.4.0-beta.67`，2026-12-14；最新远端已发布 `v0.4.0-beta.66`，2026-11-16，GitHub Release + npm latest）<br>
+支持宿主：`@deepseek-ai/dsh` 0.2.1-rc.2 / 0.2.1-rc.5 / 0.2.2-rc.1 / 0.3.0-rc.1（`engines.dsh`: `>=0.2.0-rc.2 <0.4.0`，`peerDependencies["@deepseek-ai/dsh-home-paths"]`: `>=0.2.1-rc.2 <0.4.0`）<br>
+壳验证范围：`.68` 本地门禁已全绿，待用户在官方 DeepSeek Harness `0.3.0-rc.1` 与 `DSH NEXT 2.0.27-next` 桌面端完成实测验收；上一批次 `.67`（2026-12-14，代码 HEAD `1445a86`）的 `DSH NEXT 2.0.27-next` 真机验收与 `2e5e870` 官方 0.2.2.0 隔离宿主证据及社区版历史证据见 [TEST-MATRIX.md](TEST-MATRIX.md)。<br>
+明确不支持：未经适配的旧版 Beta 壳或 `@deepseek-ai/dsh >=0.4.0`（官方 DeepSeek Harness `0.3.0-rc.1` 与 `DSH NEXT 2.0.27-next` 已由纯化后的 `dsh-0.3` 适配器支持，见 [COMPATIBILITY.md](COMPATIBILITY.md)）<br>
+分发状态：`.60` 已上架 dshmarket；GitHub Release 附件与本地 beta tarball 仅维护者/调试路径。`.62` 是更早的发布版本（分组归档 + 双三态 + 结构锁）；`.63` 已发布（2026-11-12，首次引导漏斗 + 就地提示 + 文档站点入口），README 已瘦身为入口页；`.64` 已发布（2026-11-12，浮层统一策略）；`.65` 已发布（2026-11-13，对话框键盘时序修复 + 菜单滚动稳定性（S7）+ 架构债清理）；`.66` 已发布（2026-11-16，侧栏性能批次）；`.67` 为本地发布边界（2026-12-14，智能整理 + 初始 `dsh-0.3` 适配器）。<br>
+测试基线（`.68`，2026-12-14，本地 Windows）：**2302/2302** unit/contract（含 **224/224** `check:core`）、**97/97** UI runtime、**623 keys × 19** dictionaries（全部 19 语种同步内嵌于单文件 `lib/client.js`，零 `require.async`，0 废弃分片），coverage **95.98% lines / 90.82% branches / 92.33% functions**（阈值 92/80/85）；`check:style`（321 files）、`check:lib`（`e2e89ffbb29f`）、`check:release`（26/26 paths）、`check-bundled-audit.mjs`（`react-dom`，threshold `high`）与 `npm pack --dry-run`（278 files）全绿；历史宿主实录详见 [TEST-MATRIX.md](TEST-MATRIX.md)。
 
 插件按洋葱圈分层，宿主升级时只改外圈。
 
@@ -93,7 +93,7 @@ Host（`src/host/organize-*`）：
 
 - `organize-enumerator.js`：能力探测 + 候选枚举。只做一次 `sessionQuery.listSessions()` 加内存/projection 读取（live：`sessionProjections.snapshot`/`stateOf`、`sessionTitle.get`、`session.seq`；冷：`sessionProjectionCache.cachedSnapshot`/`cachedPredecessorTitle`、`sessionPersistence.stat`），**零日志 I/O**——不调用 `readTitleSnapshots`/`readSession`/`open().read()`。`llm` 四层探测（`get('llm')` → `listProviders()` → `agentDefaultModel.currentSelection()` → `listModels(provider)`）与 `sessionQuery`/`sessionProjectionCache`/`sessionProjections`/`agents`/`workspaceRegistry` 缺失时 fail-closed（`no-llm`/`no-query`/`no-cache`/`no-projections`/`no-agent`/`no-registry`），不把归档会话当候选，也不把“能力缺失”显示成“0 个候选”。
 - `organize-models.js`：借用宿主原生模型目录，只返回可路由模型和各自的思考档位；整理选项不写回会话或全局设置。
-- `organize-llm.js` / `organize-budget.js` / `organize-limits.js`：唯一的模型调用边界，只走宿主 `ctx.llm.prepareCall` → `stream`。估算、发送、单批上限与超时缩放结合所选模型的原生窗口/最大输出元数据与宿主 `tokenMeter.estimateMessage`；`defaultMaxTokens` 是默认基线，不是硬上限。缺少可校验元数据或最小请求仍超限时不发送，不静默换模型或档位。`promptGroups` 附带通用层级拓扑提示（`depth`/`childCount`/`sessionCount`），深度摘要提取客观 `stage` 以维持既有父/子分组结构。快速批、深度摘要与深度聚类均支持用户可配多路并发（`1–8`，UI 默认 `3`），运行快照上报实时 `inFlight` 与微阶段（摘要/分组并发/统一合并预览）。不压缩真实会话、不丢候选；计量是估算，不是供应商实际计费；首条消息与摘要只进宿主提示词，不发给浏览器。
+- `organize-llm.js`（1,074 行）/ `organize-pool.js`（145 行）/ `organize-budget.js` / `organize-limits.js`：唯一的模型调用边界，只走宿主 `ctx.llm.prepareCall` → `stream`。`.68` 将纯提示词/归并逻辑抽入 `src/core/organize-prompt.js`，将纯 JSON 提取/回复解析/用量归并与错误分类抽入 `src/core/organize-reply.js`，并将快速批、深度摘要与深度聚类的三套重复并发池收敛为共享可取消工作池 `src/host/organize-pool.js`（供 `organize-llm.js` 与 `organize-service.js` 共用）。估算、发送、单批上限与超时缩放结合所选模型的原生窗口/最大输出元数据与宿主 `tokenMeter.estimateMessage`；`defaultMaxTokens` 是默认基线，不是硬上限。缺少可校验元数据或最小请求仍超限时不发送，不静默换模型或档位。`promptGroups` 附带通用层级拓扑提示（`depth`/`childCount`/`sessionCount`），深度摘要提取客观 `stage` 以维持既有父/子分组结构。快速批、深度摘要与深度聚类均支持用户可配多路并发（`1–8`，UI 默认 `3`），运行快照上报实时 `inFlight` 与微阶段（摘要/分组并发/统一合并预览）。不压缩真实会话、不丢候选；计量是估算，不是供应商实际计费；首条消息与摘要只进宿主提示词，不发给浏览器。
 - 宿主每个存储身份只有一个执行或待处理槽。快速和深度均在估算后由用户确认。估算票据有效期 15 分钟，启动先保存最小接纳记录再返回 202。同一票据不会重复调用模型。关闭或取消时，已经派发的调用用量仍可结算。
 - 新任务落盘接纳后，宿主在状态快照中附同一次接纳的 `acceptedAt`。运行界面据此显示接纳后的耗时，刷新或在另一窗口观察同一任务时沿用相同起点。宿主报告运行失败时，界面以失败快照上的更新时间冻结该次耗时。
 - 生成完成后，宿主通过原子替换保存结构化建议、草稿版本和应用所需的候选基线。预览可跨宿主重启恢复，完整退出时未确认保存的编辑可能尚未落盘。应用成功或用户确认放弃后，宿主释放待处理槽。记录仅含恢复需要的字段，不含会话正文、提示词、模型摘要或自由文本理由。恢复中的任务需显式重启，已经完成的预览直接打开。
@@ -115,9 +115,11 @@ Client（`src/client/organize-*`）：
 - `organize-preview.js`：预览支持勾选/待决定、改目标/改名/换父/合并/跳过；另一个窗口可只读观察。
 - `organize-lock.js`：`localStorage` 编辑锁，5 秒心跳、60 秒过期、token 匹配释放；它不是宿主执行锁，不决定任务是否继续。
 - `organize-undo.js`：只保留一个内存快照（`beforeDoc/beforeRevision/afterRevision`），严格可用条件（同 profile、无乐观写、revision 与 ready 匹配）；结果页和菜单共享单飞撤销，经同一严格提交入口恢复整份 doc。准备新任务时仍保留上一轮撤销。页面能凭应用回执匹配自身保存的前置快照时才提供撤销。updater 在排队结束后重验快照身份、profile ID 和 epoch。仅权威成功且通过 revision 与内容校验才显示已撤销，回复不明时提醒检查分组并锁住该快照的再次提交。
+- `organize-run.js`（1,737 行）+ `organize-draft-sync.js`（509 行）+ `organize-apply-guard.js`（945 行）：`.68` 将草稿 CAS 保存/防抖/冲突/重试协调整理至 `organize-draft-sync.js`，将跨窗口接纳/提交守卫与 Apply 结算规则整理至 `organize-apply-guard.js`，并将纯预览建模/编辑变换抽入 `src/core/organize-preview-model.js`；外部 `createOrganizeRun` 契约不变。
+- `organize-dialog.js`（847 行）+ `organize-dialog-setup.js`（499 行）：`.68` 将纯弹窗阶段/进度/汇总数据描述符抽入 `src/core/organize-dialog-state.js`，并将配置与确认子视图（`ModelField`、`CandidateFields`、`SetupFields`、`LogicField`、`ConfirmingBody`）抽入 `organize-dialog-setup.js`；外部 `OrganizeDialog` 契约不变。
 - 入口：`profile-switcher.js` 在 profile 列表之后、footer 之前插入分割线与「智能整理…/撤销上次整理」两行；图标用现有 `bulb`/`restore` 16px 字形；设置卡在 `skill-repair.js` 的 `CONFIG_FIELDS` 新增 `organize` 一行。
 
-纯逻辑在 `src/core/organize-plan.js`、`organize-candidates.js`、`organize-estimate.js`、`organize-reconcile.js`、`organize-apply.js`、`organize-lock.js`、`organize-limits.js`、`organize-tree.js`，不依赖 React/DSH/DOM。
+纯逻辑在 `src/core/organize-plan.js`、`organize-candidates.js`、`organize-estimate.js`、`organize-reconcile.js`、`organize-apply.js`、`organize-lock.js`、`organize-limits.js`、`organize-tree.js`（含 `findNodeInTree`）、`organize-prompt.js`、`organize-reply.js`、`organize-preview-model.js`、`organize-dialog-state.js`，全部零 React/DSH/DOM/Node 依赖。
 
 ## 分组归档与子树冻结（0.4.0-beta.62）
 
@@ -201,15 +203,16 @@ Host 权威守卫：
 
 ## 客户端 i18n 分层
 
-`src/client/locale.js` 只是兼容 facade。运行时 i18n 拆为六个模块，另有 1 个 build-only chunk 加载器：
+`src/client/locale.js` 只是兼容 facade。运行时 i18n 拆为六个模块，另有 1 个向后兼容垫片与 1 个纯适配器端口：
 
-- `src/client/i18n/resources.js`：唯一 import `locale/*.json` 的模块，导出字典注册表与 `FALLBACK_LANGUAGE`
-- `src/client/i18n/locale-id.js`：基础语言归一化、Host snapshot / `<html lang>` / navigator 解析
+- `src/client/i18n/resources.js`：唯一 import `locale/*.json` 的模块，导出全部 19 套字典注册表与 `FALLBACK_LANGUAGE`（构建时直接同步打包进单文件 `lib/client.js`，不再拆出分片）
+- `src/client/i18n/locale-id.js`：基础语言归一化（修复 `REGION_SCRIPTS` 的 `parts.slice(1)` 区域码查找）、Host snapshot（支持字符串与 `{ active, id, locale, language, current }`）/ `<html lang>` / navigator 解析
 - `src/client/i18n/message-format.js`：CLDR 类别选择、`{placeholder}` 插值、英文兜底
 - `src/client/i18n/translator.js`：字典选择与 `createTranslator`
 - `src/client/i18n/direction.js`：RTL 检测（基础语言 + `Intl.Locale` textInfo）
 - `src/client/i18n/date-format.js`：`Intl.DateTimeFormat` 绝对时间格式化（UI 通过 runtime bridge 调用）
-- `src/client/i18n/resources-lazy.js`（build-only，不计入上述六个运行时模块）：构建期 en/zh 子集与 17 个字典 chunk 加载器
+- `src/client/i18n/resources-lazy.js`（最小向后兼容垫片）：透传 `./resources.js`，导出 `needsLazyDictionary = () => false` 与 `loadLazyDictionary = () => Promise.resolve(null)`
+- `src/adapters/client-locale-port.js`（纯适配器端口，零 `src/client/*` 依赖）：统一封装宿主 `locale` 服务发现、`ctx.inject(['locale'])` 延迟绑定与重载、快照读取、变更订阅，以及“先注销旧注册句柄 + 批量失败自动降级逐语种注册”的冲突安全注册
 
 以下其余客户端模块不属于 i18n 分层：
 
@@ -217,7 +220,7 @@ Host 权威守卫：
 - `src/client/groups-view-state.js`：framework session/workspace/status hooks 与可见树（纯数据适配）
 - `src/client/groups-view-search.js`：搜索 reveal/highlight 的 DOM 控制器与 timer 生命周期
 - `src/client/command-runtime.js`：非 React 命令/Toast bridge（dispatch 与 toast）
-- `scripts/build-client.mjs`：主 bundle + `lib/client.locale-*.js` 懒加载 chunk 生成
+- `scripts/build-client.mjs`：单文件 `lib/client.js` 构建（同步内嵌全部 19 套词典，零 `require.async`）
 - `src/client/groups-view-menu-handlers.js`：菜单锚点/上下文菜单/导航命令；`menuSourceRow` 与 `scrollAffectsMenu`（S7，React-free，供 `MenuPopover` 判定 scroll 是否移动锚点）
 - `src/client/groups-view-dialog-handlers.js`：新建/重命名/移动/删除/归档/fork 等 dialog 命令
 - `src/client/profile-switcher.js`：配置 chevron/popover 与 recovery strip
@@ -293,10 +296,14 @@ Host 权威守卫：
 - `src/adapters/client-runtime.js`
   - `installClientRuntime` / `clientRuntime`
   - 由 `plugin.js` 注入，React 组件只读取这个薄桥
-- `src/adapters/dsh-capabilities.js` + `dsh-0.2.js` + `dsh-0.3.js` + `dsh-selector.js`（0.2 / 0.3 双代洋葱圈）
-  - `dsh-capabilities` 只报告 service/slot 签名：基础 `HOST_REQUIRED`/`CLIENT_REQUIRED` 保持侧栏可挂载；`HOST_ORGANIZE_REQUIRED_0_2` / `HOST_ORGANIZE_REQUIRED_0_3` 与跨代 `HOST_ORGANIZE_REQUIRED` 单独报告智能整理依赖，缺失由 organize 路由 fail-closed，不拖垮分组功能
-  - `dsh-0.2`（`tested: 0.2.2-rc.1`）与 `dsh-0.3`（`tested: 0.3.0-rc.1`）封装双代 request fence / route auth / live & cold projection / live state / cold stat 端口；`src/host/*` 只通过 `dsh-selector.js` 导出的统一端口调用，不含版本/模式分支；`dsh-selector` 仍按精确版本选择，宿主不暴露版本时回退能力检测
-  - 0.2.2 的 `ctx.slots` 服务由 `dsh-client-ui-renderer` 提供，`dsh-client-ui-slots` 退为纯 core；插件 manifest 同时列出二者，宿主没有旧 `ui-slots` row 时跳过
+- `src/adapters/client-locale-port.js`（`.68` 新增，纯适配器）
+  - 统一封装客户端宿主 `locale` 服务发现、`ctx.inject(['locale'])` 响应式绑定/重载、快照读取、变更订阅与冲突安全字典注册，避免 `src/client/*` 直接碰触宿主 `locale` 服务细节
+- `src/adapters/dsh-capabilities.js` + `dsh-0.2.js` + `dsh-0.3.js` + `dsh-selector.js`（0.2 / 0.3 双代洋葱圈，`.68` 加固）
+  - `dsh-capabilities` 统一导出 `serviceOf`、`HOST_DOCTOR_SERVICES` 与共享 `readColdStatWith`，`requestFenceAvailable` 与 `checkHostFence` 严格同口径（`connectionRequestRejection || webServerAuthorize`）；`HOST_ORGANIZE_REQUIRED_0_2` / `HOST_ORGANIZE_REQUIRED_0_3` 与跨代 `HOST_ORGANIZE_REQUIRED` 单独报告智能整理依赖
+  - `dsh-0.2`（`tested: 0.2.2-rc.1`）与纯化后的 `dsh-0.3`（`tested: 0.3.0-rc.1`，不再误要求 `connection`、不再混杂 0.2 `snapshot`/`stateOf` 回退）封装双代 request fence / route auth / live & cold projection / live state / cold stat 端口；`dsh-selector.js` 强制 `routeAuthFor` 与 `fenceAdapterOf` 同代一致并给出中性 fail-closed 诊断；`src/host/*` 只通过 `dsh-selector.js` 与 `serviceOf` 调用，不含版本/模式分支
+  - 0.2.2 及 0.3 的 `ctx.slots` 服务由 `dsh-client-ui-renderer` 提供，`dsh-client-ui-slots` 退为纯 core；插件 manifest 同时列出二者，宿主没有旧 `ui-slots` row 时跳过
+- `src/host/session-control.js`（`.68` 去重提取）
+  - 统一封装会话 inspect / rename / archive / unarchive 的宿主控制逻辑，由 `src/host/session-routes.js` 与 `src/host/tool.js` 共用，保留各自路由/工具的精确错误码与顺序契约
 - `src/client/dialog-geometry.js`
   - 只保留 geometry key、read/save/clear 与 localStorage 适配
 - `src/host/routes.js` + `src/index.js`
