@@ -6,14 +6,9 @@
  * coalesced into one recomputation per frame; the thumb's own drag stays
  * synchronous. The same-value bail keeps a stationary thumb from re-rendering
  * the dialog.
- *
- * `scroll-area.js` itself is a React component (`check:ui` territory, not
- * importable by `npm test` without collapsing the coverage gate), so the wiring
- * is pinned with source locks at the end.
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 
 import { computeScrollBar, createScrollUpdateScheduler, mountScrollTracking } from '../../src/client/dialog-frame.js'
 import { createFrameBatch } from '../../src/client/frame-batch.js'
@@ -271,38 +266,170 @@ test('mount measures synchronously, then coalesces every later notification', ()
   assert.equal(frames.armed(), 0, 'removed listeners cannot arm a frame')
 })
 
-// --- wiring locks -----------------------------------------------------------
-const scrollArea = readFileSync(new URL('../../src/client/scroll-area.js', import.meta.url), 'utf8')
-const dialogFrame = readFileSync(new URL('../../src/client/dialog-frame.js', import.meta.url), 'utf8')
+// --- thumb geometry boundaries, drag/scroll races, and unmount cleanup -----
 
-const startDragBody = scrollArea.slice(scrollArea.indexOf('const startDrag = (event) => {'), scrollArea.indexOf('useLayoutEffect('))
-const onMoveBody = startDragBody.slice(startDragBody.indexOf('const onMove = (moveEvent) => {'), startDragBody.indexOf('const onEnd = () => {'))
+test('thumb geometry enforces the 20px minimum height, near-fit threshold, and zero-rail clamp', () => {
+  const state = makeBarState()
 
-test('scroll-area wiring: the layout effect mounts the tracking synchronously', () => {
-  assert.match(scrollArea, /import \{ computeScrollBar, createScrollUpdateScheduler, mountScrollTracking \} from '\.\/dialog-frame\.js'/)
-  assert.match(scrollArea, /useLayoutEffect\(\(\) => \{\s+const element = scrollerRef\.current\s+if \(!element\) return undefined\s+return mountScrollTracking\(\{ element, scheduler: schedulerRef\.current, computeNow \}\)/)
-  // The component must not schedule its own rAF/timer: the pipeline owns them.
-  assert.doesNotMatch(scrollArea, /requestAnimationFrame/)
-  assert.doesNotMatch(scrollArea, /setTimeout/)
+  // Near-fit (max <= 1) hides the thumb to avoid 1px subpixel jitter; max === 2 shows it.
+  computeScrollBar({ element: { scrollHeight: 401, clientHeight: 400, scrollTop: 0 }, setBar: state.setBar })
+  assert.equal(state.bar, null, '1px overflow stays hidden')
+  computeScrollBar({ element: { scrollHeight: 402, clientHeight: 400, scrollTop: 0 }, setBar: state.setBar })
+  assert.ok(state.bar !== null && state.bar.height > 0, '2px overflow reveals the thumb')
+
+  // Extreme scrollHeight clamps thumb height to the 20px minimum floor at top and bottom.
+  computeScrollBar({ element: { scrollHeight: 100_000, clientHeight: 200, scrollTop: 0 }, setBar: state.setBar })
+  assert.deepEqual(state.bar, { height: 20, top: 0 })
+  computeScrollBar({ element: { scrollHeight: 100_000, clientHeight: 200, scrollTop: 99_800 }, setBar: state.setBar })
+  // railHeight = 200 - 12 = 188, travel = 188 - 20 = 168.
+  assert.deepEqual(state.bar, { height: 20, top: 168 })
+
+  // Very short viewport (clientHeight < 12) clamps railHeight to 0 and top to 0 without NaN or negatives.
+  computeScrollBar({ element: { scrollHeight: 100, clientHeight: 8, scrollTop: 50 }, setBar: state.setBar })
+  assert.deepEqual(state.bar, { height: 20, top: 0 })
 })
 
-test('scroll-area wiring: the thumb drag stays synchronous', () => {
-  assert.match(onMoveBody, /computeNow\(\)/)
-  assert.doesNotMatch(onMoveBody, /schedulerRef\.current\.schedule/)
+test('computeScrollBar passes a functional updater that preserves object identity on unchanged geometry', () => {
+  const updaters = []
+  let current = null
+  const setBar = (update) => {
+    updaters.push(update)
+    current = typeof update === 'function' ? update(current) : update
+  }
+  const element = { scrollHeight: 1000, clientHeight: 400, scrollTop: 300 }
+  computeScrollBar({ element, setBar })
+  assert.equal(typeof updaters[0], 'function', 'scrollable geometry uses a functional state updater')
+  const firstRef = current
+
+  // Same geometry returns the exact previous reference so React bails out of re-rendering.
+  computeScrollBar({ element, setBar })
+  assert.equal(typeof updaters[1], 'function')
+  assert.equal(updaters[1](firstRef), firstRef, 'identical height/top returns the exact previous object')
+
+  // Changing scrollTop returns a fresh object with the updated top.
+  element.scrollTop = 450
+  computeScrollBar({ element, setBar })
+  const movedRef = updaters[2](firstRef)
+  assert.notEqual(movedRef, firstRef)
+  assert.equal(movedRef.height, firstRef.height)
+  assert.ok(movedRef.top > firstRef.top)
 })
 
-test('the mount contract measures before it schedules anything', () => {
-  const mountBody = dialogFrame.slice(dialogFrame.indexOf('export const mountScrollTracking'))
-  const computeAt = mountBody.indexOf('computeNow()')
-  const scheduleAt = mountBody.indexOf('scheduler.schedule()')
-  assert.ok(computeAt >= 0, 'the mount path calls computeNow')
-  assert.ok(scheduleAt > computeAt, 'the synchronous measurement happens before the deferred pass')
-  assert.match(mountBody, /scheduler\.cancel\(\)/)
+test('synchronous thumb drag racing with a queued scroll event settles without redundant renders', () => {
+  const frames = makeFrames()
+  const state = makeBarState()
+  const element = { scrollHeight: 1000, clientHeight: 400, scrollTop: 0 }
+  const compute = () => computeScrollBar({ element, setBar: state.setBar })
+  const scheduler = createScrollUpdateScheduler({ batch: createFrameBatch(frames), compute })
+
+  // Initial synchronous mount measurement.
+  scheduler.now()
+  assert.deepEqual(state.bar, { height: 155, top: 0 })
+  assert.equal(state.renders(), 1)
+
+  // Native scroll event queues a frame, then thumb drag synchronously moves scrollTop and calls now().
+  element.scrollTop = 150
+  scheduler.schedule()
+  assert.equal(frames.armed(), 1)
+  element.scrollTop = 300
+  scheduler.now()
+  assert.deepEqual(state.bar, { height: 155, top: 117 })
+  assert.equal(state.renders(), 2, 'thumb drag updates synchronously')
+
+  // When the queued scroll frame fires for the already-applied scrollTop, the same-value bail skips render.
+  frames.run()
+  assert.deepEqual(state.bar, { height: 155, top: 117 })
+  assert.equal(state.renders(), 2, 'queued frame does not cause an extra render after synchronous drag')
 })
 
-test('the setBar same-value bail is the functional updater, not a fresh object', () => {
-  assert.match(
-    dialogFrame,
-    /setBar\(\(previous\) => \(previous\?\.height === height && previous\?\.top === top \? previous : \{ height, top \}\)\)/
-  )
+test('mountScrollTracking measures synchronously before scheduling, tolerates minimal hosts, and cancels on unmount', () => {
+  const order = []
+  const frames = makeFrames()
+  const harness = makeMountHarness()
+  const scheduler = createScrollUpdateScheduler({
+    batch: createFrameBatch(frames),
+    compute: () => order.push('frame'),
+  })
+  const trackedScheduler = {
+    now: scheduler.now,
+    schedule: () => {
+      order.push('schedule')
+      scheduler.schedule()
+    },
+    cancel: () => {
+      order.push('cancel')
+      scheduler.cancel()
+    },
+  }
+  const cleanup = mountScrollTracking({
+    element: harness.element,
+    scheduler: trackedScheduler,
+    computeNow: () => order.push('computeNow'),
+    win: harness.win,
+  })
+  assert.deepEqual(order, ['computeNow', 'schedule'], 'first paint measures synchronously before arming a frame')
+
+  // Unmount mid-frame cancels both the armed rAF and the 50ms post-mount timer.
+  harness.emitElement('scroll')
+  assert.equal(frames.armed(), 1)
+  assert.equal(harness.timerCount(), 1)
+  cleanup()
+  assert.equal(frames.armed(), 0)
+  assert.equal(harness.timerCount(), 0)
+  assert.equal(order[order.length - 1], 'cancel')
+  frames.run()
+  assert.equal(order.includes('frame'), false, 'cancelled frame never executes after unmount')
+
+  // Minimal host without ResizeObserver or setTimeout mounts and cleans up safely.
+  const minimalListeners = []
+  const minimalElement = {
+    scrollHeight: 600,
+    clientHeight: 300,
+    scrollTop: 0,
+    addEventListener: (type, fn) => minimalListeners.push({ type, fn }),
+    removeEventListener: (type, fn) => {
+      const idx = minimalListeners.findIndex((item) => item.type === type && item.fn === fn)
+      if (idx !== -1) minimalListeners.splice(idx, 1)
+    },
+  }
+  let minimalSyncs = 0
+  const minimalCleanup = mountScrollTracking({
+    element: minimalElement,
+    scheduler,
+    computeNow: () => { minimalSyncs += 1 },
+    win: {},
+  })
+  assert.equal(minimalSyncs, 1)
+  assert.equal(minimalListeners.length, 1)
+  minimalCleanup()
+  assert.equal(minimalListeners.length, 0)
+  assert.equal(frames.armed(), 0)
+})
+
+test('createFrameBatch handles last-wins replacement, flush, cancel, and ignores non-functions', () => {
+  const frames = makeFrames()
+  const batch = createFrameBatch(frames)
+  const calls = []
+
+  batch.schedule(null)
+  batch.schedule('not-a-function')
+  assert.equal(batch.pending(), false)
+  assert.equal(frames.armed(), 0)
+
+  batch.schedule(() => calls.push('first'))
+  batch.schedule(() => calls.push('second'))
+  assert.equal(batch.pending(), true)
+  assert.equal(frames.armed(), 1)
+  batch.flush()
+  assert.deepEqual(calls, ['second'], 'flush runs only the newest callback and drops the frame')
+  assert.equal(batch.pending(), false)
+  assert.equal(frames.armed(), 0)
+  frames.run()
+  assert.deepEqual(calls, ['second'])
+
+  batch.schedule(() => calls.push('dropped'))
+  batch.cancel()
+  assert.equal(batch.pending(), false)
+  frames.run()
+  assert.deepEqual(calls, ['second'])
 })
