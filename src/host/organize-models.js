@@ -1,4 +1,5 @@
 /** Model choices for one organize run, separate from the host's chat selection. */
+import { readLiveState } from '../adapters/dsh-selector.js'
 
 const list = (value) => Array.isArray(value) ? value : []
 const text = (value) => typeof value === 'string' && value !== ''
@@ -69,7 +70,7 @@ export const preferredOrganizeModel = (getService, catalog, currentSessionId) =>
   if (currentSessionId !== null) {
     try {
       const live = serviceOf(getService, 'sessions')?.get?.(currentSessionId)
-      if (live != null) current = selectionOf(serviceOf(getService, 'sessionProjections')?.stateOf?.(live, 'modelSelection')?.next)
+      if (live != null) current = selectionOf(readLiveState(getService, live, 'modelSelection')?.next)
     } catch {
       // An unavailable projection is equivalent to no per-session selection.
     }

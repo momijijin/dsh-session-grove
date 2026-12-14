@@ -210,7 +210,8 @@ export const apply = (ctx, config = {}) => {
     const probe = probeConnection(ctx)
     const liveHostCapabilities = detectHostCapabilities(ctx)
     const liveHostCompatibility = compatibilityReport(liveHostCapabilities, requiredHost)
-    const organizeCompatibility = compatibilityReport(liveHostCapabilities, HOST_ORGANIZE_REQUIRED)
+    const requiredOrganizeHost = selectedAdapter?.requiredOrganizeHost ?? HOST_ORGANIZE_REQUIRED
+    const organizeCompatibility = compatibilityReport(liveHostCapabilities, requiredOrganizeHost)
     let storageHealth
     try {
       storageHealth = await inspectStorageHealth(record.filePath)
@@ -240,7 +241,7 @@ export const apply = (ctx, config = {}) => {
         compatibility: liveHostCompatibility,
         startupCompatibility: hostCompatibility,
         organize: {
-          required: [...HOST_ORGANIZE_REQUIRED],
+          required: [...requiredOrganizeHost],
           compatibility: organizeCompatibility,
         },
         connection: probe.connection === undefined ? 'deferred' : 'present',

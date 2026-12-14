@@ -1,14 +1,18 @@
 /**
- * Versioned DSH adapter selector.
+ * Versioned DSH adapter selector and unified host ports.
  *
  * DSH does not currently expose a stable public runtime-version service to
- * plugins, so the normal path remains capability detection. This selector is
- * the extension point for a future release line: add a sibling adapter file,
- * register it here, and let the host pass an exact version when available.
+ * plugins, so the normal path remains capability detection. Version-specific
+ * host and client differences stay inside the sibling adapter modules, and
+ * `src/host/*` consumes only the unified port facades exported below.
  */
 import { DSH_0_2_ADAPTER } from './dsh-0.2.js'
+import { DSH_0_3_ADAPTER } from './dsh-0.3.js'
+import { serviceOf } from './dsh-capabilities.js'
 
-export const DSH_ADAPTERS = Object.freeze([DSH_0_2_ADAPTER])
+export const DSH_ADAPTERS = Object.freeze([DSH_0_2_ADAPTER, DSH_0_3_ADAPTER])
+
+const PROJECTION_ADAPTERS = Object.freeze([DSH_0_3_ADAPTER, DSH_0_2_ADAPTER])
 
 /**
  * Select an adapter by exact host version, or return null when the version is
@@ -34,4 +38,102 @@ export const resolveDshVersion = (ctx) => {
     }
   }
   return null
+}
+
+const fenceAdapterOf = (ctx) => DSH_ADAPTERS.find((adapter) => adapter.host.matchesFence(ctx)) ?? null
+
+const projectionAdapterOf = (getService) =>
+  PROJECTION_ADAPTERS.find((adapter) => adapter.host.matchesProjection(getService)) ?? null
+
+/**
+ * Probe the host's request-fence surface across supported DSH generations.
+ * 0.2 `connection.requestRejection` takes precedence when both shapes exist.
+ */
+export const probeHostFence = (ctx) => {
+  const connection = serviceOf(ctx, 'connection')
+  const requestRejection = typeof connection?.requestRejection === 'function'
+  const webServerAuthorize = typeof serviceOf(ctx, 'webServer')?.authorize === 'function'
+  const fetchRegister = typeof connection?.fetch?.register === 'function'
+  const adapter = fenceAdapterOf(ctx)
+  return {
+    connection,
+    requestRejection,
+    webServerAuthorize,
+    fetchRegister,
+    mode: adapter === null ? 'fail-closed' : adapter.host.fenceMode,
+  }
+}
+
+/**
+ * Apply the active DSH generation's request fence, failing closed with 503
+ * when no supported fence surface is available.
+ */
+export const checkHostFence = (ctx, req, peer) => {
+  const adapter = fenceAdapterOf(ctx)
+  if (adapter === null) {
+    return {
+      available: false,
+      allowed: false,
+      status: 503,
+      via: 'fail-closed',
+      reason: 'connection.requestRejection is unavailable',
+    }
+  }
+  return adapter.host.checkRequest(ctx, req, peer)
+}
+
+/**
+ * Build host-generation route registration auth fields (empty on DSH 0.2,
+ * `auth` policy on DSH 0.3 when `webServer.authorize` is present).
+ */
+export const routeAuthFor = (ctx, options) => {
+  const adapter = DSH_ADAPTERS.find((candidate) => candidate.host.matchesRouteAuth(ctx)) ?? null
+  return adapter === null ? {} : adapter.host.routeAuth(options)
+}
+
+/**
+ * Probe host projection services for auto-organize (`null` when available,
+ * `'no-cache'` or `'no-projections'` otherwise).
+ */
+export const probeProjectionHost = (getService) => {
+  const adapter = projectionAdapterOf(getService)
+  return adapter === null ? 'no-cache' : adapter.host.probeProjection(getService)
+}
+
+/** Read a live session projection snapshot across DSH 0.2 / 0.3. */
+export const readLiveProjection = (getService, liveSession, keys) => {
+  const adapter =
+    projectionAdapterOf(getService) ??
+    (typeof serviceOf(getService, 'sessionProjections')?.getProjections === 'function'
+      ? DSH_0_3_ADAPTER
+      : DSH_0_2_ADAPTER)
+  return adapter.host.readLiveProjection(getService, liveSession, keys)
+}
+
+/** Read a live host-only state cell (`titleInput`, `modelSelection`, etc.). */
+export const readLiveState = (getService, liveSession, key) => {
+  const adapter =
+    projectionAdapterOf(getService) ??
+    (typeof liveSession?.readonlyView === 'function' ? DSH_0_3_ADAPTER : DSH_0_2_ADAPTER)
+  return adapter.host.readLiveState(getService, liveSession, key)
+}
+
+/** Read a zero-I/O cold session projection snapshot across DSH 0.2 / 0.3. */
+export const readColdProjection = (getService, header, keys) => {
+  const adapter = projectionAdapterOf(getService) ?? DSH_0_2_ADAPTER
+  return adapter.host.readColdProjection(getService, header, keys)
+}
+
+/** Read a zero-I/O cold lower-format-version predecessor title. */
+export const readColdPredecessorTitle = (getService, header) => {
+  const adapter = projectionAdapterOf(getService) ?? DSH_0_2_ADAPTER
+  return adapter.host.readColdPredecessorTitle(getService, header)
+}
+
+/** Read cold persistence stat (sync on 0.2, async with `{ signal }` on 0.3). */
+export const readColdStat = (getService, sessionId, signal) => {
+  const adapter =
+    projectionAdapterOf(getService) ??
+    (typeof serviceOf(getService, 'webServer')?.authorize === 'function' ? DSH_0_3_ADAPTER : DSH_0_2_ADAPTER)
+  return adapter.host.readColdStat(getService, sessionId, signal)
 }

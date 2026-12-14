@@ -11,6 +11,7 @@ test('probeConnection reports requestRejection as the required production fence'
   assert.deepEqual(probeConnection(ctx), {
     connection,
     requestRejection: true,
+    webServerAuthorize: false,
     fetchRegister: true,
     mode: 'requestRejection',
   })
@@ -80,4 +81,72 @@ test('fenceRequest fails closed with 503 and never uses a weak loopback fallback
 
   const fetchOnly = makeContext({ connection: { fetch: { register: () => () => {} } } })
   assert.equal(fenceRequest(fetchOnly.ctx, makeRequest()).status, 503)
+})
+
+test('probeConnection and fenceRequest support DSH 0.3 webServer.authorize + admitted peer', () => {
+  const connection = {}
+  const webServer = { port: 4400, register() {}, authorize() {} }
+  const { ctx } = makeContext({ connection, webServer })
+  assert.deepEqual(probeConnection(ctx), {
+    connection,
+    requestRejection: false,
+    webServerAuthorize: true,
+    fetchRegister: false,
+    mode: 'webServerAuthorize',
+  })
+
+  // Missing connection stays fail-closed even when webServer.authorize exists.
+  const withoutConnection = makeContext({ webServer })
+  assert.equal(probeConnection(withoutConnection.ctx).mode, 'fail-closed')
+  assert.equal(probeConnection(withoutConnection.ctx).webServerAuthorize, true)
+  assert.equal(fenceRequest(withoutConnection.ctx, makeRequest(), { principal: { kind: 'owner' } }).status, 503)
+
+  // Missing or non-object peer fails closed with 503.
+  const noPeer = fenceRequest(ctx, makeRequest())
+  assert.equal(noPeer.available, false)
+  assert.equal(noPeer.allowed, false)
+  assert.equal(noPeer.status, 503)
+  assert.equal(noPeer.via, 'fail-closed')
+  assert.match(noPeer.clientMessage, /webServer\.authorize did not supply an admitted peer/)
+  assert.equal(fenceRequest(ctx, makeRequest(), null).status, 503)
+  assert.equal(fenceRequest(ctx, makeRequest(), 'invalid').status, 503)
+
+  // Aborted peer signal fails closed with 401.
+  assert.deepEqual(fenceRequest(ctx, makeRequest(), { signal: { aborted: true }, principal: { kind: 'owner' } }), {
+    available: true,
+    allowed: false,
+    status: 401,
+    via: 'webServer.authorize',
+    reason: 'admitted peer signal is aborted',
+  })
+
+  // Non-owner principal fails closed with 403.
+  assert.deepEqual(fenceRequest(ctx, makeRequest(), { principal: { kind: 'guest' } }), {
+    available: true,
+    allowed: false,
+    status: 403,
+    via: 'webServer.authorize',
+    reason: 'admitted peer principal is not owner',
+  })
+  assert.equal(fenceRequest(ctx, makeRequest(), { principal: null }).status, 403)
+
+  // Valid owner peer (or peer without principal) is allowed.
+  assert.deepEqual(fenceRequest(ctx, makeRequest(), { principal: { kind: 'owner' }, signal: { aborted: false } }), {
+    available: true,
+    allowed: true,
+    via: 'webServer.authorize',
+  })
+  assert.deepEqual(fenceRequest(ctx, makeRequest(), {}), {
+    available: true,
+    allowed: true,
+    via: 'webServer.authorize',
+  })
+
+  // 0.2 connection.requestRejection takes precedence when both shapes are present.
+  const hybrid = makeContext({
+    connection: { requestRejection: () => undefined },
+    webServer,
+  })
+  assert.equal(probeConnection(hybrid.ctx).mode, 'requestRejection')
+  assert.equal(fenceRequest(hybrid.ctx, makeRequest()).via, 'connection.requestRejection')
 })

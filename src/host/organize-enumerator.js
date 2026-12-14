@@ -1,17 +1,26 @@
 /**
  * Auto-organize candidate enumeration (spec §3.2).
  *
- * One `sessionQuery.listSessions()` call plus in-memory projection reads: live
- * rows use `sessionProjections.snapshot` / `stateOf` / `sessionTitle.get` and
- * `session.seq`; cold rows use `sessionProjectionCache.cachedSnapshot` /
- * `cachedPredecessorTitle` and `sessionPersistence.stat`. Session logs are
- * never read — `readTitleSnapshots`, `readSession` and `open().read()` are
- * deliberately absent (spec §1.2 / §3.2, test-pinned).
+ * One `sessionQuery.listSessions()` call plus in-memory projection reads via
+ * the versioned DSH adapter ports (`src/adapters/dsh-selector.js`): live rows
+ * read projections, live state cells, `sessionTitle.get` and `session.seq`;
+ * cold rows read cached projections, lower-format predecessor titles and
+ * persistence stats. Session logs are never read — `readTitleSnapshots`,
+ * `readSession` and `open().read()` are deliberately absent (spec §1.2 / §3.2,
+ * test-pinned).
  *
  * Capability probing is fail-closed: a missing service yields a stable reason
  * instead of an empty candidate list (never "0 candidates").
  */
 
+import {
+  probeProjectionHost,
+  readColdPredecessorTitle,
+  readColdProjection,
+  readColdStat,
+  readLiveProjection,
+  readLiveState,
+} from '../adapters/dsh-selector.js'
 import {
   classifyCandidate,
   deriveUpdatedAt,
@@ -53,14 +62,8 @@ export const probeOrganize = async (getService, { model: checkedModel } = {}) =>
   if (typeof query?.listSessions !== 'function') return unavailable('no-query')
   const sessions = serviceOf(getService, 'sessions')
   if (typeof sessions?.get !== 'function') return unavailable('no-query')
-  const cache = serviceOf(getService, 'sessionProjectionCache')
-  if (typeof cache?.cachedSnapshot !== 'function' || typeof cache?.cachedPredecessorTitle !== 'function') {
-    return unavailable('no-cache')
-  }
-  const projections = serviceOf(getService, 'sessionProjections')
-  if (typeof projections?.snapshot !== 'function' || typeof projections?.stateOf !== 'function') {
-    return unavailable('no-projections')
-  }
+  const projectionProblem = probeProjectionHost(getService)
+  if (projectionProblem !== null) return unavailable(projectionProblem)
   const agents = serviceOf(getService, 'agents')
   if (typeof agents?.get !== 'function') return unavailable('no-agent')
   const registry = serviceOf(getService, 'workspaceRegistry')
@@ -92,25 +95,9 @@ export const createOrganizeEnumerator = ({ profileManager, getService, readProfi
     return typeof projected === 'string' ? projected : null
   }
 
-  const predecessorTitleOf = (header) => {
-    try {
-      const predecessor = serviceOf(getService, 'sessionProjectionCache')?.cachedPredecessorTitle?.(header)
-      const title = predecessor?.values?.title
-      return typeof title === 'string' ? title : null
-    } catch {
-      return null
-    }
-  }
+  const predecessorTitleOf = (header) => readColdPredecessorTitle(getService, header)
 
-  const coldStatOf = (sessionId) => {
-    const persistence = serviceOf(getService, 'sessionPersistence')
-    if (typeof persistence?.stat !== 'function') return undefined
-    try {
-      return persistence.stat(sessionId) ?? undefined
-    } catch {
-      return undefined
-    }
-  }
+  const coldStatOf = (sessionId, signal) => readColdStat(getService, sessionId, signal)
 
   const liveSessionOf = (sessionId) => {
     try {
@@ -120,32 +107,15 @@ export const createOrganizeEnumerator = ({ profileManager, getService, readProfi
     }
   }
 
-  const liveProjectionOf = (liveSession) => {
-    try {
-      return serviceOf(getService, 'sessionProjections')?.snapshot?.(liveSession, PROJECTION_KEYS) ?? undefined
-    } catch {
-      // A live expand failure means "cannot tell", never "empty" (spec §3.2).
-      return undefined
-    }
-  }
+  const liveProjectionOf = (liveSession) => readLiveProjection(getService, liveSession, PROJECTION_KEYS)
 
-  const coldProjectionOf = (header) => {
-    try {
-      return serviceOf(getService, 'sessionProjectionCache')?.cachedSnapshot?.(header, PROJECTION_KEYS) ?? undefined
-    } catch {
-      return undefined
-    }
-  }
+  const coldProjectionOf = (header) => readColdProjection(getService, header, PROJECTION_KEYS)
 
   const firstTextOfRow = (liveSession, outlinePrompt) => {
-    let raw
-    if (liveSession !== null && liveSession !== undefined) {
-      try {
-        raw = serviceOf(getService, 'sessionProjections')?.stateOf?.(liveSession, 'titleInput')?.first?.text
-      } catch {
-        raw = undefined
-      }
-    }
+    const raw =
+      liveSession !== null && liveSession !== undefined
+        ? readLiveState(getService, liveSession, 'titleInput')?.first?.text
+        : undefined
     return firstTextOf({ live: liveSession !== null && liveSession !== undefined, rawFirstText: raw, outlinePrompt })
   }
 
@@ -272,7 +242,8 @@ export const createOrganizeEnumerator = ({ profileManager, getService, readProfi
       const isLive = live && liveSession !== null
       const projection = isLive ? liveProjectionOf(liveSession) : coldProjectionOf(header)
       const liveSnapshotFailed = isLive && projection === undefined
-      const stat = isLive ? undefined : coldStatOf(id)
+      const stat = isLive ? undefined : await coldStatOf(id, signal)
+      signal?.throwIfAborted()
       const title = isLive
         ? titleOf(liveSession, projection)
         : titleOf(null, projection) ?? predecessorTitleOf(header)

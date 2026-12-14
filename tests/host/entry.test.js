@@ -115,7 +115,7 @@ test('native control tool doctor reports live host compatibility, gates, storage
   assert.equal(report.ok, true)
   assert.equal(report.protocol, 1)
   assert.equal(typeof report.plugin.version, 'string')
-  assert.equal(report.plugin.supportedRange, '>=0.2.0-rc.2 <0.3.0')
+  assert.equal(report.plugin.supportedRange, '>=0.2.0-rc.2 <0.4.0')
   assert.equal(report.host.compatibility.supported, true)
   assert.equal(report.host.capabilities.webServerRegister, true)
   assert.equal(report.host.startupCapabilities.webServerRegister, true)

@@ -5,8 +5,11 @@ import {
   CLIENT_ORGANIZE_REQUIRED,
   CLIENT_REQUIRED,
   HOST_ORGANIZE_REQUIRED,
+  HOST_ORGANIZE_REQUIRED_0_2,
+  HOST_ORGANIZE_REQUIRED_0_3,
   HOST_REQUIRED,
   SUPPORTED_DSH_RANGE,
+  TESTED_DSH_0_3_VERSION,
   TESTED_DSH_VERSION,
   compatibilityReport,
   detectClientCapabilities,
@@ -132,7 +135,45 @@ test('0.2.2 client services and slot hooks are detected', () => {
   })
 })
 
-test('supported range mirrors the DSH 0.2 release line and records the audited 0.2.2 release', () => {
-  assert.equal(SUPPORTED_DSH_RANGE, '>=0.2.0-rc.2 <0.3.0')
+test('0.3.0-rc.1 host services are detected for fence and organize capabilities', () => {
+  const services = {
+    webServer: { register() {}, authorize() {} },
+    connection: {},
+    sessions: { get() {}, list() {} },
+    workspaceRegistry: { archivedSessionIds: [] },
+    sessionQuery: { listSessions() {} },
+    sessionPersistence: { stat() {} },
+    sessionProjections: { getProjections() {}, getProjectionsFromCache() {} },
+    agents: { get() {} },
+    llm: { prepareCall() {}, stream() {} },
+  }
+  const ctx = { get: (name) => services[name], inject() {} }
+  const capabilities = detectHostCapabilities(ctx)
+  assert.equal(capabilities.webServerAuthorize, true)
+  assert.equal(capabilities.connectionRequestRejection, false)
+  assert.equal(capabilities.requestFenceAvailable, true)
+  assert.equal(capabilities.sessionProjectionCacheSnapshot, false)
+  assert.equal(capabilities.sessionProjectionsSnapshot, false)
+  assert.equal(capabilities.sessionProjectionsGet, true)
+  assert.equal(capabilities.sessionProjectionsFromCache, true)
+  assert.equal(capabilities.liveProjectionAvailable, true)
+  assert.equal(capabilities.coldProjectionAvailable, true)
+  assert.deepEqual(compatibilityReport(capabilities, HOST_ORGANIZE_REQUIRED), {
+    supported: true,
+    missing: [],
+  })
+  assert.deepEqual(compatibilityReport(capabilities, HOST_ORGANIZE_REQUIRED_0_3), {
+    supported: true,
+    missing: [],
+  })
+  assert.deepEqual(compatibilityReport(capabilities, HOST_ORGANIZE_REQUIRED_0_2), {
+    supported: false,
+    missing: ['sessionProjectionCacheSnapshot', 'sessionProjectionsSnapshot'],
+  })
+})
+
+test('supported range spans DSH 0.2 and 0.3 release lines and records audited releases', () => {
+  assert.equal(SUPPORTED_DSH_RANGE, '>=0.2.0-rc.2 <0.4.0')
   assert.equal(TESTED_DSH_VERSION, '0.2.2-rc.1')
+  assert.equal(TESTED_DSH_0_3_VERSION, '0.3.0-rc.1')
 })

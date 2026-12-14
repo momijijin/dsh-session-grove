@@ -189,6 +189,7 @@ export const registerControlRoutes = (deps) => {
         }
       },
       `dsh-session-grove: GET ${CONTROL_DOCTOR_PATH}`,
+      { allowControlToken: true },
     )
 
     controlStatePath = register(
@@ -219,6 +220,7 @@ export const registerControlRoutes = (deps) => {
         }
       },
       `dsh-session-grove: GET ${CONTROL_STATE_PATH}`,
+      { allowControlToken: true },
     )
 
     controlCatalogPath = register(
@@ -235,6 +237,7 @@ export const registerControlRoutes = (deps) => {
         sendJson(res, 200, { ok: true, ...buildControlCatalog() })
       },
       `dsh-session-grove: GET ${CONTROL_CATALOG_PATH}`,
+      { allowControlToken: true },
     )
 
     controlResolvePath = register(
@@ -293,6 +296,7 @@ export const registerControlRoutes = (deps) => {
         }
       },
       `dsh-session-grove: POST ${CONTROL_RESOLVE_PATH}`,
+      { allowControlToken: true },
     )
 
     controlPlanPath = register(
@@ -351,6 +355,7 @@ export const registerControlRoutes = (deps) => {
         }
       },
       `dsh-session-grove: POST ${CONTROL_PLAN_PATH}`,
+      { allowControlToken: true },
     )
 
     controlApplyPath = register(
@@ -461,6 +466,7 @@ export const registerControlRoutes = (deps) => {
         }
       },
       `dsh-session-grove: POST ${CONTROL_APPLY_PATH}`,
+      { allowControlToken: true },
     )
   }
 

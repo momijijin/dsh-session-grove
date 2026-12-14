@@ -15,26 +15,38 @@
  */
 
 /** Release line this build is tested against; keep in sync with package.json. */
-export const SUPPORTED_DSH_RANGE = '>=0.2.0-rc.2 <0.3.0'
+export const SUPPORTED_DSH_RANGE = '>=0.2.0-rc.2 <0.4.0'
 
 /** Exact 0.2-line release this adapter was audited against. */
 export const TESTED_DSH_VERSION = '0.2.2-rc.1'
 
+/** Exact 0.3-line release this adapter was audited against. */
+export const TESTED_DSH_0_3_VERSION = '0.3.0-rc.1'
+
 const has = (value, key) => value !== null && typeof value === 'object' && typeof value[key] === 'function'
 
 /**
- * Read a Cordis service without triggering its "must inject first" guard.
- * `ctx.get` is safe for optional lookups; direct property access can throw.
+ * Read a Cordis service from a context or `getService` lookup without
+ * triggering its "must inject first" guard.
  */
-const serviceOf = (ctx, name) => {
+export const serviceOf = (source, name) => {
+  if (typeof source === 'function') {
+    try {
+      return source(name) ?? undefined
+    } catch {
+      return undefined
+    }
+  }
   try {
-    const value = ctx?.get?.(name)
-    if (value !== undefined) return value
+    if (typeof source?.get === 'function') {
+      const value = source.get(name)
+      if (value !== undefined && value !== null) return value
+    }
   } catch {
     /* optional service is not declared/injected */
   }
   try {
-    return ctx?.[name]
+    return source?.[name] ?? undefined
   } catch {
     return undefined
   }
@@ -44,16 +56,43 @@ const serviceOf = (ctx, name) => {
 export const HOST_REQUIRED = Object.freeze(['webServerRegister'])
 
 /**
- * Host capabilities used by the A-stage smart-organize feature. These are
- * reported separately from HOST_REQUIRED so a host can still render the free
+ * Historical DSH 0.2 organize host capabilities (consumed by DSH_0_2_ADAPTER).
+ */
+export const HOST_ORGANIZE_REQUIRED_0_2 = Object.freeze([
+  'llmStream',
+  'sessionQueryList',
+  'sessionProjectionCacheSnapshot',
+  'sessionProjectionsSnapshot',
+  'agentsGet',
+  'workspaceRegistryArchived',
+  'sessionsGet',
+])
+
+/**
+ * DSH 0.3 organize host capabilities (consumed by DSH_0_3_ADAPTER).
+ */
+export const HOST_ORGANIZE_REQUIRED_0_3 = Object.freeze([
+  'llmStream',
+  'sessionQueryList',
+  'sessionProjectionsFromCache',
+  'sessionProjectionsGet',
+  'agentsGet',
+  'workspaceRegistryArchived',
+  'sessionsGet',
+])
+
+/**
+ * Portable cross-generation host capabilities used by the A-stage
+ * smart-organize feature when the host does not declare a runtime version.
+ * Reported separately from HOST_REQUIRED so a host can still render the free
  * groups sidebar when the optional AI feature is unavailable; the organize
  * status route fails closed with the missing reason.
  */
 export const HOST_ORGANIZE_REQUIRED = Object.freeze([
   'llmStream',
   'sessionQueryList',
-  'sessionProjectionCacheSnapshot',
-  'sessionProjectionsSnapshot',
+  'coldProjectionAvailable',
+  'liveProjectionAvailable',
   'agentsGet',
   'workspaceRegistryArchived',
   'sessionsGet',
@@ -67,6 +106,8 @@ export const CLIENT_ORGANIZE_REQUIRED = Object.freeze(['slotsRegister', 'slotsIn
 
 /** Detect host-side signatures used by this build. */
 export const detectHostCapabilities = (ctx) => {
+  const webServer = serviceOf(ctx, 'webServer')
+  const connection = serviceOf(ctx, 'connection')
   const sessions = serviceOf(ctx, 'sessions')
   const workspaces = serviceOf(ctx, 'workspaces')
   const workspaceRegistry = serviceOf(ctx, 'workspaceRegistry')
@@ -77,8 +118,16 @@ export const detectHostCapabilities = (ctx) => {
   const sessionProjections = serviceOf(ctx, 'sessionProjections')
   const agents = serviceOf(ctx, 'agents')
   const llm = serviceOf(ctx, 'llm')
+  const webServerAuthorize = has(webServer, 'authorize')
+  const connectionRequestRejection = has(connection, 'requestRejection')
+  const sessionProjectionCacheSnapshot = has(sessionProjectionCache, 'cachedSnapshot')
+  const sessionProjectionCachePredecessor = has(sessionProjectionCache, 'cachedPredecessorTitle')
+  const sessionProjectionsSnapshot = has(sessionProjections, 'snapshot')
+  const sessionProjectionsGet = has(sessionProjections, 'getProjections')
+  const sessionProjectionsFromCache = has(sessionProjections, 'getProjectionsFromCache')
   return {
-    webServerRegister: has(serviceOf(ctx, 'webServer'), 'register'),
+    webServerRegister: has(webServer, 'register'),
+    webServerAuthorize,
     toolsRegister: has(serviceOf(ctx, 'tools'), 'register'),
     toolsInject: typeof ctx?.inject === 'function',
     sessionsService: sessions !== undefined,
@@ -97,17 +146,24 @@ export const detectHostCapabilities = (ctx) => {
     sessionPersistenceService: sessionPersistence !== undefined,
     sessionPersistenceStat: has(sessionPersistence, 'stat'),
     sessionProjectionCacheService: sessionProjectionCache !== undefined,
-    sessionProjectionCacheSnapshot: has(sessionProjectionCache, 'cachedSnapshot'),
-    sessionProjectionCachePredecessor: has(sessionProjectionCache, 'cachedPredecessorTitle'),
+    sessionProjectionCacheSnapshot,
+    sessionProjectionCachePredecessor,
     sessionProjectionsService: sessionProjections !== undefined,
-    sessionProjectionsSnapshot: has(sessionProjections, 'snapshot'),
+    sessionProjectionsSnapshot,
     sessionProjectionsState: has(sessionProjections, 'stateOf'),
+    sessionProjectionsGet,
+    sessionProjectionsFromCache,
+    liveProjectionAvailable: sessionProjectionsGet || sessionProjectionsSnapshot,
+    coldProjectionAvailable:
+      (sessionProjectionCacheSnapshot && sessionProjectionCachePredecessor) || sessionProjectionsFromCache,
     agentsService: agents !== undefined,
     agentsGet: has(agents, 'get'),
     llmService: llm !== undefined,
     llmPrepare: has(llm, 'prepareCall'),
     llmStream: has(llm, 'stream'),
-    connection: serviceOf(ctx, 'connection') !== undefined,
+    connection: connection !== undefined,
+    connectionRequestRejection,
+    requestFenceAvailable: connectionRequestRejection || (webServerAuthorize && connection !== undefined),
     configForms: serviceOf(ctx, 'configForms') !== undefined,
   }
 }

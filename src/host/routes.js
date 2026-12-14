@@ -35,7 +35,7 @@ import { projectOrganizeEvent } from './organize-run-diagnostics.js'
 import { registerProfileRoutes } from './profile-routes.js'
 import { storageIdentity } from './storage-identity.js'
 import { COMMIT_PATH, DEBUG_PATH, DIAGNOSTICS_PATH, LOAD_PATH, MAX_BODY_BYTES, MAX_CONTROL_BODY_BYTES, MAX_DIAGNOSTICS_BODY_BYTES, MAX_DIAGNOSTICS_FILE_BYTES, MAX_ORGANIZE_LOG_FILE_BYTES, MAX_PERF_BODY_BYTES, MAX_PERF_FILE_BYTES, ORGANIZE_LOG_FILE_NAME, PERF_PATH, SKILL_REPAIR_PATH, DEFAULT_PROFILE_ID } from './constants.js'
-import { fenceRequest, probeConnection } from './fence.js'
+import { fenceRequest, probeConnection, routeAuthFor } from './fence.js'
 import { logInfo, logWarn } from './log.js'
 import { createLegacyProfileManager, isProfileManager } from './legacy-profile-manager.js'
 
@@ -236,7 +236,7 @@ export const registerRoutes = (ctx, store, options = {}) => {
   const controlToken = typeof options.controlToken === 'string' && options.controlToken.length > 0 ? options.controlToken : null
   const hasControlToken = (req) => {
     if (controlToken === null) return false
-    const header = req.headers.authorization
+    const header = req?.headers?.authorization
     if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false
     const value = header.slice(7)
     const supplied = Buffer.from(value, 'utf8')
@@ -275,9 +275,11 @@ export const registerRoutes = (ctx, store, options = {}) => {
   // The composition's `connection` service may arrive through a sibling row
   // after this plugin activates, so the fence is resolved per request and the
   // winning mechanism is logged once for Gate 1 diagnostics.
+  const admittedPeers = new WeakMap()
   let fenceLogged = false
   const fenceDenied = (req, res) => {
-    const fence = fenceRequest(ctx, req)
+    const peer = req !== null && typeof req === 'object' ? admittedPeers.get(req) : undefined
+    const fence = fenceRequest(ctx, req, peer)
     if (!fenceLogged) {
       fenceLogged = true
       const probe = probeConnection(ctx)
@@ -285,7 +287,7 @@ export const registerRoutes = (ctx, store, options = {}) => {
         ctx,
         `[dsh-session-grove] request fence: ${fence.via} (mode=${probe.mode} requestRejection=${String(
           probe.requestRejection,
-        )} fetchRegister=${String(probe.fetchRegister)})${
+        )} webServerAuthorize=${String(probe.webServerAuthorize)} fetchRegister=${String(probe.fetchRegister)})${
           fence.allowed ? '' : `; first request rejected: ${String(fence.status)}`
         }`,
       )
@@ -295,7 +297,7 @@ export const registerRoutes = (ctx, store, options = {}) => {
       sendJson(res, 503, {
         ok: false,
         code: 'fence-unavailable',
-        message: 'connection.requestRejection is unavailable; refusing to serve group routes',
+        message: fence.clientMessage ?? 'connection.requestRejection is unavailable; refusing to serve group routes',
       })
       return true
     }
@@ -303,13 +305,26 @@ export const registerRoutes = (ctx, store, options = {}) => {
     return true
   }
 
-  const register = (path, handler, label) => {
+  const register = (path, handler, label, routeOptions = {}) => {
+    const authFields = routeAuthFor(ctx, {
+      allowControlToken: routeOptions.allowControlToken === true,
+      hasControlToken,
+    })
     ctx.effect(
       () =>
         ctx.webServer.register({
           kind: 'exact',
           path,
-          handler,
+          ...authFields,
+          handler: async (req, res, peer) => {
+            const trackPeer = peer !== undefined && req !== null && typeof req === 'object'
+            if (trackPeer) admittedPeers.set(req, peer)
+            try {
+              return await handler(req, res)
+            } finally {
+              if (trackPeer) admittedPeers.delete(req)
+            }
+          },
         }),
       label,
     )

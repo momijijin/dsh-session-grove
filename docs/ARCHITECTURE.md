@@ -1,7 +1,7 @@
 # 架构：纯函数核心 + DSH 适配器
 
 当前实现：**0.4.0-beta.67**（**本地批次，无 tag/Release**；最近发布 `0.4.0-beta.66`，2026-11-16，GitHub Release + npm latest）<br>
-支持宿主：`@deepseek-ai/dsh` 0.2.1-rc.2 / 0.2.1-rc.5 / 0.2.2-rc.1<br>
+支持宿主：`@deepseek-ai/dsh` 0.2.1-rc.2 / 0.2.1-rc.5 / 0.2.2-rc.1 / 0.3.0-rc.1（`engines.dsh`: `>=0.2.0-rc.2 <0.4.0`）<br>
 壳验证范围：2026-12-14 稳定化验证（代码 HEAD `2e5e870`，code-evidence 包 1,339,824 B / 282 files / SHA-256 `40DDE3D4…`）在官方 DeepSeek Harness 桌面版 0.2.2.0（`0.2.2-rc.1`，一次性隔离 home，agent 运行，非用户桌面验收）通过 `test:isolated`（narrow matrix 30/30）与 `test:ui-browser`；社区版 DSH Desktop 在本轮机器未安装，official 0.2.2.0 的 `test:locale-pack` / `test:all-locales` 受限于初始 `"Get started"` 欢迎遮罩，发版前仍需补跑新鲜的 locale 运行时扫描与用户桌面验收。更早的 `.67` 社区版隔离宿主记录（2026-11-17 / 2026-11-19 / 2026-11-28）及 `.65` / `.66` 历史证据见 [TEST-MATRIX.md](TEST-MATRIX.md)。<br>
 明确不支持：社区版 DSH Desktop Beta、社区版 DSH NEXT（`-next`）  
 分发状态：`.60` 已上架 dshmarket；GitHub Release 附件与本地 beta tarball 仅维护者/调试路径。`.62` 是更早的发布版本（分组归档 + 双三态 + 结构锁）；`.63` 已发布（2026-11-12，首次引导漏斗 + 就地提示 + 文档站点入口），README 已瘦身为入口页；`.64` 已发布（2026-11-12，浮层统一策略）；`.65` 已发布（2026-11-13，对话框键盘时序修复 + 菜单滚动稳定性（S7）+ 架构债清理）；`.66` 已发布（2026-11-16，侧栏性能批次）。<br>
@@ -37,8 +37,8 @@ src/index.js     Cordis host 入口
   - `core` 只能依赖 `core` / `shared`
   - `adapters` 只能依赖 `adapters` / `core` / `shared`
   - `client` 只能依赖 `client` / `core` / `shared` / `adapters`
-  - `host` 只能依赖 `host` / `core` / `shared`
-  - `src/index.js` 是 composition root，可依赖 `host` / `core` / `shared` / `adapters`；`adapters` 只承载 DSH 版本相关能力检测，不向上依赖 client/host。
+  - `host` 只能依赖 `host` / `core` / `shared` / `adapters`
+  - `src/index.js` 是 composition root，可依赖 `host` / `core` / `shared` / `adapters`；`adapters` 只承载 DSH 版本相关能力检测与双代 host 端口（且禁止导入 `node:*` 以保持浏览器 bundle 安全），不向上依赖 client/host。
 - `npm run check:core` 独立加载全部核心模块，不启动 DSH。
 
 ## 浮层统一策略（0.4.0-beta.64）
@@ -293,9 +293,9 @@ Host 权威守卫：
 - `src/adapters/client-runtime.js`
   - `installClientRuntime` / `clientRuntime`
   - 由 `plugin.js` 注入，React 组件只读取这个薄桥
-- `src/adapters/dsh-capabilities.js` + `dsh-0.2.js` + `dsh-selector.js`（0.2.2 洋葱圈）
-  - `dsh-capabilities` 只报告 service/slot 签名：基础 `HOST_REQUIRED`/`CLIENT_REQUIRED` 保持侧栏可挂载；`HOST_ORGANIZE_REQUIRED`/`CLIENT_ORGANIZE_REQUIRED` 单独报告智能整理依赖（`llm`、`sessionQuery`、投影缓存、`agents`、`workspaceRegistry.archivedSessionIds`、`sessions.get`、`slots.inject` 等），缺失由 organize 路由 fail-closed，不拖垮分组功能
-  - `dsh-0.2` 记录 `tested: 0.2.2-rc.1`；`dsh-selector` 仍按精确版本选择，宿主不暴露版本时回退能力检测
+- `src/adapters/dsh-capabilities.js` + `dsh-0.2.js` + `dsh-0.3.js` + `dsh-selector.js`（0.2 / 0.3 双代洋葱圈）
+  - `dsh-capabilities` 只报告 service/slot 签名：基础 `HOST_REQUIRED`/`CLIENT_REQUIRED` 保持侧栏可挂载；`HOST_ORGANIZE_REQUIRED_0_2` / `HOST_ORGANIZE_REQUIRED_0_3` 与跨代 `HOST_ORGANIZE_REQUIRED` 单独报告智能整理依赖，缺失由 organize 路由 fail-closed，不拖垮分组功能
+  - `dsh-0.2`（`tested: 0.2.2-rc.1`）与 `dsh-0.3`（`tested: 0.3.0-rc.1`）封装双代 request fence / route auth / live & cold projection / live state / cold stat 端口；`src/host/*` 只通过 `dsh-selector.js` 导出的统一端口调用，不含版本/模式分支；`dsh-selector` 仍按精确版本选择，宿主不暴露版本时回退能力检测
   - 0.2.2 的 `ctx.slots` 服务由 `dsh-client-ui-renderer` 提供，`dsh-client-ui-slots` 退为纯 core；插件 manifest 同时列出二者，宿主没有旧 `ui-slots` row 时跳过
 - `src/client/dialog-geometry.js`
   - 只保留 geometry key、read/save/clear 与 localStorage 适配
