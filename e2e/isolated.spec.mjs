@@ -1342,8 +1342,8 @@ try {
   }
 
   for (const cell of [
-    { width: 280, collapsed: 'true' },
-    { width: 300, collapsed: 'true' },
+    { width: 280, collapsed: 'false' },
+    { width: 300, collapsed: 'false' },
     { width: 360, collapsed: 'false' },
   ]) {
     const viewport = { width: 1440, height: 900 }
@@ -1352,11 +1352,12 @@ try {
       await prepareMatrixCell(page, cell.width, viewport)
       if (!(await requireExpandedGroupsView(key, cell.width))) return 'skip'
       await waitForChromeFlag(page, 'data-narrow', 'true')
-      // 0.14.0's 8px host inset leaves the 300px title box in the 42–50px
-      // collapse hysteresis band; it therefore keeps the expanded title. The
-      // 12px community host lands just below 42px and collapses it.
-      const expectedCollapsed = cell.width === 300 && hostInset <= 8 ? 'false' : cell.collapsed
-      await waitForChromeFlag(page, 'data-title-collapsed', expectedCollapsed)
+      // Since 0.4.0-beta.68 H5 compacted narrow-mode header controls (24px/22px
+      // buttons and hidden zero counters), both 280px and 300px leave enough
+      // room for the full single-line title even under the 16px host inset on
+      // Official 0.3.0-rc.2. Collapse still triggers at 264px (covered by Tier B
+      // 264 and Tier D re-expand 264 below).
+      await waitForChromeFlag(page, 'data-title-collapsed', cell.collapsed)
       console.log(`narrow chrome: ${key} ${JSON.stringify(await readChrome(page))}`)
     })
   }

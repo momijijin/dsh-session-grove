@@ -20,7 +20,8 @@
 
 .PARAMETER HostRoot
   Optional host installation directory. Defaults to community DSH Desktop;
-  pass the official DeepSeek Harness directory to run the same isolated A+.
+  pass the official DeepSeek Harness directory or DSH NEXT directory to run the
+  same isolated A+.
 #>
 param(
   [Parameter(Mandatory = $true)][string]$Tarball,
@@ -34,10 +35,18 @@ $ErrorActionPreference = 'Stop'
 $cliInAsar = $false
 
 if ($HostRoot -ne '') {
-  $desktop = Join-Path $HostRoot 'DeepSeek Harness.exe'
-  # Official builds keep the host CLI inside app.asar; Windows cannot path-test
-  # into an asar archive, but Electron can execute the virtual path.
-  $cli = Join-Path $HostRoot 'resources\app.asar\dsh\node_modules\@deepseek-ai\dsh-desktop-host\lib\cli.js'
+  $dshNextExe = Join-Path $HostRoot 'DSH NEXT.exe'
+  $dshNextAsar = Join-Path $HostRoot 'resources\app.asar'
+  if ((Test-Path -LiteralPath $dshNextExe) -and (Test-Path -LiteralPath $dshNextAsar)) {
+    $desktop = $dshNextExe
+    $cli = Join-Path $dshNextAsar 'node_modules\@deepseek-ai\dsh\lib\bin.js'
+    $cliInAsar = $true
+  } else {
+    $desktop = Join-Path $HostRoot 'DeepSeek Harness.exe'
+    # Official builds keep the host CLI inside app.asar; Windows cannot path-test
+    # into an asar archive, but Electron can execute the virtual path.
+    $cli = Join-Path $HostRoot 'resources\app.asar\dsh\node_modules\@deepseek-ai\dsh-desktop-host\lib\cli.js'
+  }
 } else {
   $desktop = Join-Path $env:LOCALAPPDATA 'Programs\DSH Desktop\DSH Desktop.exe'
   $cli = Join-Path $env:LOCALAPPDATA 'Programs\DSH Desktop\resources\app\lib\desktop-cli.js'
