@@ -303,7 +303,8 @@
   "config.detailsLabel": "{name} için ayrıntıları görüntüle",
   "meta": {
     "title": "Serbest Gruplar",
-    "description": "DSH Desktop kenar çubuğu için serbest biçimli bir gruplama katmanı: farklı çalışma alanlarındaki oturumları, resmî çalışma alanı üyeliklerini veya günlüklerini değiştirmeden aynı gruba atamanızı sağlar."
+    "description": "DSH Desktop kenar çubuğu için serbest biçimli bir gruplama katmanı: farklı çalışma alanlarındaki oturumları, resmî çalışma alanı üyeliklerini veya günlüklerini değiştirmeden aynı gruba atamanızı sağlar.",
+    "detail": "docs/readme/README.tr.md"
   },
   "toast.forked": "Oturum dallandırıldı ve kaynak gruba yerleştirildi",
   "toast.forkPlacementFailed": "Oturum dallandırıldı ancak kaynak gruba yerleştirilemedi",

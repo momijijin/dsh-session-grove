@@ -33,7 +33,7 @@ import { createWorkspaceChrome } from '../../src/client/plugin-workspace-chrome.
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
 const ALL_LANGUAGES = Object.keys(dictionaries)
-const FULL_KEY_COUNT = Object.keys(en).length
+const FULL_KEY_COUNT = Object.keys(dictionaries.en).length
 
 const walkJs = async (dir) => {
   const entries = await readdir(dir, { withFileTypes: true })
@@ -305,6 +305,8 @@ const loadBundledClient = async ({ warnings = [], doc = null } = {}) => {
 
 test('all 19 locales resolve synchronously with full dictionaries and zero require.async in lib/client.js', async (t) => {
   assert.equal(ALL_LANGUAGES.length, 19)
+  assert.equal('meta' in en, false, 'runtime en dictionary must omit meta')
+  assert.equal(Object.keys(en).length, FULL_KEY_COUNT)
   assert.ok(FULL_KEY_COUNT >= 623)
   const referenceKeys = Object.keys(en).sort()
 
@@ -312,6 +314,7 @@ test('all 19 locales resolve synchronously with full dictionaries and zero requi
     assert.equal(needsLazyDictionary(lang), false, `${lang} must not need lazy loading`)
     assert.equal(await loadLazyDictionary(lang), null, `${lang} lazy loader is a no-op`)
     const dict = dictionaryFor(lang)
+    assert.equal('meta' in dict, false, `${lang} runtime dictionary must omit meta`)
     assert.equal(Object.keys(dict).length, FULL_KEY_COUNT, `${lang} must have all ${FULL_KEY_COUNT} keys`)
     assert.deepEqual(Object.keys(dict).sort(), referenceKeys, `${lang} key set must match en`)
   }
@@ -350,12 +353,13 @@ test('all 19 locales resolve synchronously with full dictionaries and zero requi
     for (const dispose of disposers) dispose()
   })
 
-  // Every one of the 19 languages was synchronously registered with all 623 keys.
+  // Every one of the 19 languages was synchronously registered with all UI keys (meta stripped).
   assert.equal(hostLocale.store.size, 19)
   for (const lang of ALL_LANGUAGES) {
     const registered = hostLocale.store.get(`${LOCALE_NS}:${lang}`)
     assert.ok(registered, `bundle must synchronously register ${lang}`)
-    assert.equal(Object.keys(registered).length, FULL_KEY_COUNT, `bundled ${lang} must have all ${FULL_KEY_COUNT} keys`)
+    assert.equal('meta' in registered, false, `bundled ${lang} must omit meta`)
+    assert.equal(Object.keys(registered).length, FULL_KEY_COUNT, `bundled ${lang} must have all ${FULL_KEY_COUNT} UI keys`)
   }
 
   // Workspace toggle starts in Russian (not English fallback) and updates in place on language switch!

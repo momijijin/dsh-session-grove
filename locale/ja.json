@@ -303,7 +303,8 @@
   "config.detailsLabel": "{name} の詳細を表示",
   "meta": {
     "title": "フリーグループ",
-    "description": "DSH Desktop のサイドバーに重ねる自由なグループ分けのレイヤーです。ワークスペースの異なるセッションを、公式のワークスペース所属やログを変えずに同じグループにまとめられます。"
+    "description": "DSH Desktop のサイドバーに重ねる自由なグループ分けのレイヤーです。ワークスペースの異なるセッションを、公式のワークスペース所属やログを変えずに同じグループにまとめられます。",
+    "detail": "docs/readme/README.ja.md"
   },
   "toast.forked": "セッションを分岐し、元のグループに配置しました",
   "toast.forkPlacementFailed": "セッションは分岐しましたが、元のグループに配置できませんでした",

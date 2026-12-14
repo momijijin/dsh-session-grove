@@ -317,7 +317,8 @@
   "config.detailsLabel": "Pokaż szczegóły: {name}",
   "meta": {
     "title": "Wolne grupy",
-    "description": "Swobodna warstwa grupowania sesji w pasku bocznym DSH Desktop: sesje z różnych obszarów roboczych można przypisać do tej samej grupy bez zmiany ich oficjalnej przynależności do obszaru roboczego i bez modyfikowania dzienników."
+    "description": "Swobodna warstwa grupowania sesji w pasku bocznym DSH Desktop: sesje z różnych obszarów roboczych można przypisać do tej samej grupy bez zmiany ich oficjalnej przynależności do obszaru roboczego i bez modyfikowania dzienników.",
+    "detail": "docs/readme/README.pl.md"
   },
   "toast.forked": "Utworzono odgałęzienie sesji i umieszczono je w grupie źródłowej",
   "toast.forkPlacementFailed": "Utworzono odgałęzienie sesji, ale nie udało się umieścić go w grupie źródłowej",

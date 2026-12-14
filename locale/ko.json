@@ -303,7 +303,8 @@
   "config.detailsLabel": "{name} 자세히 보기",
   "meta": {
     "title": "프리 그룹",
-    "description": "DSH Desktop 사이드바에서 세션을 자유롭게 그룹으로 묶는 레이어입니다. 서로 다른 워크스페이스의 세션을 공식 워크스페이스 소속이나 로그를 바꾸지 않고 같은 그룹에 배정할 수 있습니다."
+    "description": "DSH Desktop 사이드바에서 세션을 자유롭게 그룹으로 묶는 레이어입니다. 서로 다른 워크스페이스의 세션을 공식 워크스페이스 소속이나 로그를 바꾸지 않고 같은 그룹에 배정할 수 있습니다.",
+    "detail": "docs/readme/README.ko.md"
   },
   "toast.forked": "세션을 분기해 원본 그룹에 배치했습니다",
   "toast.forkPlacementFailed": "세션은 분기했지만 원본 그룹에 배치하지 못했습니다",

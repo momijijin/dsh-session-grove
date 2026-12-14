@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "自由分組",
+    "description": "DSH Desktop 側邊欄上的自由分組層：可將不同工作區的工作階段歸入同一分組，而不改變其官方工作區歸屬或日誌。",
+    "detail": "docs/readme/README.zh-Hant.md"
+  }
+}

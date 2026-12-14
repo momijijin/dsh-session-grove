@@ -298,7 +298,8 @@
   "config.detailsLabel": "View details for {name}",
   "meta": {
     "title": "Free Groups",
-    "description": "A free-form grouping layer for the DSH Desktop sidebar: assign sessions from different workspaces to the same group without changing their official workspace membership or logs."
+    "description": "A free-form grouping layer for the DSH Desktop sidebar: assign sessions from different workspaces to the same group without changing their official workspace membership or logs.",
+    "detail": "README.md"
   },
   "toast.forked": "Session forked and placed in the source group",
   "toast.forkPlacementFailed": "Session forked, but could not be placed in the source group",

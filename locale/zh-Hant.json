@@ -303,7 +303,8 @@
   "config.detailsLabel": "檢視 {name} 的詳細說明",
   "meta": {
     "title": "自由分組",
-    "description": "DSH Desktop 側邊欄上的自由分組層：可將不同工作區的工作階段歸入同一分組，而不改變其官方工作區歸屬或日誌。"
+    "description": "DSH Desktop 側邊欄上的自由分組層：可將不同工作區的工作階段歸入同一分組，而不改變其官方工作區歸屬或日誌。",
+    "detail": "docs/readme/README.zh-Hant.md"
   },
   "toast.forked": "已建立分支工作階段，並放入來源分組",
   "toast.forkPlacementFailed": "已建立分支工作階段，但無法放入來源分組",

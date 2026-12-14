@@ -303,7 +303,8 @@
   "config.detailsLabel": "Lihat detail untuk {name}",
   "meta": {
     "title": "Grup Bebas",
-    "description": "Lapisan pengelompokan bebas untuk sidebar DSH Desktop: tetapkan sesi dari berbagai ruang kerja ke grup yang sama tanpa mengubah keanggotaan ruang kerja resmi atau lognya."
+    "description": "Lapisan pengelompokan bebas untuk sidebar DSH Desktop: tetapkan sesi dari berbagai ruang kerja ke grup yang sama tanpa mengubah keanggotaan ruang kerja resmi atau lognya.",
+    "detail": "docs/readme/README.id.md"
   },
   "toast.forked": "Sesi dicabangkan dan ditempatkan di grup asal",
   "toast.forkPlacementFailed": "Sesi dicabangkan, tetapi tidak dapat ditempatkan di grup asal",

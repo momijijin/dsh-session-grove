@@ -303,7 +303,8 @@
   "config.detailsLabel": "Ver detalhes de {name}",
   "meta": {
     "title": "Grupos livres",
-    "description": "Uma camada de agrupamento livre para a barra lateral do DSH Desktop: agrupe sessões de diferentes espaços de trabalho no mesmo grupo sem alterar a vinculação oficial ao espaço de trabalho nem os registros."
+    "description": "Uma camada de agrupamento livre para a barra lateral do DSH Desktop: agrupe sessões de diferentes espaços de trabalho no mesmo grupo sem alterar a vinculação oficial ao espaço de trabalho nem os registros.",
+    "detail": "docs/readme/README.pt.md"
   },
   "toast.forked": "Sessão bifurcada e posicionada no grupo de origem",
   "toast.forkPlacementFailed": "Sessão bifurcada, mas não foi possível posicioná-la no grupo de origem",

@@ -303,7 +303,8 @@
   "config.detailsLabel": "Visualizza i dettagli di {name}",
   "meta": {
     "title": "Gruppi liberi",
-    "description": "Un livello di raggruppamento libero per la barra laterale di DSH Desktop: consente di assegnare sessioni di spazi di lavoro diversi allo stesso gruppo senza modificarne l'appartenenza ufficiale allo spazio di lavoro né i log."
+    "description": "Un livello di raggruppamento libero per la barra laterale di DSH Desktop: consente di assegnare sessioni di spazi di lavoro diversi allo stesso gruppo senza modificarne l'appartenenza ufficiale allo spazio di lavoro né i log.",
+    "detail": "docs/readme/README.it.md"
   },
   "toast.forked": "Sessione diramata e inserita nel gruppo di origine",
   "toast.forkPlacementFailed": "Sessione diramata, ma non è stato possibile inserirla nel gruppo di origine",

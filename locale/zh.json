@@ -303,7 +303,8 @@
   "config.detailsLabel": "查看 {name} 的详细说明",
   "meta": {
     "title": "自由分组",
-    "description": "DSH Desktop 侧栏上的自由分组层：可把不同工作区的会话归入同一分组，不改变会话的官方工作区归属或日志。"
+    "description": "DSH Desktop 侧栏上的自由分组层：可把不同工作区的会话归入同一分组，不改变会话的官方工作区归属或日志。",
+    "detail": "README.zh.md"
   },
   "toast.forked": "已分叉会话并放入原分组",
   "toast.forkPlacementFailed": "已分叉会话，但未能放入原分组",

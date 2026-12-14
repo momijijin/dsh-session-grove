@@ -2,7 +2,28 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { dictionaries, en, ja, zh } from '../../src/client/locale.js'
+import {
+  ar,
+  de,
+  dictionaries,
+  en,
+  es,
+  fr,
+  hi,
+  id,
+  it,
+  ja,
+  ko,
+  nl,
+  pl,
+  pt,
+  ru,
+  th,
+  tr,
+  vi,
+  zh,
+  zhHant,
+} from '../../src/client/locale.js'
 
 const root = new URL('../..', import.meta.url).pathname.replace(/^\/(?:[A-Za-z]:)/, (match) => match.slice(1))
 const walk = (dir) =>
@@ -22,17 +43,21 @@ const literalKeys = () => {
 const placeholders = (value) => [...String(value).matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort()
 
 test('every packaged dictionary has the same keys, placeholders and no empty values', () => {
+  const namedExports = {
+    ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh, 'zh-Hant': zhHant,
+  }
+  assert.equal('meta' in en, false, 'runtime en dictionary must strip meta')
   const reference = Object.keys(en).sort()
   for (const [language, dictionary] of Object.entries(dictionaries)) {
+    assert.equal(namedExports[language], dictionary, `${language} named export must match dictionaries entry`)
+    assert.equal('meta' in dictionary, false, `${language} runtime dictionary must strip meta`)
+    const raw = JSON.parse(readFileSync(join(root, 'locale', `${language}.json`), 'utf8'))
+    for (const field of ['title', 'description', 'detail']) {
+      assert.equal(typeof raw.meta?.[field], 'string', `${language} raw locale meta.${field} must be a string`)
+      assert.notEqual(raw.meta[field].trim(), '', `${language} raw locale meta.${field} must not be empty`)
+    }
     assert.deepEqual(Object.keys(dictionary).sort(), reference, `${language} key set`)
     for (const key of reference) {
-      if (key === 'meta') {
-        for (const field of ['title', 'description']) {
-          assert.equal(typeof dictionary.meta?.[field], 'string', `${language} meta.${field} must be a string`)
-          assert.notEqual(dictionary.meta[field].trim(), '', `${language} meta.${field} must not be empty`)
-        }
-        continue
-      }
       const value = dictionary[key]
       const referenceValue = en[key]
       if (referenceValue !== null && typeof referenceValue === 'object') {
@@ -196,12 +221,21 @@ test('plugin manifest exposes localized title and description', () => {
   assert.equal(zh.title, '自由分组')
   assert.equal(en.title, 'Free Groups')
   assert.equal(ja.title, 'フリーグループ')
-  assert.equal(zh.meta.title, '自由分组')
-  assert.equal(en.meta.title, 'Free Groups')
-  assert.equal(ja.meta.title, 'フリーグループ')
-  assert.equal(typeof zh.meta.description, 'string')
-  assert.equal(typeof en.meta.description, 'string')
-  assert.equal(typeof ja.meta.description, 'string')
+  assert.equal('meta' in zh, false)
+  assert.equal('meta' in en, false)
+  assert.equal('meta' in ja, false)
+  const rawZh = JSON.parse(readFileSync(join(root, 'locale', 'zh.json'), 'utf8'))
+  const rawEn = JSON.parse(readFileSync(join(root, 'locale', 'en.json'), 'utf8'))
+  const rawJa = JSON.parse(readFileSync(join(root, 'locale', 'ja.json'), 'utf8'))
+  assert.equal(rawZh.meta.title, '自由分组')
+  assert.equal(rawEn.meta.title, 'Free Groups')
+  assert.equal(rawJa.meta.title, 'フリーグループ')
+  assert.equal(typeof rawZh.meta.description, 'string')
+  assert.equal(typeof rawEn.meta.description, 'string')
+  assert.equal(typeof rawJa.meta.description, 'string')
+  assert.equal(rawZh.meta.detail, 'README.zh.md')
+  assert.equal(rawEn.meta.detail, 'README.md')
+  assert.equal(rawJa.meta.detail, 'docs/readme/README.ja.md')
   assert.equal(pkg.icon, 'assets/icon-180.png')
   assert.equal(pkg.files.includes('assets/icon-180.png'), true)
   assert.equal(existsSync(join(root, 'assets', 'icon-180.png')), true)

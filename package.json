@@ -49,6 +49,7 @@
     "docs/BACKLOG.md",
     "docs/archive/README.md",
     "docs/adr",
+    "docs/readme",
     "docs/release-notes"
   ],
   "dsh": {

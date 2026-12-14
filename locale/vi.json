@@ -303,7 +303,8 @@
   "config.detailsLabel": "Xem chi tiết cho {name}",
   "meta": {
     "title": "Nhóm tự do",
-    "description": "Một lớp phân nhóm tự do cho thanh bên của DSH Desktop: gán phiên từ các không gian làm việc khác nhau vào cùng một nhóm mà không thay đổi không gian làm việc chính thức hay nhật ký của phiên."
+    "description": "Một lớp phân nhóm tự do cho thanh bên của DSH Desktop: gán phiên từ các không gian làm việc khác nhau vào cùng một nhóm mà không thay đổi không gian làm việc chính thức hay nhật ký của phiên.",
+    "detail": "docs/readme/README.vi.md"
   },
   "toast.forked": "Đã tách phiên và đặt vào nhóm nguồn",
   "toast.forkPlacementFailed": "Đã tách phiên nhưng không thể đặt vào nhóm nguồn",

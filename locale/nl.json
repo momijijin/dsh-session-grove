@@ -303,7 +303,8 @@
   "config.detailsLabel": "Details voor {name} bekijken",
   "meta": {
     "title": "Vrije groepen",
-    "description": "Een vrij indeelbare groeperingslaag voor de zijbalk van DSH Desktop: wijs sessies uit verschillende werkruimtes toe aan dezelfde groep zonder hun officiële werkruimtetoewijzing of logboeken te wijzigen."
+    "description": "Een vrij indeelbare groeperingslaag voor de zijbalk van DSH Desktop: wijs sessies uit verschillende werkruimtes toe aan dezelfde groep zonder hun officiële werkruimtetoewijzing of logboeken te wijzigen.",
+    "detail": "docs/readme/README.nl.md"
   },
   "toast.forked": "Sessie vertakt en in de brongroep geplaatst",
   "toast.forkPlacementFailed": "Sessie vertakt, maar kon niet in de brongroep worden geplaatst",

@@ -303,7 +303,8 @@
   "config.detailsLabel": "Details zu {name} anzeigen",
   "meta": {
     "title": "Freie Gruppen",
-    "description": "Eine frei gestaltbare Gruppierungsebene für die Seitenleiste von DSH Desktop: Ordnen Sie Sitzungen aus verschiedenen Arbeitsbereichen derselben Gruppe zu, ohne ihre offizielle Arbeitsbereichszugehörigkeit oder ihre Protokolle zu ändern."
+    "description": "Eine frei gestaltbare Gruppierungsebene für die Seitenleiste von DSH Desktop: Ordnen Sie Sitzungen aus verschiedenen Arbeitsbereichen derselben Gruppe zu, ohne ihre offizielle Arbeitsbereichszugehörigkeit oder ihre Protokolle zu ändern.",
+    "detail": "docs/readme/README.de.md"
   },
   "toast.forked": "Sitzung verzweigt und in der Ausgangsgruppe abgelegt",
   "toast.forkPlacementFailed": "Sitzung verzweigt, konnte aber nicht in der Ausgangsgruppe abgelegt werden",
