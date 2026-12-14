@@ -19,7 +19,13 @@ import { createHmac, randomUUID } from 'node:crypto'
 import { buildApplyPlan } from '../core/organize-apply.js'
 import { selectionError, TIME_BUCKETS } from '../core/organize-candidates.js'
 import { sumEstimate } from '../core/organize-estimate.js'
-import { CONFIRM_TOKEN_LIMIT, OUTPUT_TOKENS_PER_SECOND, QUICK_BATCH_CONCURRENCY, QUICK_MAX_CANDIDATES } from '../core/organize-limits.js'
+import {
+  CONFIRM_TOKEN_LIMIT,
+  deadlineForOutput,
+  OUTPUT_TOKENS_PER_SECOND,
+  QUICK_BATCH_CONCURRENCY,
+  QUICK_MAX_CANDIDATES,
+} from '../core/organize-limits.js'
 import { confidenceFlags, normalizeOrganizeOutput } from '../core/organize-plan.js'
 import { reconcile } from '../core/organize-reconcile.js'
 import { findArchiveViolation } from '../shared/archive.js'
@@ -351,19 +357,20 @@ export const createOrganizeService = ({
   }
 
   /** Price the assembled request plan; no provider stream is opened. */
-  const estimateFor = ({ doc, candidates }, body, modelInfo) => {
+  const estimateFor = ({ doc, candidates, model }, body, modelInfo) => {
     const options = promptOptions(body)
+    const reasoningEffort = model?.reasoningEffort
     if (body.mode === 'quick') {
       if (candidates.length > QUICK_MAX_CANDIDATES) {
         throw tooLarge(`fast mode handles at most ${String(QUICK_MAX_CANDIDATES)} candidates; use deep mode`)
       }
-      const requests = llm.planQuick({ doc, candidates, modelInfo, ...options })
+      const requests = llm.planQuick({ doc, candidates, modelInfo, reasoningEffort, ...options })
       return { estimate: estimateRequests(requests, QUICK_BATCH_CONCURRENCY), requests }
     }
-    const requests = llm.planSummaries({ candidates, modelInfo })
+    const requests = llm.planSummaries({ candidates, modelInfo, reasoningEffort })
     const summary = estimateRequests(requests, ORGANIZE_DEEP_CONCURRENCY)
     const entries = candidates.map(({ id, title, cwd, updatedAt }) => ({ id, title, cwd, updatedAt, summary: estimatedSummaryText }))
-    const cluster = estimateRequests(llm.planCluster({ doc, entries, modelInfo, ...options }), ORGANIZE_DEEP_CONCURRENCY)
+    const cluster = estimateRequests(llm.planCluster({ doc, entries, modelInfo, reasoningEffort, ...options }), ORGANIZE_DEEP_CONCURRENCY)
     return { estimate: sumEstimate([summary, cluster]), requests, cluster }
   }
 
@@ -714,7 +721,7 @@ export const createOrganizeService = ({
           ...batchControl,
           ...request,
           onDispatch: reserve(request),
-          deadlineMs: ORGANIZE_QUICK_DEADLINE_MS,
+          deadlineMs: deadlineForOutput({ phase: 'quick', maxTokens: request.maxTokens, baseDeadlineMs: ORGANIZE_QUICK_DEADLINE_MS }),
           attempts: 2,
           phase: requests.length > 1 ? 'quick-batch' : 'quick',
         })
@@ -753,7 +760,7 @@ export const createOrganizeService = ({
       }
       await check()
       const clusterRequests = atBudget('cluster-budget', () => llm.planCluster({
-        doc: snapshot.doc, entries: analysed.summaries, modelInfo, ...promptOptions(body),
+        doc: snapshot.doc, entries: analysed.summaries, modelInfo, reasoningEffort: snapshot.model?.reasoningEffort, ...promptOptions(body),
       }), snapshot.model)
       atBudget('run-budget', () => reprice(cluster.totalTokens, estimateRequests(clusterRequests, ORGANIZE_DEEP_CONCURRENCY).totalTokens),
         snapshot.model)

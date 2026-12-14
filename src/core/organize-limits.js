@@ -88,6 +88,93 @@ const ORGANIZE_LIMITS = Object.freeze({
   LOCK_ACQUIRE_JITTER_MS,
 })
 
+const positiveInt = (value) => Number.isSafeInteger(value) && value > 0
+
+/** Output-budget and batching profiles per normalized reasoning tier. */
+const REASONING_OUTPUT_PROFILES = Object.freeze({
+  none: Object.freeze({
+    summaryMaxTokens: SUMMARY_MAX_TOKENS,
+    clusterMaxTokens: QUICK_MAX_TOKENS,
+    clusterTokensPerCandidate: 512,
+    maxBatchSize: QUICK_BATCH_SIZE,
+  }),
+  low: Object.freeze({
+    summaryMaxTokens: 2048,
+    clusterMaxTokens: 16384,
+    clusterTokensPerCandidate: 2048,
+    maxBatchSize: 8,
+  }),
+  medium: Object.freeze({
+    summaryMaxTokens: 4096,
+    clusterMaxTokens: 32768,
+    clusterTokensPerCandidate: 3072,
+    maxBatchSize: 8,
+  }),
+  high: Object.freeze({
+    summaryMaxTokens: 4096,
+    clusterMaxTokens: 65536,
+    clusterTokensPerCandidate: 4096,
+    maxBatchSize: 8,
+  }),
+})
+
+const SUMMARY_MAX_DEADLINE_MS = 180000
+const CLUSTER_MAX_DEADLINE_MS = 360000
+
+/** Classify a provider-neutral reasoning effort string into a budget tier. */
+const reasoningTierOf = (reasoningEffort) => {
+  const value = typeof reasoningEffort === 'string' ? reasoningEffort.trim().toLowerCase() : ''
+  if (value === '' || value === 'none' || value === 'off' || value === 'disabled' || value === '0') return 'none'
+  if (value === 'low' || value === 'minimal') return 'low'
+  if (value === 'high' || value === 'max' || value === 'xhigh' || value === 'maximum') return 'high'
+  return 'medium'
+}
+
+/**
+ * Resolve the stage output ceiling (`phaseMaxTokens`) before model clamping.
+ *
+ * Reasoning expansion activates only when reasoning is active AND the model
+ * advertises output capacity strictly above `QUICK_MAX_TOKENS` (8,192) with a
+ * positive context window, keeping non-reasoning and 8k-output models intact
+ * while preserving `phaseMaxTokens >= maxTokens >= boundMaxTokens`.
+ */
+const resolvePhaseOutputCap = ({ phase, reasoningEffort, modelInfo } = {}) => {
+  const baseCap = phase === 'summary' ? SUMMARY_MAX_TOKENS : QUICK_MAX_TOKENS
+  const tier = reasoningTierOf(reasoningEffort)
+  const outputBasis = modelInfo?.outputLimit ?? modelInfo?.defaultMaxTokens
+  const contextWindow = modelInfo?.context?.contextWindow
+  if (tier === 'none' || !positiveInt(outputBasis) || outputBasis <= QUICK_MAX_TOKENS || !positiveInt(contextWindow)) {
+    return baseCap
+  }
+  const profile = REASONING_OUTPUT_PROFILES[tier]
+  const tierTarget = phase === 'summary' ? profile.summaryMaxTokens : profile.clusterMaxTokens
+  const margin = Math.min(1024, Math.ceil(contextWindow / 10))
+  const halfAvailable = Math.floor(Math.max(0, contextWindow - margin) / 2)
+  return Math.max(baseCap, Math.min(tierTarget, halfAvailable))
+}
+
+/** Resolve the maximum candidate batch size allowed for an output ceiling. */
+const effectiveBatchSize = ({ maxTokens, reasoningEffort, expanded = false, maxItems = QUICK_BATCH_SIZE } = {}) => {
+  const userCap = positiveInt(maxItems) ? Math.min(QUICK_BATCH_SIZE, maxItems) : QUICK_BATCH_SIZE
+  const tokens = Number.isFinite(maxTokens) && maxTokens > 0 ? maxTokens : 0
+  if (expanded !== true) {
+    return Math.min(userCap, Math.max(1, Math.floor(tokens / 512)))
+  }
+  const profile = REASONING_OUTPUT_PROFILES[reasoningTierOf(reasoningEffort)]
+  const byBudget = Math.max(1, Math.floor(tokens / profile.clusterTokensPerCandidate))
+  return Math.min(userCap, profile.maxBatchSize, byBudget)
+}
+
+/** Scale the per-call deadline boundedly when output ceiling exceeds legacy cap. */
+const deadlineForOutput = ({ phase, maxTokens, baseDeadlineMs } = {}) => {
+  const baseCap = phase === 'summary' ? SUMMARY_MAX_TOKENS : QUICK_MAX_TOKENS
+  if (!Number.isFinite(maxTokens) || maxTokens <= baseCap) return baseDeadlineMs
+  if (phase === 'summary') {
+    return Math.min(SUMMARY_MAX_DEADLINE_MS, Math.max(baseDeadlineMs, Math.ceil(maxTokens / 60) * 1000))
+  }
+  return Math.min(CLUSTER_MAX_DEADLINE_MS, Math.max(baseDeadlineMs, Math.ceil(maxTokens / 160) * 1000))
+}
+
 // Re-export form (not inline declarations) so the Step 2 host wiring can consume
 // the numeric contract without tripping the dead-export guard before it lands
 // (same pattern as `search.js` / `archive-drop.js`).
@@ -113,4 +200,9 @@ export {
   LOCK_HEARTBEAT_MS,
   LOCK_ACQUIRE_JITTER_MS,
   ORGANIZE_LIMITS,
+  REASONING_OUTPUT_PROFILES,
+  reasoningTierOf,
+  resolvePhaseOutputCap,
+  effectiveBatchSize,
+  deadlineForOutput,
 }

@@ -19,6 +19,8 @@
 import { randomUUID } from 'node:crypto'
 import { foldWhitespace } from '../core/organize-candidates.js'
 import {
+  deadlineForOutput,
+  effectiveBatchSize,
   FIRST_TEXT_LIMIT,
   ORGANIZE_CONCURRENCY,
   ORGANIZE_LIMITS,
@@ -26,6 +28,7 @@ import {
   OUTLINE_RESPONSE_LIMIT,
   QUICK_BATCH_SIZE,
   QUICK_MAX_TOKENS,
+  resolvePhaseOutputCap,
   SUMMARY_MAX_TOKENS,
 } from '../core/organize-limits.js'
 import { normalizeGroupName, promptGroups } from '../core/organize-plan.js'
@@ -334,9 +337,6 @@ const workspaceBuckets = (entries) => {
   return byWorkspace.values()
 }
 
-// Leave output budget per candidate for both reasoning and the JSON reply.
-const clusterBatchSize = (maxTokens) => Math.min(QUICK_BATCH_SIZE, Math.max(1, Math.floor(maxTokens / 512)))
-
 const logicForBatch = (logic, batch, idOf, scopeTimeBuckets) => {
   if (!scopeTimeBuckets || logic?.timeBuckets === undefined) return logic
   const buckets = logic.timeBuckets
@@ -439,22 +439,28 @@ export const mergeClusterOutputs = (outputs, { sessionIdsByBatch, existingGroups
 export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
   const budget = createOrganizeBudget({ getService })
   const limitsOf = (modelInfo, requestedMaxOutputTokens) => budget.limitsOf({ modelInfo, requestedMaxOutputTokens })
-  const requestOf = (limits, system, user, candidateCount) => ({
-    system, user, candidateCount, ...budget.assertFits({ limits, system, user }),
+  const requestOf = (limits, system, user, candidateCount, phaseMaxTokens) => ({
+    system, user, candidateCount, phaseMaxTokens, ...budget.assertFits({ limits, system, user }),
   })
 
-  const planQuick = ({ doc, candidates, logic, modelInfo, batchSize = QUICK_BATCH_SIZE, scopeTimeBuckets }) => {
+  const planQuick = ({ doc, candidates, logic, modelInfo, reasoningEffort, batchSize = QUICK_BATCH_SIZE, scopeTimeBuckets }) => {
     const groups = promptGroups(doc)
-    const limits = limitsOf(modelInfo, QUICK_MAX_TOKENS)
+    const phaseMaxTokens = resolvePhaseOutputCap({ phase: 'quick', reasoningEffort, modelInfo })
+    const limits = limitsOf(modelInfo, phaseMaxTokens)
+    const expanded = phaseMaxTokens > QUICK_MAX_TOKENS
+    const maxItems = expanded
+      ? effectiveBatchSize({ maxTokens: limits.maxTokens, reasoningEffort, expanded, maxItems: batchSize })
+      : Math.min(QUICK_BATCH_SIZE, batchSize)
     return planInOrder(candidates, (batch) => requestOf(limits, QUICK_SYSTEM_PROMPT,
       buildQuickInput({ groups, candidates: batch, logic: logicForBatch(logic, batch, (entry) => entry.id, scopeTimeBuckets) }),
-      batch.length), Math.min(QUICK_BATCH_SIZE, batchSize))
+      batch.length, phaseMaxTokens), maxItems)
   }
 
-  const planSummaries = ({ candidates, modelInfo }) => {
-    const limits = limitsOf(modelInfo, SUMMARY_MAX_TOKENS)
+  const planSummaries = ({ candidates, modelInfo, reasoningEffort }) => {
+    const phaseMaxTokens = resolvePhaseOutputCap({ phase: 'summary', reasoningEffort, modelInfo })
+    const limits = limitsOf(modelInfo, phaseMaxTokens)
     return candidates.map((candidate) => {
-      const render = (length) => requestOf(limits, SUMMARY_SYSTEM_PROMPT, buildSummaryInput(candidate, length), 1)
+      const render = (length) => requestOf(limits, SUMMARY_SYSTEM_PROMPT, buildSummaryInput(candidate, length), 1, phaseMaxTokens)
       const full = ifFits(() => render(FIRST_TEXT_LIMIT))
       if (full !== null) return full
       // The native text heuristic is monotone for growing serialized
@@ -475,13 +481,15 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     })
   }
 
-  const planCluster = ({ doc, groups = promptGroups(doc), logic, entries, modelInfo, batchSize = QUICK_BATCH_SIZE, scopeTimeBuckets }) => {
-    const limits = limitsOf(modelInfo, QUICK_MAX_TOKENS)
-    const maxItems = Math.min(clusterBatchSize(limits.maxTokens), batchSize)
+  const planCluster = ({ doc, groups = promptGroups(doc), logic, entries, modelInfo, reasoningEffort, batchSize = QUICK_BATCH_SIZE, scopeTimeBuckets }) => {
+    const phaseMaxTokens = resolvePhaseOutputCap({ phase: 'cluster', reasoningEffort, modelInfo })
+    const limits = limitsOf(modelInfo, phaseMaxTokens)
+    const expanded = phaseMaxTokens > QUICK_MAX_TOKENS
+    const maxItems = effectiveBatchSize({ maxTokens: limits.maxTokens, reasoningEffort, expanded, maxItems: batchSize })
     const render = (batch) => ({
       ...requestOf(limits, QUICK_SYSTEM_PROMPT,
         buildClusterInput({ groups, logic: logicForBatch(logic, batch, clusterEntryId, scopeTimeBuckets), entries: batch }),
-        batch.length),
+        batch.length, phaseMaxTokens),
       sessionIds: batch.map(clusterEntryId),
     })
     if (entries.length > maxItems) {
@@ -533,7 +541,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
    * become `organize-llm-failed` with a reason, never a raw adapter error.
    */
   const callOnce = async ({
-    system, user, maxTokens = QUICK_MAX_TOKENS, deadlineMs, signal, model, assertCurrent, onDispatch, onAttempt,
+    system, user, maxTokens = QUICK_MAX_TOKENS, phaseMaxTokens, deadlineMs, signal, model, assertCurrent, onDispatch, onAttempt,
     phase, runId, candidateCount, diagnostic,
   }) => {
     const source = (source, exception, details) => diagnostic?.emit('attempt-source', { ...details, source, exception })
@@ -594,6 +602,10 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     let boundInfo
     let boundLimits
     let bindFailure
+    const resolvedPhaseMaxTokens = Number.isSafeInteger(phaseMaxTokens) && phaseMaxTokens > 0
+      ? phaseMaxTokens
+      : phase === 'summary' ? SUMMARY_MAX_TOKENS : QUICK_MAX_TOKENS
+    const expanded = resolvedPhaseMaxTokens > QUICK_MAX_TOKENS
     const prepare = (legacyLow) => {
       fit = null
       boundInfo = boundLimits = bindFailure = undefined
@@ -601,7 +613,8 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
         try {
           boundInfo = nativeBudgetInfo(modelInfo)
           boundLimits = limitsOf(boundInfo, maxTokens)
-          if (phase === 'cluster' && candidateCount != null && candidateCount > clusterBatchSize(boundLimits.maxTokens)) {
+          if (phase === 'cluster' && candidateCount != null
+            && candidateCount > effectiveBatchSize({ maxTokens: boundLimits.maxTokens, reasoningEffort: target.reasoningEffort, expanded })) {
             throw budgetExceeded()
           }
           fit = budget.assertFits({ limits: boundLimits, ...envelope })
@@ -811,6 +824,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     system,
     user,
     maxTokens = QUICK_MAX_TOKENS,
+    phaseMaxTokens,
     deadlineMs,
     signal,
     model,
@@ -828,6 +842,9 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
   } = {}) => {
     const startedAt = Date.now()
     const base = { phase, runId, candidateCount }
+    const resolvedPhaseMaxTokens = Number.isSafeInteger(phaseMaxTokens) && phaseMaxTokens > 0
+      ? phaseMaxTokens
+      : phase === 'summary' ? SUMMARY_MAX_TOKENS : QUICK_MAX_TOKENS
     const elapsed = () => Math.max(0, Date.now() - startedAt)
     const totals = { calls: 0, usage: zeroUsage() }
     let prompt = asString(user)
@@ -847,7 +864,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
       const scope = { ...base, attempt: attempt + 1 }
       if (runId) Object.assign(scope, {
         callId: randomUUID(), workIndex, workTotal, maxTokens,
-        phaseMaxTokens: phase === 'summary' ? SUMMARY_MAX_TOKENS : QUICK_MAX_TOKENS,
+        phaseMaxTokens: resolvedPhaseMaxTokens,
       })
       const emit = (event, details) => emitLog({ ...scope, ...details, event, dispatched: diagnostic?.dispatched })
       const diagnostic = runId ? { dispatched: false, emit } : undefined
@@ -856,7 +873,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
       let result
       try {
         result = await call({
-          system, user: prompt, maxTokens, deadlineMs, signal, model, assertCurrent, onDispatch, onAttempt, phase, runId, candidateCount, diagnostic,
+          system, user: prompt, maxTokens, phaseMaxTokens: resolvedPhaseMaxTokens, deadlineMs, signal, model, assertCurrent, onDispatch, onAttempt, phase, runId, candidateCount, diagnostic,
         })
       } catch (error) {
         const code = error?.code
@@ -978,7 +995,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
   } = {}) => {
     const list = Array.isArray(candidates) ? candidates : []
     const planned = requests ?? (list.length === 0 ? [] : planSummaries({
-      candidates: list, modelInfo: await preflight(model, signal, runId),
+      candidates: list, modelInfo: await preflight(model, signal, runId), reasoningEffort: model?.reasoningEffort,
     }))
     const results = new Map()
     const failed = []
@@ -991,12 +1008,16 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
         if (index >= list.length) return
         signal?.throwIfAborted()
         const candidate = list[index]
+        const request = planned[index]
+        const requestDeadline = deadlineMs === ORGANIZE_SUMMARY_DEADLINE_MS
+          ? deadlineForOutput({ phase: 'summary', maxTokens: request.maxTokens, baseDeadlineMs: deadlineMs })
+          : deadlineMs
         let generated
         try {
           generated = await generateJson({
-            ...planned[index],
-            onDispatch: reserve?.(planned[index]),
-            deadlineMs,
+            ...request,
+            onDispatch: reserve?.(request),
+            deadlineMs: requestDeadline,
             signal,
             model,
             attempts: 2,
@@ -1086,16 +1107,20 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     onTotal,
   } = {}) => {
     const planned = requests ?? planCluster({
-      doc, groups, logic, entries: Array.isArray(entries) ? entries : [], modelInfo: await preflight(model, signal, runId),
+      doc, groups, logic, entries: Array.isArray(entries) ? entries : [],
+      modelInfo: await preflight(model, signal, runId), reasoningEffort: model?.reasoningEffort,
     })
     onTotal?.(planned.length > 1 ? planned.length : null)
     const outputs = []
     const totals = { calls: 0, usage: zeroUsage() }
     for (const [index, request] of planned.entries()) {
+      const requestDeadline = deadlineMs === ORGANIZE_QUICK_DEADLINE_MS
+        ? deadlineForOutput({ phase: 'cluster', maxTokens: request.maxTokens, baseDeadlineMs: deadlineMs })
+        : deadlineMs
       const generated = await generateJson({
         ...request,
         onDispatch: reserve?.(request),
-        deadlineMs,
+        deadlineMs: requestDeadline,
         signal,
         model,
         attempts: 2,
