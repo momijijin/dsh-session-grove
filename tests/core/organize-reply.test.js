@@ -23,9 +23,18 @@ test('extractFirstJsonObject handles nested braces, string escapes, prose wrappe
   )
   // Unbalanced opening brace is skipped when an inner balanced object follows.
   assert.equal(extractFirstJsonObject('oops { broken {"ok":true} tail'), '{"ok":true}')
+  assert.equal(extractFirstJsonObject('oops { broken {"a":{"b":1}} tail'), '{"a":{"b":1}}')
+  assert.equal(extractFirstJsonObject('oops { broken {"first":1} {"second":2}'), '{"first":1}')
   assert.equal(extractFirstJsonObject('no braces here'), null)
   assert.equal(extractFirstJsonObject('{ "unclosed": 1'), null)
   assert.equal(extractFirstJsonObject(null), null)
+
+  // Linear-time behavior under pathological unmatched opening braces.
+  const hugeUnclosed = '{'.repeat(25_000)
+  const started = performance.now()
+  assert.equal(extractFirstJsonObject(hugeUnclosed), null)
+  assert.equal(extractFirstJsonObject(`${hugeUnclosed}{"ok":true} tail`), '{"ok":true}')
+  assert.ok(performance.now() - started < 250, 'extractFirstJsonObject must stay linear-time on unmatched braces')
 })
 
 test('parseReply parses raw JSON, markdown fences, and prose-wrapped objects while rejecting non-objects', () => {

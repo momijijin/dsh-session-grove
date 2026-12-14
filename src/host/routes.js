@@ -34,6 +34,7 @@ import { registerOrganizeRoutes } from './organize-routes.js'
 import { projectOrganizeEvent } from './organize-run-diagnostics.js'
 import { registerProfileRoutes } from './profile-routes.js'
 import { storageIdentity } from './storage-identity.js'
+import { captureManagedStorageRead } from './managed-storage-fence.js'
 import { COMMIT_PATH, DEBUG_PATH, DIAGNOSTICS_PATH, LOAD_PATH, MAX_BODY_BYTES, MAX_CONTROL_BODY_BYTES, MAX_DIAGNOSTICS_BODY_BYTES, MAX_DIAGNOSTICS_FILE_BYTES, MAX_ORGANIZE_LOG_FILE_BYTES, MAX_PERF_BODY_BYTES, MAX_PERF_FILE_BYTES, ORGANIZE_LOG_FILE_NAME, PERF_PATH, SKILL_REPAIR_PATH, DEFAULT_PROFILE_ID } from './constants.js'
 import { serviceOf } from '../adapters/dsh-capabilities.js'
 import { fenceRequest, probeConnection, routeAuthFor } from './fence.js'
@@ -78,6 +79,9 @@ const parsePerfBody = (body) => {
 // Keep per-file write tails across route mounts and module re-evaluations.
 const organizeLogWriteRegistry = Symbol.for('dsh-session-grove.organize-log-writes.v1')
 const organizeLogWrites = (globalThis[organizeLogWriteRegistry] ??= new Map())
+const boundedLogWriteRegistry = Symbol.for('dsh-session-grove.bounded-log-writes.v1')
+const boundedLogWrites = (globalThis[boundedLogWriteRegistry] ??= new Map())
+const MAX_DEBUG_FILE_BYTES = 2 * 1024 * 1024
 const DEFAULT_ORGANIZE_LOG_DRAIN_TIMEOUT_MS = 2000
 
 const normalizeOrganizeLogDrainTimeout = (timeoutMs) =>
@@ -116,6 +120,29 @@ const organizeLogKeyFor = (filePath) => {
     // Identity lookup is best effort for this diagnostic file.
     return process.platform === 'win32' ? filePath.toLowerCase() : filePath
   }
+}
+
+const appendBoundedLog = (filePath, payload, maxBytes) => {
+  const key = organizeLogKeyFor(filePath)
+  const previous = boundedLogWrites.get(key) ?? Promise.resolve()
+  const write = previous.then(async () => {
+    await mkdir(dirname(filePath), { recursive: true })
+    try {
+      const info = await stat(filePath)
+      if (info.size + Buffer.byteLength(payload, 'utf8') > maxBytes) {
+        // Bounded local trace: truncate rather than grow without limit.
+        await writeFile(filePath, '', 'utf8')
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+    await appendFile(filePath, payload, 'utf8')
+  })
+  const settled = write.catch(() => undefined).finally(() => {
+    if (boundedLogWrites.get(key) === settled) boundedLogWrites.delete(key)
+  })
+  boundedLogWrites.set(key, settled)
+  return write
 }
 
 const enqueueOrganizeLog = (key, filePath, line) => {
@@ -437,6 +464,8 @@ export const registerRoutes = (ctx, store, options = {}) => {
       }
 
       try {
+        const registryPath = profileManager.registryFilePath ?? profileManager.registry?.path ?? null
+        const registryFresh = registryPath !== null ? captureManagedStorageRead([registryPath]) : null
         const registryState = await profileManager.loadRegistry()
         if (registryState.degraded === true) {
           sendJson(res, 409, registryUnhealthyResponse().body)
@@ -477,7 +506,65 @@ export const registerRoutes = (ctx, store, options = {}) => {
             return
           }
         }
-        const result = await profileManager.storeFor(activeId).commit(parsed.baseRevision, parsed.doc)
+        const verifyActiveProfileBeforeWrite = async () => {
+          const fencedBefore = registryFresh !== null && !registryFresh()
+          let currentRegistry =
+            typeof profileManager.peekRegistry === 'function'
+              ? await profileManager.peekRegistry()
+              : await profileManager.loadRegistry()
+          if (currentRegistry !== null && currentRegistry !== undefined && currentRegistry.kind !== 'ok' && currentRegistry.kind !== 'missing') {
+            return { kind: 'registry-unhealthy' }
+          }
+          // If a managed registry write occurred or is currently in flight,
+          // serialize through `loadRegistry()` so any concurrent switch/archive
+          // settles before verifying the active non-archived profile.
+          if (fencedBefore || (registryFresh !== null && !registryFresh())) {
+            currentRegistry = await profileManager.loadRegistry()
+          }
+          if (currentRegistry?.degraded === true) {
+            return { kind: 'registry-unhealthy' }
+          }
+          let currentActiveId = DEFAULT_PROFILE_ID
+          let currentRegistryRevision = 0
+          let targetEntry = activeId === DEFAULT_PROFILE_ID ? { id: DEFAULT_PROFILE_ID, archivedAt: null } : null
+          if (currentRegistry?.kind === 'ok') {
+            currentActiveId = currentRegistry.registry.activeId
+            currentRegistryRevision = currentRegistry.revision ?? currentRegistry.registry.revision ?? 0
+            targetEntry = currentRegistry.registry.profiles.find((profile) => profile.id === activeId) ?? null
+          }
+          if (currentActiveId !== activeId || targetEntry === null || targetEntry.archivedAt !== null) {
+            const activeHealth = await profileManager.peekFor(currentActiveId).catch(() => ({ kind: 'missing' }))
+            const revision =
+              activeHealth.kind === 'ok'
+                ? activeHealth.revision
+                : currentActiveId === DEFAULT_PROFILE_ID
+                  ? 0
+                  : null
+            return {
+              kind: 'profile-changed',
+              activeId: currentActiveId,
+              revision,
+              registryRevision: currentRegistryRevision,
+            }
+          }
+          return null
+        }
+        const result = await profileManager.storeFor(activeId).commit(parsed.baseRevision, parsed.doc, {
+          beforeWrite: verifyActiveProfileBeforeWrite,
+        })
+        if (result.kind === 'profile-changed') {
+          const { status, body: payload } = profileChangedResponse(
+            result.activeId,
+            result.revision,
+            result.registryRevision,
+          )
+          sendJson(res, status, payload)
+          return
+        }
+        if (result.kind === 'registry-unhealthy') {
+          sendJson(res, 409, registryUnhealthyResponse().body)
+          return
+        }
         const { status, body: payload } = commitResponse(result, activeId)
         if (status === 200) publishChange(payload.revision, 'http-commit', activeId)
         sendJson(res, status, payload)
@@ -557,17 +644,7 @@ export const registerRoutes = (ctx, store, options = {}) => {
         )
         .join('\n')
       try {
-        await mkdir(dirname(diagnosticsFilePath), { recursive: true })
-        try {
-          const info = await stat(diagnosticsFilePath)
-          if (info.size + Buffer.byteLength(`${lines}\n`, 'utf8') > MAX_DIAGNOSTICS_FILE_BYTES) {
-            // Bounded local trace: truncate rather than grow without limit.
-            await writeFile(diagnosticsFilePath, '', 'utf8')
-          }
-        } catch (error) {
-          if (error?.code !== 'ENOENT') throw error
-        }
-        await appendFile(diagnosticsFilePath, `${lines}\n`, 'utf8')
+        await appendBoundedLog(diagnosticsFilePath, `${lines}\n`, MAX_DIAGNOSTICS_FILE_BYTES)
         sendJson(res, 200, { ok: true, appended: parsed.events.length })
       } catch (error) {
         logWarn(
@@ -653,17 +730,7 @@ export const registerRoutes = (ctx, store, options = {}) => {
         record: parsed.record,
       })
       try {
-        await mkdir(dirname(perfFilePath), { recursive: true })
-        try {
-          const info = await stat(perfFilePath)
-          if (info.size + Buffer.byteLength(`${line}\n`, 'utf8') > MAX_PERF_FILE_BYTES) {
-            // Bounded measurement file: truncate rather than grow without limit.
-            await writeFile(perfFilePath, '', 'utf8')
-          }
-        } catch (error) {
-          if (error?.code !== 'ENOENT') throw error
-        }
-        await appendFile(perfFilePath, `${line}\n`, 'utf8')
+        await appendBoundedLog(perfFilePath, `${line}\n`, MAX_PERF_FILE_BYTES)
         sendJson(res, 200, { ok: true })
       } catch (error) {
         logWarn(ctx, `dsh-session-grove: perf append failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -693,26 +760,32 @@ export const registerRoutes = (ctx, store, options = {}) => {
         sendJson(res, 503, { ok: false, code: 'io', message: 'debug path is not configured' })
         return
       }
+      let body
       try {
         const read = await readBoundedBody(req, MAX_BODY_BYTES)
         if (read.tooLarge === true) {
           sendJson(res, 413, { ok: false, code: 'payload-too-large', message: 'request body is too large' })
           return
         }
-        const body = JSON.parse(read.text)
-        await mkdir(dirname(debugFilePath), { recursive: true })
-        await appendFile(
-          debugFilePath,
-          `${JSON.stringify({ receivedAt: new Date().toISOString(), body })}\n`,
-          'utf8'
-        )
-        sendJson(res, 200, { ok: true })
+        body = JSON.parse(read.text)
       } catch (error) {
         sendJson(res, 422, {
           ok: false,
           code: 'invalid',
           message: error instanceof Error ? error.message : String(error),
         })
+        return
+      }
+      try {
+        await appendBoundedLog(
+          debugFilePath,
+          `${JSON.stringify({ receivedAt: new Date().toISOString(), body })}\n`,
+          MAX_DEBUG_FILE_BYTES,
+        )
+        sendJson(res, 200, { ok: true })
+      } catch (error) {
+        logWarn(ctx, `dsh-session-grove: debug append failed: ${error instanceof Error ? error.message : String(error)}`)
+        sendJson(res, 503, { ok: false, code: 'io', message: error instanceof Error ? error.message : String(error) })
       }
     },
     `dsh-session-grove: POST ${DEBUG_PATH}`,

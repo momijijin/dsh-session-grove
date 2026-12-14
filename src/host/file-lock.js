@@ -78,12 +78,20 @@ export const createFileLock = ({
   }
 
   const reclaimStaleLock = async () => {
-    const current = await readLock()
+    let current
+    try {
+      current = await readLock()
+    } catch (error) {
+      if (error?.code === 'EPERM' || error?.code === 'EACCES') return false
+      throw error
+    }
     if (current === null) return true
     const age = Date.now() - current.mtimeMs
     const pid = current.data?.pid
     const ownerAlive = isProcessAlive(pid)
-    if (age <= lockStaleMs && ownerAlive) return false
+    if (age <= lockStaleMs && (ownerAlive || (current.text.length === 0 && age <= Math.min(lockStaleMs, 250)))) {
+      return false
+    }
     try {
       // Compare before removing so a lock replaced by a live writer is not
       // accidentally deleted between the read and the remove.
@@ -125,9 +133,11 @@ export const createFileLock = ({
           }
         }
       } catch (error) {
+        const openFailed = handle === undefined
         await handle?.close().catch(() => undefined)
-        if (error?.code !== 'EEXIST') throw error
-        if (await reclaimStaleLock()) continue
+        const retryableAccess = openFailed && (error?.code === 'EPERM' || error?.code === 'EACCES')
+        if (error?.code !== 'EEXIST' && !retryableAccess) throw error
+        if (error?.code === 'EEXIST' && await reclaimStaleLock()) continue
         if (Date.now() >= deadline) {
           throw Object.assign(new Error(busyMessage), { code: 'store-busy' })
         }

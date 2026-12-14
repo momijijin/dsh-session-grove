@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, open, readdir, rename, unlink } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { copyFile, mkdir, open, readdir, rename, unlink } from 'node:fs/promises'
+import { basename, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { syncDirectory, temporaryPathForWrite, withRetries } from './atomic-write.js'
+import { pathExists, quarantineTimestamp, syncDirectory, temporaryPathForWrite, withRetries } from './atomic-write.js'
 import { organizeErrorCode, organizeErrorReason } from './organize-run-diagnostics.js'
 import { count, digest, fields, instant, shortId, token, validPreview, validReceipt, validRecord, validStoredEdits } from './organize-preview-record.js'
 
@@ -10,7 +10,16 @@ const markerName = 'organize-run-recovery.json'
 const legacyLimit = 4_096
 const markerLimit = 16 * 1024 * 1024
 const claimPrefix = 'organize-run-claim-'
-const claimPattern = /^organize-run-claim-([1-9]\d{0,9})-[a-f0-9]{32}$/
+const claimPattern = /^organize-run-claim-([1-9]\d{0,9})-([a-f0-9]{16})([a-f0-9]{16})$/
+const bootTokenRegistry = Symbol.for('dsh-session-grove.organize-run-boot-token.v1')
+const bootTokenPattern = /^[a-f0-9]{16}$/
+const currentBootToken = () => {
+  const existing = globalThis[bootTokenRegistry]
+  if (typeof existing === 'string' && bootTokenPattern.test(existing)) return existing
+  const generated = randomBytes(8).toString('hex')
+  globalThis[bootTokenRegistry] = generated
+  return generated
+}
 const activeStates = new Set(['queued', 'running', 'cancelling', 'ready'])
 const terminalStates = new Set(['empty', 'failed', 'cancelled', 'closed', 'expired', 'interrupted'])
 const previewStates = new Set(['ready', 'applying', 'apply-unknown'])
@@ -53,11 +62,12 @@ const unlinkIfPresent = async (path) => {
 
 const removeClaim = (path) => withRetries(() => unlinkIfPresent(path))
 
-const claimOwnership = async (directory, pid, isAlive) => {
+const claimOwnership = async (directory, pid, isAlive, bootToken) => {
   await mkdir(directory, { recursive: true })
-  // The immutable name is the identity and contains the PID. Exclusive creation
-  // publishes it in one step: a crash cannot leave a partially written claim.
-  const name = `${claimPrefix}${pid}-${randomBytes(16).toString('hex')}`
+  // The immutable name is the identity and encodes both the PID and the
+  // process-wide 16-hex boot token. Exclusive creation publishes it in one
+  // step: a crash cannot leave a partially written claim.
+  const name = `${claimPrefix}${pid}-${bootToken}${randomBytes(8).toString('hex')}`
   const path = join(directory, name)
   const handle = await open(path, 'wx', 0o600)
   try {
@@ -67,8 +77,16 @@ const claimOwnership = async (directory, pid, isAlive) => {
     const stalePaths = []
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       if (entry.name === name || !entry.name.startsWith(claimPrefix)) continue
-      const otherPid = Number(claimPattern.exec(entry.name)?.[1])
-      if (!entry.isFile() || !validPid(otherPid) || otherPid === pid || !(await confirmedDead(otherPid, isAlive))) {
+      const match = claimPattern.exec(entry.name)
+      const otherPid = Number(match?.[1])
+      const otherBootToken = match?.[2]
+      const samePidStaleBoot = otherPid === pid && otherBootToken !== undefined && otherBootToken !== bootToken
+      if (
+        !entry.isFile() ||
+        !validPid(otherPid) ||
+        (otherPid === pid && !samePidStaleBoot) ||
+        (!samePidStaleBoot && !(await confirmedDead(otherPid, isAlive)))
+      ) {
         throw ownerBusy()
       }
       stalePaths.push(join(directory, entry.name))
@@ -125,6 +143,43 @@ const validReceiptRecord = (value) => value === null ||
 const validRecovery = (value) => fields(value, ['version', 'active', 'lastReceipt']) && value.version === 1 &&
   validActive(value.active) && validReceiptRecord(value.lastReceipt) &&
   (!value.active || value.active.runId !== value.lastReceipt?.receipt.runId)
+
+/**
+ * Read-only classifier for `organize-run-recovery.json`, shared with
+ * `storage-health.js` so doctor reports use the exact same schema rules.
+ */
+export const classifyOrganizeRecoveryText = (text, byteLength = Buffer.byteLength(text, 'utf8')) => {
+  if (byteLength > markerLimit) {
+    return { status: 'invalid', error: 'recovery marker exceeds size limit' }
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(text)
+  } catch (error) {
+    return { status: 'corrupt', error: error instanceof Error ? error.message : String(error) }
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { status: 'corrupt', error: 'recovery marker is not a JSON object' }
+  }
+  if (Object.hasOwn(parsed, 'version')) {
+    if (typeof parsed.version === 'number' && parsed.version > 1) {
+      return { status: 'unsupported-version', error: `recovery marker version ${String(parsed.version)} is newer than 1` }
+    }
+    if (!validRecovery(parsed)) {
+      return { status: 'invalid', error: 'invalid organize run recovery marker' }
+    }
+    return { status: 'ok', error: null }
+  }
+  if (byteLength > legacyLimit) {
+    return { status: 'invalid', error: 'legacy recovery marker exceeds size limit' }
+  }
+  try {
+    projectMarker(parsed)
+    return { status: 'ok', error: null }
+  } catch {
+    return { status: 'invalid', error: 'invalid legacy organize run recovery marker' }
+  }
+}
 
 const readMarker = async (path) => {
   let handle
@@ -197,11 +252,14 @@ const persistMarker = async (directory, path, text, verify) => {
  */
 export const openOrganizeRunRecovery = async ({
   storageDir, hostEpoch, pid = process.pid, isAlive = isProcessAlive,
+  bootToken = currentBootToken(), now = Date.now,
 }) => {
-  if (!validId(hostEpoch) || !validPid(pid)) throw new TypeError('Invalid organize run owner identity')
+  if (!validId(hostEpoch) || !validPid(pid) || typeof bootToken !== 'string' || !bootTokenPattern.test(bootToken)) {
+    throw new TypeError('Invalid organize run owner identity')
+  }
   const directory = resolve(storageDir)
   const path = join(directory, markerName)
-  const claimPath = await claimOwnership(directory, pid, isAlive)
+  const claimPath = await claimOwnership(directory, pid, isAlive, bootToken)
   let pending = Promise.resolve()
   let closing = false
   let disposal
@@ -213,8 +271,29 @@ export const openOrganizeRunRecovery = async ({
     return result
   }
 
+  const quarantinePathFor = async () => {
+    const stamp = quarantineTimestamp(now)
+    const stem = basename(markerName, '.json')
+    let candidate = join(directory, `${stem}.corrupt-${stamp}.json`)
+    for (let suffix = 1; await pathExists(candidate); suffix += 1) {
+      candidate = join(directory, `${stem}.corrupt-${stamp}-${suffix}.json`)
+    }
+    return candidate
+  }
+
   return {
     load: async () => enqueue(() => readMarker(path)),
+    quarantineCorrupt: async () => enqueue(async () => {
+      const idle = { version: 1, active: null, lastReceipt: null }
+      let quarantinedTo = null
+      if (await pathExists(path)) {
+        const target = await quarantinePathFor()
+        await withRetries(() => copyFile(path, target))
+        quarantinedTo = target
+      }
+      await persistMarker(directory, path, `${JSON.stringify(idle)}\n`)
+      return { quarantinedTo, record: idle }
+    }),
     write: async (next, expected, verify) => {
       if (!validRecovery(next) || (next.active !== null && next.active.hostEpoch !== hostEpoch)) throw invalidMarker()
       const text = `${JSON.stringify(next)}\n`

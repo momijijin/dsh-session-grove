@@ -4,6 +4,7 @@ import { access, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   COMMIT_PATH,
+  DEBUG_FILE_NAME,
   DEBUG_PATH,
   DIAGNOSTICS_PATH,
   LOAD_PATH,
@@ -1269,4 +1270,92 @@ test('POST perf maps an IO failure to 503 io', async (t) => {
   assert.equal(missingPath.res.statusCode, 503)
   assert.equal(missingPath.json.code, 'io')
   assert.equal(missingPath.json.message, 'perf path is not configured')
+})
+
+test('POST /commit re-verifies active non-archived profile under lock and returns 409 profile-changed on concurrent switch', async (t) => {
+  const home = await makeTempProfileHome()
+  t.after(home.cleanup)
+  await writeJsonFile(
+    home.registryFilePath,
+    sampleRegistry({
+      revision: 2,
+      activeId: PROFILE_ID,
+      profiles: [sampleDefaultProfile(), sampleNamedProfile()],
+    }),
+  )
+  await writeProfileDoc(home, PROFILE_ID, { revision: 1 })
+  await writeProfileDoc(home, 'default', { revision: 4 })
+
+  const manager = createTestProfileManager(home)
+  const targetStore = manager.storeFor(PROFILE_ID)
+  const originalCommit = targetStore.commit.bind(targetStore)
+  let switchedDuringLock = false
+  targetStore.commit = (baseRevision, doc, options) =>
+    originalCommit(baseRevision, doc, {
+      ...options,
+      beforeWrite: async (context) => {
+        if (!switchedDuringLock) {
+          switchedDuringLock = true
+          // Simulate a concurrent profile switch + archive before write lands.
+          const activated = await manager.registry.activateProfile({ id: 'default' })
+          assert.equal(activated.kind, 'ok')
+          const archived = await manager.registry.archiveProfile({
+            baseRevision: activated.revision,
+            id: PROFILE_ID,
+          })
+          assert.equal(archived.kind, 'ok')
+        }
+        return await options?.beforeWrite?.(context)
+      },
+    })
+
+  const mounted = await mountRoutes({ profileManager: manager, connection: cookieConnection() })
+  t.after(() => mounted.cleanup())
+
+  const beforeTarget = await readFile(manager.pathFor(PROFILE_ID), 'utf8')
+  const reply = await mounted.call(
+    COMMIT_PATH,
+    makeRequest({
+      method: 'POST',
+      headers: allowedHeaders,
+      body: JSON.stringify({ profileId: PROFILE_ID, baseRevision: 1, doc: { ...sampleDoc(), ungrouped: ['stale'] } }),
+    }),
+  )
+  assert.equal(reply.res.statusCode, 409)
+  assert.equal(reply.json.code, 'profile-changed')
+  assert.equal(reply.json.activeId, 'default')
+  assert.equal(reply.json.revision, 4)
+  assert.equal(await readFile(manager.pathFor(PROFILE_ID), 'utf8'), beforeTarget)
+})
+
+test('POST /debug caps file at 2 MiB and serializes concurrent writes across bounded logs', async (t) => {
+  const mounted = await mountRoutes({ connection: cookieConnection(), debugProbeEnabled: true })
+  t.after(() => mounted.cleanup())
+  const debugFilePath = join(mounted.storages, DEBUG_FILE_NAME)
+
+  // Pre-seed debug file right at 2 MiB so the next write truncates before appending.
+  await writeFile(debugFilePath, 'x'.repeat(2 * 1024 * 1024), 'utf8')
+  const first = await mounted.call(
+    DEBUG_PATH,
+    makeRequest({ method: 'POST', headers: allowedHeaders, body: JSON.stringify({ step: 'truncate-check' }) }),
+  )
+  assert.equal(first.res.statusCode, 200)
+  const afterTruncate = await readFile(debugFilePath, 'utf8')
+  assert.equal(afterTruncate.trimEnd().split('\n').length, 1)
+  assert.equal(JSON.parse(afterTruncate.trimEnd()).body.step, 'truncate-check')
+
+  // Concurrent writes to /debug must serialize and preserve every NDJSON line intact.
+  const batch = await Promise.all(
+    Array.from({ length: 12 }, (_, index) =>
+      mounted.call(
+        DEBUG_PATH,
+        makeRequest({ method: 'POST', headers: allowedHeaders, body: JSON.stringify({ index }) }),
+      ),
+    ),
+  )
+  for (const response of batch) assert.equal(response.res.statusCode, 200)
+  const lines = (await readFile(debugFilePath, 'utf8')).trimEnd().split('\n')
+  assert.equal(lines.length, 13)
+  const indices = lines.slice(1).map((line) => JSON.parse(line).body.index).sort((a, b) => a - b)
+  assert.deepEqual(indices, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
 })

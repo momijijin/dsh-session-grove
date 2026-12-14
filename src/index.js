@@ -30,7 +30,7 @@ import { createProfileManager } from './host/profile-manager.js'
 import { createChangeHub } from './host/change-hub.js'
 import { removeManagedSkill, repairManagedSkill } from './host/skill-install.js'
 import { createControlTool } from './host/tool.js'
-import { inspectStorageHealth } from './host/storage-health.js'
+import { inspectOrganizeRecoveryHealth, inspectStorageHealth } from './host/storage-health.js'
 import {
   HOST_DOCTOR_SERVICES,
   HOST_ORGANIZE_REQUIRED,
@@ -227,6 +227,16 @@ export const apply = (ctx, config = {}) => {
         quarantined: 0,
       }
     }
+    let organizeRecoveryHealth
+    try {
+      organizeRecoveryHealth = await inspectOrganizeRecoveryHealth(record.storageDir)
+    } catch (error) {
+      organizeRecoveryHealth = {
+        status: 'unreadable',
+        error: error instanceof Error ? error.message : String(error),
+        quarantined: 0,
+      }
+    }
     return {
       ok: true,
       protocol: 1,
@@ -260,6 +270,7 @@ export const apply = (ctx, config = {}) => {
         storageDir: record.storageDir,
         source: record.storageSource,
         health: storageHealth,
+        organizeRecovery: organizeRecoveryHealth,
       },
       services,
       routes: [...mounted.routes],

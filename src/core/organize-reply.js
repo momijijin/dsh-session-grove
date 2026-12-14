@@ -100,29 +100,41 @@ export const reasonOfFailure = (failure) => {
 /** Extract the first balanced `{ ... }` JSON-like substring, ignoring braces inside strings. */
 export const extractFirstJsonObject = (text) => {
   const source = asString(text)
-  for (let start = source.indexOf('{'); start !== -1; start = source.indexOf('{', start + 1)) {
-    let depth = 0
-    let inString = false
-    let escaped = false
-    for (let index = start; index < source.length; index += 1) {
-      const character = source[index]
-      if (inString) {
-        if (escaped) escaped = false
-        else if (character === '\\') escaped = true
-        else if (character === '"') inString = false
-        continue
-      }
-      if (character === '"') {
-        inString = true
-      } else if (character === '{') {
-        depth += 1
-      } else if (character === '}') {
-        depth -= 1
-        if (depth === 0) return source.slice(start, index + 1)
+  const openStack = []
+  let inString = false
+  let escaped = false
+  let bestDepth = Infinity
+  let bestStart = -1
+  let bestEnd = -1
+
+  for (let index = 0; index < source.length; index += 1) {
+    const character = source[index]
+    if (openStack.length === 0) {
+      if (character === '{') openStack.push(index)
+      continue
+    }
+    if (inString) {
+      if (escaped) escaped = false
+      else if (character === '\\') escaped = true
+      else if (character === '"') inString = false
+      continue
+    }
+    if (character === '"') {
+      inString = true
+    } else if (character === '{') {
+      openStack.push(index)
+    } else if (character === '}') {
+      const start = openStack.pop()
+      const depth = openStack.length
+      if (depth === 0) return source.slice(start, index + 1)
+      if (depth < bestDepth) {
+        bestDepth = depth
+        bestStart = start
+        bestEnd = index + 1
       }
     }
   }
-  return null
+  return bestStart === -1 ? null : source.slice(bestStart, bestEnd)
 }
 
 /** Parse one JSON object reply, stripping optional markdown fences or surrounding prose. */

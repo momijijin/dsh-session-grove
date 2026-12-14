@@ -861,3 +861,22 @@ test('buildRenderTree groupFilter × session filter matrix keeps group pruning a
     }
   }
 })
+
+test('buildRenderTree and inferWorkspaceId ignore prototype keys in sessionsById', () => {
+  const doc = docDef(
+    [groupDef('g1', null, { sessionIds: ['constructor', 'toString', 'valueOf', 'real-1'] })],
+    ['toString', 'hasOwnProperty'],
+  )
+  const sessions = { 'real-1': { id: 'real-1', title: 'Real' } }
+  const workspaces = [
+    { workspaceId: 'ws-proto', sessionIds: ['constructor', 'toString'] },
+    { workspaceId: 'ws-real', sessionIds: ['real-1'] },
+  ]
+  const tree = buildRenderTree(doc, sessions, workspaces, { filter: 'all', groupFilter: 'all' })
+  assert.deepEqual(
+    tree.groups[0].children.map((child) => child.session.id),
+    ['real-1'],
+  )
+  assert.deepEqual(tree.ungrouped, [])
+  assert.equal(inferWorkspaceId(doc, 'g1', sessions, workspaces, null), 'ws-real')
+})

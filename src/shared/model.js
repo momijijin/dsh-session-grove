@@ -13,9 +13,11 @@ import {
   MAX_ICON_LENGTH,
 } from './constants.js'
 import { assertArchiveInvariant, computeGroupVisibility, groupArchivedTypeError, isOwnArchived } from './archive.js'
+import { cloneDoc, normalizeColorHex } from './doc-utils.js'
+
+export { cloneDoc, normalizeColorHex } from './doc-utils.js'
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
-const clone = (value) => JSON.parse(JSON.stringify(value))
 const asString = (value) => (typeof value === 'string' ? value : '')
 
 export const emptyDoc = () => ({
@@ -24,8 +26,6 @@ export const emptyDoc = () => ({
   groups: [],
   ungrouped: [],
 })
-
-export const cloneDoc = (doc) => clone(doc)
 
 export const newGroupId = () => {
   const uuid = globalThis.crypto?.randomUUID?.()
@@ -54,21 +54,6 @@ export const COLOR_HEX_RE = /^#[0-9a-f]{6}$/
 
 /** True only for the canonical lowercase 6-digit form (no alpha). */
 export const isColorHex = (value) => typeof value === 'string' && COLOR_HEX_RE.test(value)
-
-/**
- * Normalize user/host input to the canonical `#rrggbb` shape. Accepts `#RGB`,
- * `RGB`, `#RRGGBB` and `RRGGBB`; expands the short form and lowercases it.
- * Alpha (`#RGBA`, `#RRGGBBAA`) and every other shape return `null`.
- */
-export const normalizeColorHex = (value) => {
-  if (typeof value !== 'string') return null
-  const raw = value.trim().replace(/^#/, '')
-  if (/^[0-9a-fA-F]{3}$/.test(raw)) {
-    return `#${raw[0]}${raw[0]}${raw[1]}${raw[1]}${raw[2]}${raw[2]}`.toLowerCase()
-  }
-  if (/^[0-9a-fA-F]{6}$/.test(raw)) return `#${raw.toLowerCase()}`
-  return null
-}
 
 /** Custom color of a group, or null when absent/invalid (display falls back to palette). */
 export const groupColorHex = (group) => (isColorHex(group?.colorHex) ? group.colorHex : null)
@@ -356,8 +341,9 @@ export const inferWorkspaceId = (doc, groupId, sessionsById, workspaces, current
   const group = groupId ? findGroup(doc, groupId) : null
   if (!group) return current
   const ids = new Set()
+  const sessions = isObject(sessionsById) ? sessionsById : null
   for (const sessionId of group.sessionIds) {
-    if (!sessionsById?.[sessionId]) continue
+    if (!sessions || !Object.hasOwn(sessions, sessionId) || !sessions[sessionId]) continue
     const workspace = workspaceOfSession(workspaces, sessionId)
     if (workspace?.workspaceId) ids.add(workspace.workspaceId)
   }
@@ -394,8 +380,9 @@ export const buildRenderTree = (doc, sessionsById = {}, workspaces = [], options
   const statuses = options.statuses instanceof Map ? options.statuses : null
   const subagentCounts = options.subagentCounts instanceof Map ? options.subagentCounts : null
   const sessions = isObject(sessionsById) ? sessionsById : {}
-  const visible = (id) => sessionVisible(sessions[id], id, archivedSet, filter, currentSessionId)
-  const makeSession = (id) => sessionNode(sessions[id], archivedSet, statuses, workspaces, subagentCounts)
+  const sessionOf = (id) => (Object.hasOwn(sessions, id) ? sessions[id] : undefined)
+  const visible = (id) => sessionVisible(sessionOf(id), id, archivedSet, filter, currentSessionId)
+  const makeSession = (id) => sessionNode(sessionOf(id), archivedSet, statuses, workspaces, subagentCounts)
 
   // Group filtering owns the tree shape; the session tri-state only applies
   // inside groups that survive it (spec §4.2/§4.3). One shared projection feeds
