@@ -4,12 +4,17 @@
  * dialog-profile.js and profile-preview.js.
  */
 import { createElement, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { clientRuntime as rt } from '../adapters/client-runtime.js'
 import { dialogConfirmPayload, initialDialogSelection, isSelectionDialog, selectionIsValid } from '../core/dialog-selection.js'
 import { MAX_GROUP_NAME, PLUGIN_VERSION } from '../shared/constants.js'
 import { isColorHex } from '../shared/model.js'
 import { DIALOG_KEYS, groupDialogBody } from './dialog-bodies.js'
-import { centeredDialogRect, clampDialogRect, dialogRectFromElement, dragDialogRect, readDialogGeometries, resolveDialogRect, resizeDialogRect, saveDialogGeometry } from './dialog-geometry.js'
+import { OrganizeDialog } from './organize-dialog.js'
+import {
+  centeredDialogRect, createDialogGestureGeometry, dialogRectFromElement, dragDialogRect, projectDialogPreference,
+  readDialogGeometries, resolveDialogRect, resizeDialogRect, saveDialogGeometry, updateDialogPreference,
+} from './dialog-geometry.js'
 import { createDialogGestureFrame } from './dialog-frame.js'
 import { createFrameBatch } from './frame-batch.js'
 import { dialogKeyboardDelta } from './dialog-keyboard.js'
@@ -27,13 +32,16 @@ import {
 
 const h = createElement
 const dispatch = (action, payload) => rt()?.store.dispatch(action, payload)
+const ORGANIZE_DEFAULT_SIZE = Object.freeze({ width: 920, height: 700 })
+const dialogViewport = () => [globalThis.innerWidth, globalThis.innerHeight]
 const focusableSelector =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
 
 const focusableIn = (element) =>
   Array.from(element?.querySelectorAll?.(focusableSelector) ?? []).filter(
     (candidate) =>
-      candidate instanceof globalThis.HTMLElement &&
+      candidate instanceof (element?.ownerDocument?.defaultView?.HTMLElement ?? globalThis.HTMLElement) &&
+      !candidate.matches?.(':disabled') &&
       !candidate.closest('[aria-hidden="true"]') &&
       candidate.getClientRects().length > 0
   )
@@ -46,13 +54,41 @@ const focusableIn = (element) =>
 export const shouldFocusDialogTarget = (activeElement, dialogElement) =>
   !(activeElement && dialogElement?.contains?.(activeElement) && activeElement !== dialogElement)
 
+const canRestoreOrganizerFocus = (element) =>
+  element.isConnected && !element.closest('[inert]') && !element.matches(':disabled') &&
+  element.getClientRects().length > 0 && element.ownerDocument.defaultView?.getComputedStyle(element).visibility === 'visible'
 
-export const DialogHost = ({ store, props, sessionsById }) => {
+const applyOrganizerScope = (backdrop, scope, direction) => {
+  const { body, defaultView } = backdrop.ownerDocument
+  const source = defaultView?.getComputedStyle(scope ?? body)
+  backdrop.dir = direction ?? source?.direction ?? 'ltr'
+  if (!scope || !source) return
+  const bodyStyle = defaultView.getComputedStyle(body)
+  const scopedTokens = []
+  for (const name of source) {
+    if (!name.startsWith('--dsw-')) continue
+    const value = source.getPropertyValue(name)
+    if (value !== bodyStyle.getPropertyValue(name)) scopedTokens.push([name, value])
+  }
+  // Leave document-wide theme tokens inherited so host theme changes still flow through.
+  backdrop.style.cssText = ''
+  backdrop.style.fontSize = source.fontSize
+  backdrop.style.fontFamily = source.fontFamily
+  if (source.colorScheme !== bodyStyle.colorScheme) backdrop.style.colorScheme = source.colorScheme
+  for (const [name, value] of scopedTokens) backdrop.style.setProperty(name, value)
+}
+
+export const DialogHost = ({ store, props, sessionsById, rootRef, direction }) => {
   const perfRenderStart = perfEnabled() ? perfNow() : 0
   perfRender('DialogHost')
   const dialog = store.dialog
   const t = rt()?.t
   const dialogKind = dialog?.kind ?? ''
+  const isOrganize = dialogKind === 'organize'
+  const organizerScope = isOrganize ? rootRef?.current : null
+  const ownerDocument = organizerScope?.ownerDocument ?? globalThis.document
+  const portalBody = isOrganize && ownerDocument?.body?.nodeType === 1 ? ownerDocument.body : null
+  const defaultSize = isOrganize ? ORGANIZE_DEFAULT_SIZE : null
   const isProfilePreview = dialogKind === 'profile-preview'
   const needsNameInput =
     dialogKind === 'new-group' ||
@@ -77,18 +113,32 @@ export const DialogHost = ({ store, props, sessionsById }) => {
   const restoreFocusRef = useRef(null)
   const [dialogRect, setDialogRect] = useState(null)
   const dialogRectRef = useRef(null)
+  const preferredRectRef = useRef(null)
+  const keyboardGeometryChanged = useRef(false)
   const gestureRef = useRef(null)
-  const gestureCleanupRef = useRef(null)
   const debugSentRef = useRef(null)
-  dialogRectRef.current = dialogRect
-  useEffect(() => {
-    if (!dialog) {
-      setDialogRect(null)
-      return
-    }
-    const saved = readDialogGeometries()[dialog.kind]
-    setDialogRect(saved ? clampDialogRect(saved, globalThis.innerWidth, globalThis.innerHeight) : null)
-  }, [dialog?.kind])
+  const showDialogRect = (rect) => {
+    dialogRectRef.current = rect
+    setDialogRect(rect)
+  }
+  const idleDialogRect = (width, height) =>
+    projectDialogPreference(preferredRectRef.current, width, height, isOrganize, defaultSize)
+
+  const refreshDialogRect = () => {
+    const [width, height] = dialogViewport()
+    showDialogRect(gestureRef.current?.geometry.rectForViewport(width, height) ?? idleDialogRect(width, height))
+  }
+  useLayoutEffect(() => {
+    preferredRectRef.current = dialogKind ? readDialogGeometries()[dialogKind] ?? null : null
+    keyboardGeometryChanged.current = false
+    showDialogRect(idleDialogRect(...dialogViewport()))
+  }, [dialogKind])
+
+  useLayoutEffect(() => {
+    if (!portalBody) return
+    const backdrop = dialogRef.current?.parentElement
+    if (backdrop) applyOrganizerScope(backdrop, rootRef?.current, direction)
+  }, [portalBody, organizerScope, direction])
 
   // SPEC §9.3: Escape closes the preview through the generic dialog action; the
   // preview target/token must be cleared with it, otherwise the next switch
@@ -103,20 +153,29 @@ export const DialogHost = ({ store, props, sessionsById }) => {
     if (!dialog) {
       const previous = restoreFocusRef.current
       restoreFocusRef.current = null
-      if (previous && typeof previous.focus === 'function') {
-        const active = globalThis.document?.activeElement
-        if (!active || active === globalThis.document?.body || dialogRef.current?.contains?.(active)) {
-          previous.focus({ preventScroll: true })
+      if (previous && typeof previous.element.focus === 'function') {
+        const doc = previous.organizer ? previous.element.ownerDocument : globalThis.document
+        const active = doc?.activeElement
+        if ((!active || active === doc?.body || dialogRef.current?.contains?.(active)) &&
+            (!previous.organizer || canRestoreOrganizerFocus(previous.element))) {
+          previous.element.focus({ preventScroll: true })
         }
       }
       return undefined
     }
-    if (!restoreFocusRef.current) {
-      const active = globalThis.document?.activeElement
-      if (active && active !== globalThis.document?.body) restoreFocusRef.current = active
+    const element = dialogRef.current
+    const scope = isOrganize && (rootRef?.current ?? element?.closest('.dsg-root'))
+    const opener = scope && scope.querySelector('[data-testid="session-groups-profile-trigger"]')
+    if (opener) {
+      restoreFocusRef.current = { element: opener, organizer: true }
+    } else if (!restoreFocusRef.current) {
+      const active = ownerDocument?.activeElement
+      if (active && active !== ownerDocument.body && !element?.contains(active)) {
+        restoreFocusRef.current = { element: active, organizer: isOrganize }
+      }
     }
     const timer = setTimeout(() => {
-      if (!shouldFocusDialogTarget(globalThis.document?.activeElement, dialogRef.current)) return
+      if (!shouldFocusDialogTarget(ownerDocument?.activeElement, dialogRef.current)) return
       if (needsNameInput) {
         inputRef.current?.focus()
         return
@@ -131,12 +190,25 @@ export const DialogHost = ({ store, props, sessionsById }) => {
       }
     }, 10)
     return () => clearTimeout(timer)
-  }, [dialog])
+  }, [dialog, ownerDocument])
 
   useEffect(() => {
     if (!dialog) return undefined
+    const keyWindow = ownerDocument?.defaultView ?? globalThis
+    // Capture on window so the shell's document-capture shortcut cannot close
+    // the modal before the organizer checks what Escape may do.
+    const onWindowEscape = (event) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      // Commit the name as on a pointer dismissal, before the preview is disabled.
+      const active = dialogRef.current?.ownerDocument.activeElement
+      if (active?.matches('.dsg-organize-rename:not(:disabled)') && dialogRef.current.contains(active)) active.blur()
+      rt()?.organize?.requestDismiss?.()
+    }
     const onKeyDown = (event) => {
       if (event.key === 'Escape') {
+        if (isOrganize) return
         event.preventDefault()
         event.stopPropagation()
         // SPEC §9.5: the rename/archive confirm dialogs return to the manage
@@ -157,28 +229,32 @@ export const DialogHost = ({ store, props, sessionsById }) => {
       }
       const first = focusables[0]
       const last = focusables[focusables.length - 1]
-      const active = globalThis.document?.activeElement
+      const active = ownerDocument?.activeElement
       const inside = element.contains(active)
+      const focusBoundary = (target) => target.focus({ preventScroll: !isOrganize })
       if (event.shiftKey) {
-        if (!inside || active === first) {
+        if (!inside || active === element || active === first) {
           event.preventDefault()
-          last.focus({ preventScroll: true })
+          focusBoundary(last)
         }
       } else if (!inside || active === last) {
         event.preventDefault()
-        first.focus({ preventScroll: true })
+        focusBoundary(first)
       }
     }
-    globalThis.document?.addEventListener('keydown', onKeyDown, true)
-    return () => globalThis.document?.removeEventListener('keydown', onKeyDown, true)
-  }, [dialog])
+    ownerDocument?.addEventListener('keydown', onKeyDown, true)
+    if (isOrganize) keyWindow.addEventListener?.('keydown', onWindowEscape, true)
+    return () => {
+      ownerDocument?.removeEventListener('keydown', onKeyDown, true)
+      if (isOrganize) keyWindow.removeEventListener?.('keydown', onWindowEscape, true)
+    }
+  }, [dialog, ownerDocument])
 
-  // Measure the natural dialog once when there is no saved geometry; after that
-  // the explicit rect is the single source of truth for drag/resize.
+  // Measure the natural dialog once when there is no saved geometry.
   useLayoutEffect(() => {
-    if (!dialog || dialogRect !== null) return
+    if (!dialog || isOrganize || dialogRect !== null) return
     const element = dialogRef.current
-    if (!element) return
+    if (!element || preferredRectRef.current) return
     const box = element.getBoundingClientRect()
     const titlebar = element.querySelector('.dsg-dialog-titlebar')
     const content = element.querySelector('.dsg-dialog-content')
@@ -213,25 +289,17 @@ export const DialogHost = ({ store, props, sessionsById }) => {
           Math.min(560, Math.max(0, globalThis.innerHeight - 24))
         )
       : naturalHeight
-    setDialogRect(
-      centeredDialogRect(
-        box.width || (isProfilePreview ? 560 : wideKind ? 420 : 360),
-        initialHeight || 320,
-        globalThis.innerWidth,
-        globalThis.innerHeight
-      )
-    )
+    const width = isProfilePreview ? 560 : wideKind ? 420 : 360
+    const height = initialHeight || 320
+    const centered = centeredDialogRect(box.width || width, height, globalThis.innerWidth, globalThis.innerHeight)
+    preferredRectRef.current = { ...centered, width, height }
+    showDialogRect(centered)
   }, [dialog, dialogRect])
 
   useEffect(() => {
     if (!dialog || dialogRect === null) return undefined
-    const onResize = () => {
-      const next = clampDialogRect(dialogRectRef.current ?? dialogRect, globalThis.innerWidth, globalThis.innerHeight)
-      setDialogRect(next)
-      saveDialogGeometry(dialog.kind, next)
-    }
-    globalThis.addEventListener('resize', onResize)
-    return () => globalThis.removeEventListener('resize', onResize)
+    globalThis.addEventListener('resize', refreshDialogRect)
+    return () => globalThis.removeEventListener('resize', refreshDialogRect)
   }, [dialog?.kind, dialogRect === null])
 
   useEffect(() => {
@@ -349,45 +417,69 @@ export const DialogHost = ({ store, props, sessionsById }) => {
     return () => clearTimeout(timer)
   }, [dialog?.kind])
 
-  // The explicit in-memory rect is the gesture source of truth; before the
-  // natural measurement lands (or after a reset clears it) fall back to the
-  // element's rendered box so keyboard move/resize still work instead of
-  // silently doing nothing.
-  const currentDialogRect = () =>
-    resolveDialogRect(
+  // The viewport can change before its resize notification. Resolve the input
+  // baseline against the live bounds before deciding which axes the user edited.
+  const currentDialogRect = (width, height) =>
+    gestureRef.current?.geometry.rectForViewport(width, height) ?? idleDialogRect(width, height) ?? resolveDialogRect(
       dialogRectRef.current,
       dialogRectFromElement(dialogRef.current),
-      globalThis.innerWidth,
-      globalThis.innerHeight
+      width,
+      height,
+      isOrganize
     )
 
+  const preferredFor = (start) =>
+    preferredRectRef.current ?? { ...start, ...defaultSize }
+
+  const keyboardDialogGeometry = () => {
+    const gesture = gestureRef.current
+    // Apply any earlier pointer sample before resolving the keyboard baseline.
+    gesture?.batch.flush()
+    const [width, height] = dialogViewport()
+    const current = currentDialogRect(width, height)
+    const idle = gesture
+      ? idleDialogRect(width, height) ?? projectDialogPreference(gesture.start, width, height, isOrganize)
+      : current
+    return { width, height, current, idle, geometry: gesture?.geometry }
+  }
+
   const beginDialogGesture = (event, dir = null) => {
-    if (!dialog || event.button !== 0) return
+    if (!dialog || event.button !== 0 || gestureRef.current) return
     if (dir === null && event.target?.closest?.('button, input, textarea, select, a')) return
-    const start = currentDialogRect()
+    const [viewportWidth, viewportHeight] = dialogViewport()
+    const start = currentDialogRect(viewportWidth, viewportHeight)
     if (!start) return
     event.preventDefault()
     event.stopPropagation()
-    perfBeginGesture(dir === null ? 'dialog-move' : 'dialog-resize')
+    const gestureName = dir === null ? 'dialog-move' : 'dialog-resize'
+    perfBeginGesture(gestureName)
     const doc = event.currentTarget?.ownerDocument ?? globalThis.document
-    const gesture = { start, x: event.clientX, y: event.clientY, dir }
-    gestureRef.current = gesture
+    const geometry = createDialogGestureGeometry({
+      start, preferred: preferredRectRef.current, dir, x: event.clientX, y: event.clientY,
+      viewportWidth, viewportHeight, fullyVisible: isOrganize, defaultSize,
+    })
+    const batch = createFrameBatch()
+    const gesture = {
+      pointerId: event.pointerId,
+      geometry,
+      batch,
+      start,
+      dispose() {
+        detachListeners()
+        frame.dispose()
+        perfEndGesture(gestureName)
+      },
+    }
     // SPEC §14.2.1: pointermoves only record the newest sample; one frame solves
-    // and commits the rect. The frame owns `dialogRectRef` so the ref never lags
-    // the state the next `onEnd` persists (N2).
+    // and commits the rect. Viewport changes can reproject the current sample.
     const frame = createDialogGestureFrame({
-      batch: createFrameBatch(),
+      batch,
       solve: (x, y) => {
-        // A newer pointerdown replaced this gesture: its frame must not commit.
         if (gestureRef.current !== gesture) return null
         // P4: the sample covers one applied frame, not every pointermove.
         const stopMove = perfSpan('dialogGestureMoveMs')
         try {
-          const dx = x - gesture.x
-          const dy = y - gesture.y
-          return gesture.dir
-            ? resizeDialogRect(gesture.start, gesture.dir, dx, dy, globalThis.innerWidth, globalThis.innerHeight)
-            : dragDialogRect(gesture.start, dx, dy, globalThis.innerWidth, globalThis.innerHeight)
+          return geometry.move(x, y, ...dialogViewport())
         } finally {
           stopMove()
         }
@@ -395,51 +487,56 @@ export const DialogHost = ({ store, props, sessionsById }) => {
       rectRef: dialogRectRef,
       setRect: setDialogRect,
     })
+    const ownsPointer = (pointerEvent) =>
+      gestureRef.current === gesture && pointerEvent.pointerId === gesture.pointerId
     const onMove = (moveEvent) => {
+      if (!ownsPointer(moveEvent)) return
       perfCount('dialog:gestureMove')
       frame.move(moveEvent.clientX, moveEvent.clientY)
     }
     const onEnd = (endEvent) => {
-      const current = gestureRef.current
-      doc?.removeEventListener?.('pointermove', onMove)
-      doc?.removeEventListener?.('pointerup', onEnd)
-      doc?.removeEventListener?.('pointercancel', onEnd)
-      gestureCleanupRef.current = null
+      if (!ownsPointer(endEvent)) return
+      detachListeners()
       // pointerup/pointercancel: drop the queued frame and land the release
       // position synchronously, so the saved geometry matches the last sample.
       // Chromium reports pointercancel with clientX/clientY = 0 when scrolling
       // takes over, so only a real pointerup contributes release coordinates; a
       // cancel settles from the frame's newest pending sample instead.
-      const release = endEvent?.type === 'pointerup' ? endEvent : null
-      frame.end(release?.clientX, release?.clientY)
-      gestureRef.current = null
-      if (current && dialogRectRef.current) saveDialogGeometry(dialog.kind, dialogRectRef.current)
-      if (current) perfEndGesture(current.dir ? 'dialog-resize' : 'dialog-move')
+      const release = endEvent.type === 'pointerup' ? endEvent : null
+      try {
+        frame.end(release?.clientX, release?.clientY)
+        const preferred = geometry.getPreference()
+        const current = preferredRectRef.current
+        if (preferred && Object.keys(preferred).some((key) => preferred[key] !== current?.[key])) {
+          preferredRectRef.current = preferred
+          saveDialogGeometry(dialog.kind, preferred)
+        }
+        showDialogRect(idleDialogRect(...dialogViewport()))
+      } finally {
+        gestureRef.current = null
+        perfEndGesture(gestureName)
+      }
     }
-    doc?.addEventListener?.('pointermove', onMove)
-    doc?.addEventListener?.('pointerup', onEnd)
-    doc?.addEventListener?.('pointercancel', onEnd)
-    gestureCleanupRef.current = () => {
+    const detachListeners = () => {
       doc?.removeEventListener?.('pointermove', onMove)
       doc?.removeEventListener?.('pointerup', onEnd)
       doc?.removeEventListener?.('pointercancel', onEnd)
-      // Unmount mid-gesture: never leave the queued frame running.
-      frame.dispose()
     }
+    gestureRef.current = gesture
+    doc?.addEventListener?.('pointermove', onMove)
+    doc?.addEventListener?.('pointerup', onEnd)
+    doc?.addEventListener?.('pointercancel', onEnd)
   }
 
-  // A dialog can unmount mid-gesture; release its window listeners and close
-  // only the gesture this dialog opened. A bare `perfEndGesture()` would end
-  // whatever gesture happens to be open (e.g. a sidebar resize).
-  useEffect(
+  // A dialog can unmount mid-gesture; cancel its frame and document listeners
+  // when the dialog is removed or replaced in the layout commit.
+  useLayoutEffect(
     () => () => {
       const gesture = gestureRef.current
       gestureRef.current = null
-      gestureCleanupRef.current?.()
-      gestureCleanupRef.current = null
-      if (gesture) perfEndGesture(gesture.dir ? 'dialog-resize' : 'dialog-move')
+      gesture?.dispose()
     },
-    []
+    [dialogKind]
   )
   useEffect(() => {
     const seedKey = dialog
@@ -472,37 +569,127 @@ export const DialogHost = ({ store, props, sessionsById }) => {
   }
   const confirm = (payload) => rt()?.confirmDialog(dialog, payload)
   const persistDialogRect = () => {
-    if (dialogRectRef.current) saveDialogGeometry(dialog.kind, dialogRectRef.current)
+    if (!keyboardGeometryChanged.current) return
+    keyboardGeometryChanged.current = false
+    saveDialogGeometry(dialog.kind, preferredRectRef.current)
   }
-  const moveDialogByKeyboard = (event) => {
+  const editDialogByKeyboard = (event, dir = null) => {
     const delta = dialogKeyboardDelta(event.key, event.shiftKey)
-    if (delta.dx === 0 && delta.dy === 0) return false
+    if (delta.dx === 0 && delta.dy === 0) return
     event.preventDefault()
-    const current = currentDialogRect()
-    if (!current) return true
-    const next = dragDialogRect(current, delta.dx, delta.dy, globalThis.innerWidth, globalThis.innerHeight)
-    dialogRectRef.current = next
-    setDialogRect(next)
-    return true
-  }
-  const resizeDialogByKeyboard = (event) => {
-    const delta = dialogKeyboardDelta(event.key, event.shiftKey)
-    if (delta.dx === 0 && delta.dy === 0) return false
-    event.preventDefault()
-    const current = currentDialogRect()
-    if (!current) return true
-    const next = resizeDialogRect(current, 'se', delta.dx, delta.dy, globalThis.innerWidth, globalThis.innerHeight)
-    dialogRectRef.current = next
-    setDialogRect(next)
-    return true
+    const { width, height, current, idle, geometry } = keyboardDialogGeometry()
+    if (!current) return
+    const adjust = (rect) => dir
+      ? resizeDialogRect(rect, dir, delta.dx, delta.dy, width, height, isOrganize)
+      : dragDialogRect(rect, delta.dx, delta.dy, width, height, isOrganize)
+    const next = adjust(current)
+    const previous = preferredFor(idle)
+    const pending = geometry?.getPreference() ?? previous
+    const combined = updateDialogPreference(pending, current, next)
+    if (combined !== pending) {
+      geometry?.rebase(next, combined)
+      // Keyup persists the same keyboard action on the pointer-free baseline.
+      const preferred = geometry ? updateDialogPreference(previous, idle, adjust(idle)) : combined
+      if (preferred !== previous) {
+        preferredRectRef.current = preferred
+        keyboardGeometryChanged.current = true
+      }
+    }
+    showDialogRect(next)
   }
   const resetDialogRect = () => {
-    const current = dialogRectRef.current
+    const { width, height, current, idle, geometry } = keyboardDialogGeometry()
     if (!current) return
-    const next = centeredDialogRect(current.width, current.height, globalThis.innerWidth, globalThis.innerHeight)
-    dialogRectRef.current = next
-    setDialogRect(next)
-    saveDialogGeometry(dialog.kind, next)
+    const preferred = preferredFor(idle)
+    const center = (rect) => centeredDialogRect(rect.width, rect.height, width, height, isOrganize)
+    // Center the size that fits this viewport and persist only the position.
+    const next = center(idle)
+    preferredRectRef.current = { ...preferred, x: next.x, y: next.y }
+    if (geometry) {
+      const preview = center(current)
+      const pending = { ...(geometry.getPreference() ?? preferred), x: preview.x, y: preview.y }
+      showDialogRect(geometry.rebase(preview, pending))
+    } else {
+      showDialogRect(next)
+    }
+    saveDialogGeometry(dialog.kind, preferredRectRef.current)
+  }
+  const frameProps = {
+    ref: dialogRef,
+    role: 'dialog',
+    tabindex: '-1',
+    'aria-modal': 'true',
+    'aria-labelledby': isOrganize ? 'dsg-organize-title' : 'dsg-dialog-title',
+    'data-kind': dialog.kind,
+    'data-positioned': dialogRect ? 'true' : 'false',
+    style: dialogRect
+      ? {
+          left: `${dialogRect.x}px`,
+          top: `${dialogRect.y}px`,
+          width: `${dialogRect.width}px`,
+          height: `${dialogRect.height}px`,
+        }
+      : undefined,
+  }
+  const renderTitlebar = (title, extra) => h(
+    'div',
+    {
+      class: isOrganize ? 'dsg-dialog-titlebar dsg-organize-titlebar' : 'dsg-dialog-titlebar',
+      'data-testid': 'session-groups-dialog-titlebar',
+      tabindex: '0',
+      'aria-label': t('dialog.moveDialog'),
+      onPointerDown: (event) => beginDialogGesture(event),
+      onKeyDown: (event) => {
+        if (event.target !== event.currentTarget) return
+        if (event.key === 'Home') {
+          event.preventDefault()
+          resetDialogRect()
+          return
+        }
+        editDialogByKeyboard(event)
+      },
+      onKeyUp: (event) => {
+        if (event.target === event.currentTarget && /^Arrow(?:Up|Down|Left|Right)$/.test(event.key)) persistDialogRect()
+      },
+    },
+    h('div', { id: frameProps['aria-labelledby'], class: 'dsg-dialog-title' }, title),
+    extra
+  )
+  const handles = ['n', 'e', 's', 'w', 'ne', 'nw', 'se', 'sw'].map((dir) => {
+    const keyboardResizable = dir === 'se'
+    return h('div', {
+      key: dir,
+      class: 'dsg-dialog-resizer',
+      'data-dir': dir,
+      ...(keyboardResizable
+        ? {
+            'data-testid': 'session-groups-dialog-resizer',
+            tabindex: '0',
+            role: 'separator',
+            'aria-label': t('dialog.resizeDialog'),
+          }
+        : { 'aria-hidden': 'true' }),
+      onKeyDown: keyboardResizable
+        ? (event) => {
+            if (event.key === 'Home') {
+              event.preventDefault()
+              resetDialogRect()
+              return
+            }
+            editDialogByKeyboard(event, dir)
+          }
+        : undefined,
+      onKeyUp: keyboardResizable
+        ? (event) => {
+            if (/^Arrow(?:Up|Down|Left|Right)$/.test(event.key)) persistDialogRect()
+          }
+        : undefined,
+      onPointerDown: (event) => beginDialogGesture(event, dir),
+    })
+  })
+  if (isOrganize) {
+    const organizer = h(OrganizeDialog, { store, t, frameProps, renderTitlebar, handles })
+    return portalBody ? createPortal(organizer, portalBody) : organizer
   }
   const errorText = dialog.error
     ? t(dialog.error === 'name-required' ? 'dialog.namePlaceholder' : dialog.error, dialog.errorParams ?? undefined)
@@ -599,47 +786,8 @@ export const DialogHost = ({ store, props, sessionsById }) => {
     },
     h(
       'div',
-      {
-        ref: dialogRef,
-        class: 'dsg-dialog',
-        role: 'dialog',
-        tabindex: '-1',
-        'aria-modal': 'true',
-        'aria-labelledby': 'dsg-dialog-title',
-        'data-testid': 'session-groups-dialog',
-        'data-kind': dialog.kind,
-        'data-positioned': dialogRect ? 'true' : 'false',
-        style: dialogRect
-          ? {
-              left: `${dialogRect.x}px`,
-              top: `${dialogRect.y}px`,
-              width: `${dialogRect.width}px`,
-              height: `${dialogRect.height}px`,
-            }
-          : undefined,
-      },
-      h(
-        'div',
-        {
-          class: 'dsg-dialog-titlebar',
-          'data-testid': 'session-groups-dialog-titlebar',
-          tabindex: '0',
-          'aria-label': t('dialog.moveDialog'),
-          onPointerDown: (event) => beginDialogGesture(event),
-          onKeyDown: (event) => {
-            if (event.key === 'Home') {
-              event.preventDefault()
-              resetDialogRect()
-              return
-            }
-            moveDialogByKeyboard(event)
-          },
-          onKeyUp: (event) => {
-            if (/^Arrow(?:Up|Down|Left|Right)$/.test(event.key)) persistDialogRect()
-          },
-        },
-        h('div', { id: 'dsg-dialog-title', class: 'dsg-dialog-title' }, title)
-      ),
+      { ...frameProps, class: 'dsg-dialog', 'data-testid': 'session-groups-dialog' },
+      renderTitlebar(title),
       h(
         ScrollArea,
         { className: 'dsg-dialog-content' },
@@ -713,38 +861,7 @@ export const DialogHost = ({ store, props, sessionsById }) => {
               ),
             ])
       ),
-      ...['n', 'e', 's', 'w', 'ne', 'nw', 'se', 'sw'].map((dir) => {
-        const keyboardResizable = dir === 'se'
-        return h('div', {
-          key: dir,
-          class: 'dsg-dialog-resizer',
-          'data-dir': dir,
-          ...(keyboardResizable
-            ? {
-                'data-testid': 'session-groups-dialog-resizer',
-                tabindex: '0',
-                role: 'separator',
-                'aria-label': t('dialog.resizeDialog'),
-              }
-            : { 'aria-hidden': 'true' }),
-          onKeyDown: keyboardResizable
-            ? (event) => {
-                if (event.key === 'Home') {
-                  event.preventDefault()
-                  resetDialogRect()
-                  return
-                }
-                resizeDialogByKeyboard(event)
-              }
-            : undefined,
-          onKeyUp: keyboardResizable
-            ? (event) => {
-                if (/^Arrow(?:Up|Down|Left|Right)$/.test(event.key)) persistDialogRect()
-              }
-            : undefined,
-          onPointerDown: (event) => beginDialogGesture(event, dir),
-        })
-      })
+      ...handles
     )
   )
 }

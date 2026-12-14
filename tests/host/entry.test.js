@@ -60,10 +60,21 @@ test('0.2.18 exposes a plugin-manager Config with diagnostics and debug probe of
   assert.equal(Config.dict.diagnostics.meta.default, false)
   assert.equal(Config.dict.debugProbe.type, 'boolean')
   assert.equal(Config.dict.debugProbe.meta.default, false)
-  for (const key of ['diagnostics', 'debugProbe', 'controlApi', 'controlDestructive', 'controlSessions', 'perf']) {
+  for (const key of [
+    'diagnostics',
+    'debugProbe',
+    'controlApi',
+    'controlDestructive',
+    'controlSessions',
+    'organize',
+    'perf',
+  ]) {
     assert.equal(Config.dict[key].meta.volatile, true, `${key} must be served by the host config form`)
     assert.equal(Config.dict[key].meta.default, false, `${key} must default off`)
   }
+  // 0.4.0-beta.67: the AI organizer is opt-in and off by default (spec §3.13).
+  assert.equal(Config.dict.organize.type, 'boolean')
+  assert.equal(Config.dict.organize.meta.default, false)
 })
 
 test('apply registers the native control tool when the tools service is present', async (t) => {
@@ -104,7 +115,7 @@ test('native control tool doctor reports live host compatibility, gates, storage
   assert.equal(report.ok, true)
   assert.equal(report.protocol, 1)
   assert.equal(typeof report.plugin.version, 'string')
-  assert.equal(report.plugin.supportedRange, '>=0.2.0-rc.2 <0.3.0')
+  assert.equal(report.plugin.supportedRange, '>=0.2.0-rc.2 <0.4.0')
   assert.equal(report.host.compatibility.supported, true)
   assert.equal(report.host.capabilities.webServerRegister, true)
   assert.equal(report.host.startupCapabilities.webServerRegister, true)
@@ -133,9 +144,27 @@ test('apply() returns void synchronously and mounts the host routes inside ctx.e
 
   // Cordis 4.0.5 treats the return value as the plugin effect list.
   assert.equal(returned, undefined)
-  assert.equal(routes.length, 22)
+  assert.equal(routes.length, 31)
   assert.equal(routes.some((route) => route.path === '/dsh-session-grove/control/catalog'), true)
   assert.equal(routes.some((route) => route.path === PERF_PATH), true, 'the .66 perf ingest is mounted in production')
+  for (const path of [
+    '/dsh-session-grove/organize/status',
+    '/dsh-session-grove/organize/estimate',
+    '/dsh-session-grove/organize/plan',
+    '/dsh-session-grove/organize/apply',
+    '/dsh-session-grove/organize/cancel',
+    '/dsh-session-grove/organize/run/start',
+    '/dsh-session-grove/organize/run/status',
+    '/dsh-session-grove/organize/run/result',
+    '/dsh-session-grove/organize/run/draft',
+  ]) {
+    assert.equal(routes.some((route) => route.path === path), true, `${path} must be mounted in production`)
+  }
+  assert.equal(
+    routes.some((route) => route.path.includes('/organize/signal')),
+    false,
+    'there is deliberately no /organize/signal route',
+  )
   for (const path of [
     PROFILES_PATH,
     PROFILES_PREVIEW_PATH,

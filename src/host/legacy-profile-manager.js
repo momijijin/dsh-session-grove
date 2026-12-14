@@ -30,10 +30,11 @@ export const createLegacyProfileManager = (store) => {
     }
   }
   return {
-    // Informational only: the legacy adapter's routes never derive artifacts
-    // from a profile path, and synthetic test stores may omit `path`.
+    // Synthetic stores may omit a path; background runs then fail closed.
     storageDir: typeof store?.path === 'string' && store.path.length > 0 ? dirname(store.path) : null,
+    defaultFilePath: store?.path,
     activeId: async () => DEFAULT_PROFILE_ID,
+    peekRegistry: async () => ({ kind: 'missing', exists: false }),
     activeStore: async () => store,
     storeFor: (id) => {
       assertDefault(id)

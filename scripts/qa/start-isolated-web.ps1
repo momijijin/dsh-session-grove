@@ -31,6 +31,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$cliInAsar = $false
 
 if ($HostRoot -ne '') {
   $desktop = Join-Path $HostRoot 'DeepSeek Harness.exe'
@@ -40,9 +41,19 @@ if ($HostRoot -ne '') {
 } else {
   $desktop = Join-Path $env:LOCALAPPDATA 'Programs\DSH Desktop\DSH Desktop.exe'
   $cli = Join-Path $env:LOCALAPPDATA 'Programs\DSH Desktop\resources\app\lib\desktop-cli.js'
+  # Desktop 0.14+ ships the CLI inside app.asar; the old resources/app layout
+  # is gone. Electron can execute the asar virtual path under
+  # ELECTRON_RUN_AS_NODE, so detect the archive, not the virtual child path.
+  if (-not (Test-Path -LiteralPath $cli)) {
+    $asar = Join-Path $env:LOCALAPPDATA 'Programs\DSH Desktop\resources\app.asar'
+    if (Test-Path -LiteralPath $asar) {
+      $cli = Join-Path $asar 'node_modules\@deepseek-ai\dsh\lib\bin.js'
+      $cliInAsar = $true
+    }
+  }
 }
 if (-not (Test-Path -LiteralPath $desktop)) { throw "host executable not found: $desktop" }
-if ($HostRoot -eq '' -and (-not $cli -or -not (Test-Path -LiteralPath $cli))) { throw "host CLI not found: $cli" }
+if ($HostRoot -eq '' -and -not $cliInAsar -and (-not $cli -or -not (Test-Path -LiteralPath $cli))) { throw "host CLI not found: $cli" }
 if (-not (Test-Path -LiteralPath $Tarball)) { throw "Tarball not found: $Tarball" }
 
 $realHome = [System.IO.Path]::GetFullPath((Join-Path $env:USERPROFILE '.dsh'))

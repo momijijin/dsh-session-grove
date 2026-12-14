@@ -1,13 +1,82 @@
-# 0.4.0-beta.65 本地测试结果（当前轮）
+# 0.4.0-beta.67 本地测试结果（当前轮）
 
-> `docs/TEST-MATRIX.md` 仍是当前可重复验证状态、语言覆盖与测试缺口的**真相源**；本文件记录 2026-11-13 本地候选树的实际执行结果，并保留 `0.4.0-beta.63` 历史轮与 `0.4.0-beta.13` 历史快照（见文末）。`.65` 已发布为 `v0.4.0-beta.65`（2026-11-13）；上一发布为 `0.4.0-beta.64`（2026-11-12）。
+> `docs/TEST-MATRIX.md` 仍是当前可重复验证状态、语言覆盖与测试缺口的**真相源**；本文件记录 2026-12-14 `.67` 准备发版候选树（`feature/organize-batch-selection`，代码 HEAD `1445a86`）的实际执行结果，并保留 `2e5e870` 稳定化轮以及 `0.4.0-beta.65`、`0.4.0-beta.63` 与 `0.4.0-beta.13` 历史轮快照（见下文）。最新已发布 tag 仍为 `v0.4.0-beta.66`（2026-11-16）。
+
+- 日期：2026-12-14
+- 版本：`0.4.0-beta.67`（准备发版候选树；最近已发布 `v0.4.0-beta.66`，2026-11-16）
+- 验证代码 HEAD：`1445a864a0ba46e6a689119c7a0e165643e5035d`
+- 代码证据 tarball：`%TEMP%\dsg-pack-67-polish\dsh-session-grove-0.4.0-beta.67.tgz`（**1,394,860 bytes**，**284 files**，SHA-256 `69879A7A2FC4879BFAD3A789A061B8FFF65DF9D066DEE5E33C02576DEE3F8468`；持久化副本于 `C:\Users\Momiji\AppData\Local\DSH NEXT\plugin-packages\dsg-040-beta67-polish\dsh-session-grove-0.4.0-beta.67.tgz`；本文档记录在打包之后追加）
+- 宿主基线（本轮实跑）：`DSH NEXT 2.0.27-next` / `@deepseek-ai/dsh 0.3.0-rc.1`（隔离 web 冒烟 + 用户真实桌面端深度并发整理与多语言验收 PASS；0.2 线最新自动化隔离宿主实跑为下方 `2e5e870` 轮 official 0.2.2.0）
+
+## 本轮自动门禁（`.67`，2026-12-14，本地 Windows，代码 HEAD `1445a86`）
+
+- `npm run check:style`：**PASS**（303 files）
+- `npm test`：**2249/2249 PASS**（0 fail / 0 skip）
+- `npm run build` & `npm run check:lib`：**PASS**（freshness `4ae08df9e0aa`，`lib/client.js` 1,110,927 B + 17 份按需语言分片 826,946 B；磁盘 `lib/client.js` **1,123,648 bytes**，SHA-256 `B9BBE7602A64DE031AD77C7929A8FD11DE8E05EC7EDC3B5344581F0CE9E660FD`）
+- `node --check lib/client.js`：**PASS**
+- `npm run check:coverage`：**PASS**，all files **95.67% lines / 90.17% branches / 91.79% functions**（门禁 92/80/85）
+- `npm run check:ui`：**96/96 PASS**（0 fail / 0 skip）
+- `npm run check:release`：**PASS**（四处版本 `0.4.0-beta.67` 一致、release note 存在、bundle 带版本戳、打包路径 **26/26** 存在）
+- `node scripts/qa/check-bundled-audit.mjs`：**PASS**（`checked react-dom; threshold: high`）
+- `npm pack --dry-run`：**PASS**（**284 files**）
+- `git diff --check`：**PASS**（0 warnings）
+- locale：**623 keys × 19 dictionaries**（18 份非英语词典新 UI 键 0 英文残留；含 17 份同步重建的按需语言分片）
+- 真实宿主与用户桌面验收（`DSH NEXT 2.0.27-next` / `dsh 0.3.0-rc.1`，2026-12-14）：
+  - 隔离 `DSH NEXT 0.3.0-rc.1` web 冒烟（P3 `0fe746c` 包）：`401` 无鉴权拦截、`200 /control/doctor`、`200 /load`（`mode=webServerAuthorize`）、`200 /organize/status` 全部 PASS；
+  - 用户真实桌面验收：真实模型深度整理（103 会话零 `503`/零截断；187 会话 / 24 批多路并发深度整理并应用成功）、已分组级联三态树重整理、宽屏工作台及除中英文外其余多语言切换实测正常；
+  - 边界说明：自动化 Playwright 套件（`test:isolated`、`test:ui-browser`、`test:organize-lifecycle`、`test:locale-pack`、`test:all-locales`）未在 `1445a86` 上重跑，最新自动化 Playwright 证据见下方 `2e5e870` 轮与 `docs/TEST-MATRIX.md`。
+
+---
+
+## 0.4.0-beta.67 稳定化轮（2026-12-14，历史 HEAD `2e5e870`）
+
+- 日期：2026-12-14
+- 版本：`0.4.0-beta.67`（历史稳定化节点）
+- 验证代码 HEAD：`2e5e870a03bbc84183f8cb65534226d54c37d63b`
+- 代码证据 tarball：`%TEMP%\dsg-pack-67-final\dsh-session-grove-0.4.0-beta.67.tgz`（**1,339,824 bytes**，**282 files**，SHA-256 `40DDE3D45FBFE57911962756BD3248F4F3C75D28635077EE51596C2810A73D08`；本文档记录在打包之后追加）
+- 宿主基线（本轮实跑）：official DeepSeek Harness 0.2.2.0 / `@deepseek-ai/dsh` 0.2.2-rc.1（一次性隔离 home，agent 运行，非用户桌面验收）
+
+### 稳定化轮自动门禁（`.67`，2026-12-14，本地 Windows，代码 HEAD `2e5e870`）
+
+- `npm run check:style`：**PASS**（292 files）
+- `npm test`：**2181/2181 PASS**（0 fail / 0 skip）
+- `npm run build`：**PASS**（可复现；`lib/client.js` **1,056,815 bytes**，SHA-256 `094164666F364087F64D64E86507E091F28BA207896ED6167B4F6738F6E662C6`，freshness `835c3ffef355`）
+- `npm run check:lib`：**PASS**（`835c3ffef355`）
+- `node --check lib/client.js`：**PASS**
+- `npm run check:coverage`：**PASS**，all files **94.56% lines / 89.61% branches / 91.40% functions**（门禁 92/80/85；`src/host/routes.js` 恢复至 **91.36% / 85.91% / 100.00%**，`src/host/organize-run-host.js` **90.82% / 78.05% / 93.75%**）
+- `npm run check:ui`：**96/96 PASS**（0 fail / 0 skip）
+- `npm run check:release`：**PASS**（四处版本 `0.4.0-beta.67` 一致、release note 存在、bundle 带版本戳、打包路径 **26/26** 存在）
+- `node scripts/qa/check-bundled-audit.mjs`：**PASS**（`checked react-dom; threshold: high`）
+- `npm pack --dry-run`：**PASS**（**282 files**）
+- `git diff --check 6341d87..HEAD`：**PASS**（0 warnings）
+- locale：**596 keys × 19 dictionaries**（与 2026-11-28 `05:31` 构建逐字节一致）
+
+## Loopback Chromium 生命周期套件（`.67`，2026-12-14）
+
+- `npm run test:organize-lifecycle`：**47/47 PASS**（0 fail / 0 skip，`browserClosed: true`，总耗时 **509.3 s**）。
+- 长跑用例在 **322.991 s** 到达预览（`47` 次串行摘要 + `3` 批聚类 `[16, 16, 15]`，`50` 次合成调用 / `600` 合成 token，**0 次真实模型调用**）。
+
+## 隔离宿主证据（`.67`，2026-12-14，Official DeepSeek Harness 0.2.2.0，agent 运行）
+
+使用上述代码证据包（`40DDE3D4…`），在独立一次性临时 home 运行（均非用户桌面验收、0 次真实模型调用，结束后已停进程、未触碰真实 `~/.dsh`）：
+
+- `npm run test:isolated`（port 4461，home `dsh-sg-e2e-20261214-014556`）：**PASS**；narrow matrix **30/30**（0 skip / 0 failure）；preview geometry `560×560` / narrow sidebar `256px` / body scroll `3659>466` / row gaps `[0,0,0]`；organizer 在 `320×180` 测得 `288×153` at `(24, 19)`，`stubbedGET: true`，`organizerPosts: 0`。
+- `npm run test:ui-browser`（port 4462，home `dsh-sg-e2e-20261214-014836`）：**PASS**；`executedRatio: 1`（**3,597,560 B**）。
+- **边界与待补项（如实记录）**：
+  - 本轮测试机器未安装 Community Desktop，因此未对本包复跑 community `test:isolated` / `test:locale-pack` / `test:all-locales`。
+  - 在 Official DeepSeek Harness 0.2.2.0 上，`test:locale-pack` 与 `test:all-locales` 被官方宿主初始欢迎遮罩（`_mask_14mp3_18` / `"Get started"` 对话框，两个旧 Community 口径脚本尚未关闭该遮罩）阻塞。
+  - `lib/client*.js`（`835c3ffef355`）与 `locale/*.json`（596 keys × 19）与 2026-11-28 `05:31` 通过 Community `test:isolated` / `test:ui-browser` / `test:locale-pack` / `test:all-locales`（23/23）的构建逐字节一致；任何正式发布 tag 之前仍需补跑新鲜的 locale 运行时扫描与用户桌面验收。
+
+---
+
+## 0.4.0-beta.65 历史轮（2026-11-13，已发布）
 
 日期：2026-11-13  
 版本：`0.4.0-beta.65`（已发布 2026-11-13；上一发布 `0.4.0-beta.64`，2026-11-12）  
 宿主基线：`@deepseek-ai/dsh` 0.2.1-rc.2（community）/ 0.2.2-rc.1（official，`.61` A+ 证据；0.2.1-rc.5 为 `.60` 历史）  
 变更范围：对话框键盘时序修复（焦点守卫 + rect 兜底 + e2e 定位/焦点断言）+ 菜单滚动稳定性（S7：scroll 关闭移入 `MenuPopover`、O(1) `contains`/`isConnected` 判定、scroll 路径无布局读）+ 架构债清理（plugin-host / dialog-host 拆分、host 原子写/文件锁去重、sessionContainer / registry 分类器 / MAX_PROFILES 去重、import-cycle 守卫）；无公开 API/存储/locale/UX 契约变更
 
-## 本轮自动门禁（2026-11-13，本地 Windows）
+### 本轮自动门禁（`.65`，2026-11-13，本地 Windows）
 
 - `npm run check:style`：**PASS**（228 files）
 - `npm test`：**1031/1031 PASS**（0 failed / 0 skipped；S7 +4 个用例）

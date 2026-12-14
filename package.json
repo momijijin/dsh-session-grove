@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-grove",
-  "version": "0.4.0-beta.66",
+  "version": "0.4.0-beta.67",
   "description": "A free-form grouping layer for the DSH Desktop sidebar: assign sessions from different workspaces to the same group without changing their official workspace membership or logs.",
   "icon": "assets/icon-180.png",
   "author": "momiji-gz302ea <2648863351@qq.com>",
@@ -36,6 +36,7 @@
     "README.zh.md",
     "CHANGELOG.md",
     "LICENSE",
+    "THIRD-PARTY-NOTICES.txt",
     "docs/ARCHITECTURE.md",
     "docs/COMPATIBILITY.md",
     "docs/INDEX.md",
@@ -58,6 +59,7 @@
       "platform": "web",
       "inject": [
         "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-renderer",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-modules",
@@ -70,7 +72,7 @@
   },
   "engines": {
     "node": ">=22.19.0",
-    "dsh": ">=0.2.0-rc.2 <0.3.0"
+    "dsh": ">=0.2.0-rc.2 <0.4.0"
   },
   "scripts": {
     "build": "node scripts/build-client.mjs",
@@ -85,6 +87,7 @@
     "test:all-locales": "node e2e/all-locales.spec.mjs",
     "check:ui": "node tests/ui/ui-runtime.spec.mjs",
     "test:ui-browser": "node e2e/ui-runtime.spec.mjs",
+    "test:organize-lifecycle": "node --test e2e/organize-run-lifecycle.spec.mjs",
     "check:style": "node scripts/qa/check-style.mjs",
     "check:lib": "node scripts/qa/check-lib-freshness.mjs"
   },
@@ -96,7 +99,9 @@
   "devDependencies": {
     "@deepseek-ai/schemastery": "~3.18.5",
     "esbuild": "^0.25.0",
-    "playwright": "^1.62.1"
+    "playwright": "^1.62.1",
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
   },
   "license": "MIT"
 }

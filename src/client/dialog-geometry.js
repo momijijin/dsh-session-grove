@@ -1,10 +1,10 @@
 /**
  * DSH client adapter for dialog geometry.
  *
- * Pure viewport math lives in src/core/dialog-geometry.js. This outer layer
- * owns only the localStorage persistence key and storage access.
+ * Pure viewport math lives in src/core/dialog-geometry.js. This layer projects
+ * the client preference for display and owns its localStorage representation.
  */
-import { clampDialogRect } from '../core/dialog-geometry.js'
+import { centeredDialogRect, clampDialogRect, dragDialogRect, resizeDialogRect } from '../core/dialog-geometry.js'
 import { safeStorage } from './state.js'
 
 export {
@@ -37,9 +37,76 @@ export const dialogRectFromElement = (element) => {
  * before the first measurement lands. Both missing -> null, which keeps Home
  * and reset a no-op exactly as before.
  */
-export const resolveDialogRect = (refRect, measuredRect, viewportWidth, viewportHeight) => {
+export const resolveDialogRect = (refRect, measuredRect, viewportWidth, viewportHeight, fullyVisible = false) => {
   if (refRect) return refRect
-  return measuredRect ? clampDialogRect(measuredRect, viewportWidth, viewportHeight) : null
+  return measuredRect ? clampDialogRect(measuredRect, viewportWidth, viewportHeight, fullyVisible) : null
+}
+
+/** Save both the size and position of a resized axis so clamping reproduces its visible edges. */
+export const updateDialogPreference = (preferred, start, next) => {
+  const widthChanged = start.width !== next.width
+  const heightChanged = start.height !== next.height
+  const saveX = widthChanged || start.x !== next.x
+  const saveY = heightChanged || start.y !== next.y
+  if (!saveX && !saveY) return preferred
+  return {
+    x: saveX ? next.x : preferred.x,
+    y: saveY ? next.y : preferred.y,
+    width: widthChanged ? next.width : preferred.width,
+    height: heightChanged ? next.height : preferred.height,
+  }
+}
+
+export const projectDialogPreference = (preferred, width, height, fullyVisible, defaultSize) => {
+  if (preferred) return clampDialogRect(preferred, width, height, fullyVisible)
+  if (defaultSize) return centeredDialogRect(defaultSize.width, defaultSize.height, width, height, fullyVisible)
+  return null
+}
+
+/** Track pointer edits in memory until the host settles the gesture. */
+export const createDialogGestureGeometry = ({
+  start, preferred, dir, x, y, viewportWidth, viewportHeight, fullyVisible, defaultSize,
+}) => {
+  let anchor = { x, y, rect: start, preferred }
+  let latest = anchor
+  let width = viewportWidth
+  let height = viewportHeight
+
+  // Start future pointer deltas at the last sample applied to this rectangle.
+  const rebase = (rect, preferred) => {
+    anchor = { ...latest, rect, preferred }
+    latest = anchor
+    return rect
+  }
+
+  const rectForViewport = (nextWidth, nextHeight) => {
+    if (nextWidth === width && nextHeight === height) return latest.rect
+    width = nextWidth
+    height = nextHeight
+    // Carry the edited axes forward, let the untouched ones restore from the
+    // preference, and use the last pointer position as the new delta origin.
+    const rect = projectDialogPreference(latest.preferred, width, height, fullyVisible, defaultSize) ??
+      clampDialogRect(latest.rect, width, height, fullyVisible)
+    return rebase(rect, latest.preferred)
+  }
+
+  return {
+    rebase,
+    rectForViewport,
+    move(nextX, nextY, nextWidth, nextHeight) {
+      rectForViewport(nextWidth, nextHeight)
+      const dx = nextX - anchor.x
+      const dy = nextY - anchor.y
+      const rect = dir
+        ? resizeDialogRect(anchor.rect, dir, dx, dy, width, height, fullyVisible)
+        : dragDialogRect(anchor.rect, dx, dy, width, height, fullyVisible)
+      const base = anchor.preferred ?? { ...anchor.rect, ...defaultSize }
+      const edited = updateDialogPreference(base, anchor.rect, rect)
+      latest = { x: nextX, y: nextY, rect, preferred: edited === base ? anchor.preferred : edited }
+      return rect
+    },
+    getPreference: () => latest.preferred,
+  }
 }
 
 export const DIALOG_GEOMETRY_KEY = 'dsh-session-grove.dialog.geometry.v9'
