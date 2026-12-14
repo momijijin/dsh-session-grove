@@ -24,7 +24,7 @@ const collect = (element, out = []) => {
   return out
 }
 
-const VALID_SVG_PATH_DATA = /^[Mm][\d\s.,+-eE]*([MmLlHhVvCcSsQqTtAaZz][\d\s.,+-eE]*)*$/
+const VALID_SVG_PATH_DATA = /^[Mm][\d\s.,+eE-]*([MmLlHhVvCcSsQqTtAaZz][\d\s.,+eE-]*)*$/
 const VALID_VIEWBOX = /^\d+(?:\.\d+)? \d+(?:\.\d+)? \d+(?:\.\d+)? \d+(?:\.\d+)?$/
 
 const assertValidPathData = (d, context) => {
@@ -189,4 +189,10 @@ test('renderGlyph renders valid distinct SVGs for every UI glyph and safely fall
   assert.equal(fallback.props.width, 16)
   assert.equal(fallback.props.height, 16)
   assert.equal(geometryFingerprint(fallback), geometryFingerprint(renderGlyph(h, 'close')))
+})
+
+test('VALID_SVG_PATH_DATA rejects invalid SVG path strings', () => {
+  for (const invalid of ['M0 INVALID_PATH???@', 'B1 2']) {
+    assert.doesNotMatch(invalid, VALID_SVG_PATH_DATA)
+  }
 })
