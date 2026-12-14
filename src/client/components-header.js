@@ -6,7 +6,7 @@
  * `usePanelInfo`, `…`) plus the slot owner share. Everything host-derived is read
  * from those hooks; the only local state is this plugin's view store.
  */
-import { Component, createElement, useEffect, useRef, useState } from 'react'
+import { Component, createElement, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { clientRuntime as rt } from '../adapters/client-runtime.js'
 import { PLUGIN_VERSION } from '../shared/constants.js'
 import { workspaceLabel } from './actions.js'
@@ -579,8 +579,20 @@ const Rail = ({ props }) => {
 // ---------------------------------------------------------------------------
 // Flat fallback / error boundary
 // ---------------------------------------------------------------------------
+const useLocaleRevision = () => {
+  const store = rt()?.store
+  const subscribe = useCallback(
+    (listener) => (typeof store?.subscribe === 'function' ? store.subscribe(listener) : () => {}),
+    [store],
+  )
+  const getSnapshot = useCallback(() => store?.getSnapshot?.()?.localeRevision ?? 0, [store])
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
 const FlatFallback = ({ props, store, reason }) => {
-  const t = rt()?.t
+  useLocaleRevision()
+  const t = rt()?.t ?? ((key) => key)
+  const direction = rt()?.direction === 'rtl' ? 'rtl' : 'ltr'
   const sessions = typeof props?.useSessions === 'function' ? props.useSessions((snapshot) => snapshot) : null
   const workspaces = typeof props?.useWorkspaces === 'function' ? props.useWorkspaces((snapshot) => snapshot) : null
   const workspaceItems = workspaces?.items ?? []
@@ -590,7 +602,7 @@ const FlatFallback = ({ props, store, reason }) => {
   const rows = ids.map((id) => byId[id])
   return h(
     'div',
-    { class: 'dsg-root', 'data-testid': 'session-groups-flat-fallback', 'data-reason': reason ?? 'error' },
+    { class: 'dsg-root', 'data-testid': 'session-groups-flat-fallback', 'data-reason': reason ?? 'error', dir: direction },
     h('div', { class: 'dsg-header', 'data-testid': 'session-groups-error' }, h('span', { class: 'dsg-header-title' }, t('error.title'))),
     h('div', { class: 'dsg-banner', 'data-kind': 'error' }, h('span', { class: 'dsg-banner-text' }, reason === 'route-unavailable' ? t('banner.routeUnavailable') : t('error.body'))),
     // SPEC §7.3 recovery: an unhealthy/missing active profile still offers the

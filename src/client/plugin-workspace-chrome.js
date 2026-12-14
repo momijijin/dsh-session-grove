@@ -36,6 +36,7 @@ export const createWorkspaceChrome = ({
           onHintDismiss,
         })
       } else {
+        toggle.setCopy?.({ label: getLabel(), hint: getHint() })
         toggle.update()
       }
     } else {

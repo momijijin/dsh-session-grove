@@ -1,4 +1,4 @@
-import { createElement, useEffect, useState } from 'react'
+import { createElement, useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import {
   Button,
   IconInfoOutlineRegular,
@@ -27,11 +27,22 @@ const readFormValue = (form) => {
   }
 }
 
+const useLocaleRevision = () => {
+  const store = clientRuntime()?.store
+  const subscribe = useCallback(
+    (listener) => (typeof store?.subscribe === 'function' ? store.subscribe(listener) : () => {}),
+    [store],
+  )
+  const getSnapshot = useCallback(() => store?.getSnapshot?.()?.localeRevision ?? 0, [store])
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
 /**
  * Plugin settings card: standard DSH switches with per-option details plus the
  * managed skill repair action.
  */
 export const SkillRepairCard = ({ form }) => {
+  useLocaleRevision()
   const t = clientRuntime()?.t ?? ((key) => key)
   const direction = clientRuntime()?.direction === 'rtl' ? 'rtl' : 'ltr'
   const [busy, setBusy] = useState(false)

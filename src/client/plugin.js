@@ -232,6 +232,8 @@ export const createPlugin = () => {
     getDiagnostics()?.dispose()
     if (toastTimer !== null) clearTimeout(toastTimer)
     toastTimer = null
+    mounted = false
+    ctxRef = null
   }
 
   /**
@@ -246,6 +248,8 @@ export const createPlugin = () => {
     const selectedAdapter = selectDshAdapter(declaredVersion)
     if (declaredVersion !== null && selectedAdapter === null) {
       globalThis.console?.warn?.(`[dsh-session-grove] unsupported DSH runtime version ${declaredVersion}`)
+      mounted = false
+      ctxRef = null
       return
     }
     const clientCapabilities = selectedAdapter === null

@@ -3501,3 +3501,136 @@ test('OrganizeDialog shows an Apply settlement rejection alongside an independen
   assert.equal(get(active, 'check-status'), undefined)
   assert.equal(get(active, 'failed'), undefined)
 })
+
+test('SkillRepairCard, DocsCard and FlatFallback subscribe to store localeRevision and re-render on locale-changed', async () => {
+  const { createStore } = await import(new URL('../../src/client/state.js', import.meta.url))
+  const { createTranslator, directionForLocale, en, ar, ru, ja } = await import(new URL('../../src/client/locale.js', import.meta.url))
+  const { DocsCard } = await import(new URL('../../src/client/docs-card.js', import.meta.url))
+  const { SkillRepairCard } = await import(new URL('../../src/client/skill-repair.js', import.meta.url))
+  const { FlatFallback } = await import(new URL('../../src/client/components-header.js', import.meta.url))
+
+  let currentLocale = 'en-US'
+  const store = createStore({ storage: null })
+  const t = createTranslator(() => ({ active: currentLocale }))
+  installClientRuntime({
+    store,
+    t,
+    get direction() {
+      return directionForLocale(currentLocale)
+    },
+    actions: { openSession: () => {} },
+    retryLoad: () => {},
+    setMode: () => {},
+  })
+
+  const observeSyncStores = (renderFn) => {
+    const syncStores = []
+    globalThis.__DSG_REACT_TEST_SYNC_STORES__ = syncStores
+    try {
+      const tree = expand(renderFn())
+      return { tree, syncStores }
+    } finally {
+      delete globalThis.__DSG_REACT_TEST_SYNC_STORES__
+    }
+  }
+
+  const cleanupSyncStores = (records) => {
+    for (const record of records) record.unsubscribe()
+  }
+
+  // 1. DocsCard: subscribes to store, sees localeRevision bump on locale-changed, flips copy and dir.
+  const docsMount = observeSyncStores(() => DocsCard())
+  try {
+    assert.equal(docsMount.syncStores.length, 1)
+    assert.equal(docsMount.syncStores[0].getSnapshot(), 0)
+    assert.equal(docsMount.tree.props.dir, 'ltr')
+    assert.ok(textOf(docsMount.tree).includes(en['docs.title']))
+
+    currentLocale = 'ar-EG'
+    store.dispatch('locale-changed')
+    assert.equal(docsMount.syncStores[0].notifications, 1, 'DocsCard listener must fire on locale-changed')
+    assert.equal(docsMount.syncStores[0].getSnapshot(), 1, 'DocsCard snapshot must reflect new localeRevision')
+
+    const docsArabic = expand(DocsCard())
+    assert.equal(docsArabic.props.dir, 'rtl')
+    assert.ok(textOf(docsArabic).includes(ar['docs.title']))
+    assert.equal(textOf(byTestId(docsArabic, 'session-groups-settings-docs-link')), ar['docs.open'])
+  } finally {
+    cleanupSyncStores(docsMount.syncStores)
+  }
+
+  // 2. SkillRepairCard: mounts under dsh-primitives-stub, subscribes to store, updates copy and dir.
+  currentLocale = 'en-US'
+  const mockForm = {
+    getSnapshot: () => ({ value: { diagnostics: true, controlApi: false } }),
+    subscribe: () => () => {},
+  }
+  const settingsMount = observeSyncStores(() => SkillRepairCard({ form: mockForm }))
+  try {
+    // SkillRepairCard + nested DocsCard both subscribe via useSyncExternalStore.
+    assert.ok(settingsMount.syncStores.length >= 2)
+    const revBefore = settingsMount.syncStores[0].getSnapshot()
+    assert.equal(settingsMount.tree.props.dir, 'ltr')
+    assert.ok(textOf(settingsMount.tree).includes(en['config.title']))
+    assert.equal(textOf(byTestId(settingsMount.tree, 'session-groups-skill-repair-button')), en['skill.repairButton'])
+
+    currentLocale = 'ru-RU'
+    store.dispatch('locale-changed')
+    assert.ok(settingsMount.syncStores.every((entry) => entry.notifications === 1), 'SkillRepairCard and DocsCard listeners must fire on locale-changed')
+    assert.equal(settingsMount.syncStores[0].getSnapshot(), revBefore + 1)
+
+    const settingsRu = expand(SkillRepairCard({ form: mockForm }))
+    assert.equal(settingsRu.props.dir, 'ltr')
+    assert.ok(textOf(settingsRu).includes(ru['config.title']))
+    assert.equal(textOf(byTestId(settingsRu, 'session-groups-skill-repair-button')), ru['skill.repairButton'])
+
+    currentLocale = 'ar'
+    store.dispatch('locale-changed')
+    const settingsAr = expand(SkillRepairCard({ form: mockForm }))
+    assert.equal(settingsAr.props.dir, 'rtl')
+    assert.ok(textOf(settingsAr).includes(ar['config.title']))
+  } finally {
+    cleanupSyncStores(settingsMount.syncStores)
+  }
+
+  // 3. FlatFallback: subscribes to store, updates copy and dir, and has safe `t` fallback.
+  currentLocale = 'en-US'
+  const fallbackProps = {
+    store: {},
+    reason: 'error',
+    props: {
+      useSessions: () => ({ ids: [], byId: {} }),
+      useWorkspaces: () => ({ items: [] }),
+    },
+  }
+  const fallbackMount = observeSyncStores(() => FlatFallback(fallbackProps))
+  try {
+    assert.equal(fallbackMount.syncStores.length, 1)
+    const revBefore = fallbackMount.syncStores[0].getSnapshot()
+    assert.equal(fallbackMount.tree.props.dir, 'ltr')
+    assert.equal(textOf(byTestId(fallbackMount.tree, 'session-groups-error')), en['error.title'])
+
+    currentLocale = 'ja-JP'
+    store.dispatch('locale-changed')
+    assert.equal(fallbackMount.syncStores[0].notifications, 1, 'FlatFallback listener must fire on locale-changed')
+    assert.equal(fallbackMount.syncStores[0].getSnapshot(), revBefore + 1)
+
+    const fallbackJa = expand(FlatFallback(fallbackProps))
+    assert.equal(fallbackJa.props.dir, 'ltr')
+    assert.equal(textOf(byTestId(fallbackJa, 'session-groups-error')), ja['error.title'])
+
+    currentLocale = 'ar-SA'
+    store.dispatch('locale-changed')
+    const fallbackAr = expand(FlatFallback(fallbackProps))
+    assert.equal(fallbackAr.props.dir, 'rtl')
+    assert.equal(textOf(byTestId(fallbackAr, 'session-groups-error')), ar['error.title'])
+  } finally {
+    cleanupSyncStores(fallbackMount.syncStores)
+  }
+
+  // Safe `t` fallback when clientRuntime has no translator installed.
+  installClientRuntime(null)
+  const fallbackBare = expand(FlatFallback(fallbackProps))
+  assert.equal(fallbackBare.props.dir, 'ltr')
+  assert.equal(textOf(byTestId(fallbackBare, 'session-groups-error')), 'error.title')
+})

@@ -1,58 +1,53 @@
 /**
  * Host locale-service wiring for the plugin composition root.
  *
- * Resolves the optional locale service, registers packaged dictionaries, loads
- * non-fallback dictionaries on demand from package-local client chunks, and
- * exposes the translator/direction/date helpers consumed by the runtime bridge.
+ * Binds reactively to the optional host `locale` service through the
+ * adapter-pure `client-locale-port`, registers all 19 synchronously bundled
+ * dictionaries without key conflicts, observes `<html lang>` as a fallback,
+ * and exposes live translator/direction/date helpers for the runtime bridge.
  */
-import { createTranslator, directionForLocale, dictionaries, formatDateTime, loadLazyDictionary, LOCALE_NS, needsLazyDictionary, registerRuntimeDictionary, resolveLocaleId } from './locale.js'
-
-const resolveLocaleService = (ctx) => {
-  try {
-    const service = ctx.get?.('locale') ?? null
-    if (service !== null) return service
-  } catch {
-    /* optional service */
-  }
-  try {
-    return typeof ctx?.locale === 'object' && ctx.locale !== null ? ctx.locale : null
-  } catch {
-    return null
-  }
-}
+import {
+  attachLocaleService,
+  readLocaleSnapshot,
+  registerLocaleDictionaries,
+  subscribeLocaleService,
+} from '../adapters/client-locale-port.js'
+import {
+  createTranslator,
+  directionForLocale,
+  dictionaries,
+  formatDateTime,
+  LOCALE_NS,
+  normalizeLocaleId,
+  resolveLocaleId,
+} from './locale.js'
 
 export const createLocaleRuntime = ({ ctx, store }) => {
-  const localeService = resolveLocaleService(ctx)
-  const getLocaleSnapshot = () => {
-    try {
-      return localeService?.getSnapshot?.() ?? localeService?.getLocale?.() ?? null
-    } catch {
-      return null
-    }
-  }
-  const t = createTranslator(getLocaleSnapshot)
+  let disposed = false
+  let activeService = null
+  let registrationDisposer = null
   let subscriptionDisposer = null
-  const localeDisposers = []
-  const loadedLanguages = new Set()
-  let registered = { ...dictionaries }
+  let injectDisposer = null
+  let langObserver = null
 
-  const registerDictionaries = () => {
+  const getLocaleSnapshot = () => readLocaleSnapshot(activeService)
+  const t = createTranslator(getLocaleSnapshot)
+
+  const currentEffectiveLocale = () => {
     try {
-      const disposer = localeService?.register?.(LOCALE_NS, registered)
-      if (typeof disposer === 'function') localeDisposers.push(disposer)
+      return normalizeLocaleId(resolveLocaleId(getLocaleSnapshot))
     } catch {
-      /* locale service optional */
+      return 'en'
     }
   }
 
-  const ensureDictionary = async (localeId) => {
-    if (!needsLazyDictionary(localeId)) return
-    const loaded = await loadLazyDictionary(localeId)
-    if (loaded === null || loadedLanguages.has(loaded.language)) return
-    loadedLanguages.add(loaded.language)
-    registerRuntimeDictionary(loaded.language, loaded.dictionary)
-    registered = { ...registered, [loaded.language]: loaded.dictionary }
-    registerDictionaries()
+  let lastEffectiveLocale = currentEffectiveLocale()
+
+  const dispatchLocaleChanged = (force = false) => {
+    if (disposed) return
+    const nextLocale = currentEffectiveLocale()
+    if (!force && nextLocale === lastEffectiveLocale) return
+    lastEffectiveLocale = nextLocale
     try {
       store?.dispatch('locale-changed')
     } catch {
@@ -60,21 +55,49 @@ export const createLocaleRuntime = ({ ctx, store }) => {
     }
   }
 
-  registerDictionaries()
-  try {
-    const unsubscribe = localeService?.subscribe?.(() => {
-      void ensureDictionary(resolveLocaleId(getLocaleSnapshot))
-      try {
-        store?.dispatch('locale-changed')
-      } catch {
-        /* locale refresh must not break the view */
-      }
-    })
-    if (typeof unsubscribe === 'function') subscriptionDisposer = unsubscribe
-  } catch {
-    /* locale service optional */
+  const detachService = () => {
+    try {
+      subscriptionDisposer?.()
+    } catch {
+      /* already unsubscribed */
+    }
+    subscriptionDisposer = null
+    try {
+      registrationDisposer?.()
+    } catch {
+      /* already disposed */
+    }
+    registrationDisposer = null
+    activeService = null
   }
-  void ensureDictionary(resolveLocaleId(getLocaleSnapshot))
+
+  const attachService = (service) => {
+    if (disposed || !service || service === activeService) return
+    detachService()
+    activeService = service
+    registrationDisposer = registerLocaleDictionaries(service, LOCALE_NS, dictionaries)
+    subscriptionDisposer = subscribeLocaleService(service, () => {
+      dispatchLocaleChanged(true)
+    })
+    dispatchLocaleChanged(false)
+  }
+
+  injectDisposer = attachLocaleService(ctx, attachService)
+
+  // Observe `<html lang>` changes as a fallback for hosts that update the
+  // document language before or without emitting a locale-service subscription.
+  const ObserverCtor = globalThis.document?.defaultView?.MutationObserver ?? globalThis.MutationObserver
+  const documentElement = globalThis.document?.documentElement
+  if (typeof ObserverCtor === 'function' && documentElement) {
+    try {
+      langObserver = new ObserverCtor(() => {
+        dispatchLocaleChanged(false)
+      })
+      langObserver.observe(documentElement, { attributes: true, attributeFilter: ['lang'] })
+    } catch {
+      langObserver = null
+    }
+  }
 
   return {
     t,
@@ -101,16 +124,21 @@ export const createLocaleRuntime = ({ ctx, store }) => {
       }
     },
     dispose: () => {
-      for (const disposer of localeDisposers) {
-        try {
-          disposer()
-        } catch {
-          /* already disposed */
-        }
+      if (disposed) return
+      disposed = true
+      try {
+        langObserver?.disconnect?.()
+      } catch {
+        /* already disconnected */
       }
-      localeDisposers.length = 0
-      if (typeof subscriptionDisposer === 'function') subscriptionDisposer()
-      subscriptionDisposer = null
+      langObserver = null
+      try {
+        injectDisposer?.()
+      } catch {
+        /* already disposed */
+      }
+      injectDisposer = null
+      detachService()
     },
   }
 }

@@ -52,7 +52,7 @@ export const localeCandidates = (localeId) => {
   } catch {
     /* Intl.Locale is optional in older hosts */
   }
-  const region = parts.find((part) => /^[a-z]{2}$/.test(part))
+  const region = parts.slice(1).find((part) => /^[a-z]{2}$/.test(part))
   if (region && REGION_SCRIPTS[region]) candidates.push(`${language}-${REGION_SCRIPTS[region]}`)
   candidates.push(language)
   return [...new Set(candidates)]
@@ -82,17 +82,28 @@ export const detectEnvironmentLocale = () => {
 }
 
 /**
+ * Extract the locale string from a host snapshot. Accepts either a raw string
+ * or an object exposing `active`, `id`, `locale`, `language`, or `current`.
+ * @param {unknown} snapshot
+ * @returns {unknown}
+ */
+const extractSnapshotLocale = (snapshot) => {
+  if (typeof snapshot === 'string') return snapshot
+  if (snapshot === null || typeof snapshot !== 'object') return null
+  return snapshot.active ?? snapshot.id ?? snapshot.locale ?? snapshot.language ?? snapshot.current ?? null
+}
+
+/**
  * Resolve the active locale from the host snapshot, then the document language,
- * then the browser language. Host snapshots use `active`; `id` is kept for
- * older compositions.
- * @param {() => ({ active?: string, id?: string } | null | undefined)} [getLocaleSnapshot]
+ * then the browser language. Host snapshots may be a raw string or an object
+ * carrying `active`, `id`, `locale`, `language`, or `current`.
+ * @param {() => (string | { active?: string, id?: string, locale?: string, language?: string, current?: string } | null | undefined)} [getLocaleSnapshot]
  * @param {() => string} [getEnvironmentLocale]
  * @returns {string}
  */
 export const resolveLocaleId = (getLocaleSnapshot, getEnvironmentLocale = detectEnvironmentLocale) => {
   try {
-    const snapshot = getLocaleSnapshot?.()
-    const active = snapshot?.active ?? snapshot?.id
+    const active = extractSnapshotLocale(getLocaleSnapshot?.())
     if (typeof active === 'string' && active.trim() !== '') return active.trim()
   } catch {
     /* malformed or unavailable host service */
