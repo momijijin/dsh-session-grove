@@ -1,12 +1,13 @@
 /**
  * Smart-organize preview view (spec §3.8/§3.10).
  *
- * Pure presentational React (no state, no effects): the controller owns every
- * mutation and the dialog passes its snapshot plus handler closures. Rows carry
- * the pinned `data-*` contract (`data-session-id`, `data-selected`,
- * `data-pending`, `data-current`, `data-running`, `data-single-session`) so the
- * UI runtime tests and the browser e2e can assert selection without parsing
- * localized text.
+ * Controller-driven React view (domain mutations live in the controller while
+ * local UI state covers inline target-picker expansion, pending merge target
+ * selection, and virtualized scroll windows; collapse/editing flags are
+ * controlled by the parent dialog). Rows carry the pinned `data-*` contract
+ * (`data-session-id`, `data-selected`, `data-pending`, `data-current`,
+ * `data-running`, `data-single-session`) so the UI runtime tests and the
+ * browser e2e can assert selection without parsing localized text.
  */
 import { createElement, useCallback, useState } from 'react'
 import { effectiveArchived } from '../shared/archive.js'
@@ -137,10 +138,8 @@ const previewFilterCounts = (preview) => {
   return { all, changes, needsReview }
 }
 
-const PreviewItemList = ({ items, renderItem }) => {
-  const virtualized = items.length > PREVIEW_VIRTUAL_THRESHOLD
+const VirtualizedPreviewItemList = ({ items, renderItem }) => {
   const [scrollState, setScrollState] = useState(() => ({ scrollTop: 0, viewportHeight: PREVIEW_DEFAULT_VIEWPORT }))
-  if (!virtualized) return items.map(renderItem)
   const win = computeVirtualWindow({
     scrollTop: scrollState.scrollTop,
     viewportHeight: scrollState.viewportHeight,
@@ -186,6 +185,12 @@ const PreviewItemList = ({ items, renderItem }) => {
         })
       : null,
   )
+}
+
+const PreviewItemList = ({ items, filter = 'all', renderItem }) => {
+  const virtualized = items.length > PREVIEW_VIRTUAL_THRESHOLD
+  if (!virtualized) return items.map(renderItem)
+  return h(VirtualizedPreviewItemList, { key: `virt:${filter}`, items, renderItem })
 }
 
 const PreviewItem = ({
@@ -339,6 +344,7 @@ const GroupSection = ({
   onActivateTarget,
   pendingMergeTarget,
   onPendingMergeTarget,
+  filter = 'all',
 }) => {
   // Keep uncommitted typing across other renders. A changed snapshot name
   // can come from a confirmed rename or a restored saved version.
@@ -508,6 +514,7 @@ const GroupSection = ({
       ? null
       : h(PreviewItemList, {
           items: group.items,
+          filter,
           renderItem: (item) =>
             h(PreviewItem, {
               key: item.sessionId,
@@ -611,6 +618,7 @@ const OrganizePreview = ({
         onActivateTarget,
         pendingMergeTarget: pendingMergeTargets?.[group.ref],
         onPendingMergeTarget,
+        filter,
       }),
     )
   }
@@ -633,6 +641,7 @@ const OrganizePreview = ({
         onToggleCollapse,
         activeTargetSessionId,
         onActivateTarget,
+        filter,
       }),
     )
   }
@@ -649,6 +658,7 @@ const OrganizePreview = ({
         h('header', { class: 'dsg-organize-group-head' }, h('span', { class: 'dsg-organize-group-name' }, t('organize.preview.pending'))),
         h(PreviewItemList, {
           items: previewPending,
+          filter,
           renderItem: (item) =>
             h(PreviewItem, {
               key: `pending-${item.sessionId}`,
@@ -710,6 +720,7 @@ const OrganizePreview = ({
         unchangedOpen
           ? h(PreviewItemList, {
               items: previewUnchanged,
+              filter,
               renderItem: (item) =>
                 h(PreviewItem, {
                   key: `unchanged-${item.sessionId}`,

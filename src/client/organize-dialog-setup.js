@@ -231,9 +231,51 @@ const flattenCandidateRows = (filtered, isNodeExpanded) => {
   return rows
 }
 
-const CandidateList = ({ rows, selected, t, handlers, onToggleNode }) => {
-  const virtualized = rows.length > CANDIDATE_VIRTUAL_THRESHOLD
+const VirtualizedCandidateList = ({ rows, renderRow }) => {
   const [scrollState, setScrollState] = useState(() => ({ scrollTop: 0, viewportHeight: CANDIDATE_DEFAULT_VIEWPORT }))
+  const win = computeVirtualWindow({
+    scrollTop: scrollState.scrollTop,
+    viewportHeight: scrollState.viewportHeight,
+    rowCount: rows.length,
+    rowHeight: CANDIDATE_ROW_HEIGHT,
+    gap: 0,
+    overscan: 8,
+  })
+  const onScroll = (event) => {
+    const target = event?.currentTarget
+    if (!target) return
+    const nextTop = target.scrollTop ?? 0
+    const nextHeight = target.clientHeight > 0 ? target.clientHeight : scrollState.viewportHeight
+    if (nextTop !== scrollState.scrollTop || nextHeight !== scrollState.viewportHeight) {
+      setScrollState({ scrollTop: nextTop, viewportHeight: nextHeight })
+    }
+  }
+  return h('div', {
+    class: 'dsg-organize-candidate-list',
+    'data-testid': 'session-groups-organize-candidate-list',
+    'data-virtualized': 'true',
+    onScroll,
+  },
+    win.topPad > 0 ? h('div', {
+      key: 'spacer-top',
+      class: 'dsg-virtual-spacer',
+      'data-testid': 'session-groups-organize-candidates-spacer-top',
+      'aria-hidden': 'true',
+      style: { height: `${win.topPad}px`, flexShrink: 0 },
+    }) : null,
+    ...rows.slice(win.start, win.end).map(renderRow),
+    win.bottomPad > 0 ? h('div', {
+      key: 'spacer-bottom',
+      class: 'dsg-virtual-spacer',
+      'data-testid': 'session-groups-organize-candidates-spacer-bottom',
+      'aria-hidden': 'true',
+      style: { height: `${win.bottomPad}px`, flexShrink: 0 },
+    }) : null,
+  )
+}
+
+const CandidateList = ({ rows, query = '', selected, t, handlers, onToggleNode }) => {
+  const virtualized = rows.length > CANDIDATE_VIRTUAL_THRESHOLD
 
   const renderRow = (row) => {
     if (row.kind === 'group') {
@@ -303,45 +345,7 @@ const CandidateList = ({ rows, selected, t, handlers, onToggleNode }) => {
     }, ...rows.map(renderRow))
   }
 
-  const win = computeVirtualWindow({
-    scrollTop: scrollState.scrollTop,
-    viewportHeight: scrollState.viewportHeight,
-    rowCount: rows.length,
-    rowHeight: CANDIDATE_ROW_HEIGHT,
-    gap: 0,
-    overscan: 8,
-  })
-  const onScroll = (event) => {
-    const target = event?.currentTarget
-    if (!target) return
-    const nextTop = target.scrollTop ?? 0
-    const nextHeight = target.clientHeight > 0 ? target.clientHeight : scrollState.viewportHeight
-    if (nextTop !== scrollState.scrollTop || nextHeight !== scrollState.viewportHeight) {
-      setScrollState({ scrollTop: nextTop, viewportHeight: nextHeight })
-    }
-  }
-  return h('div', {
-    class: 'dsg-organize-candidate-list',
-    'data-testid': 'session-groups-organize-candidate-list',
-    'data-virtualized': 'true',
-    onScroll,
-  },
-    win.topPad > 0 ? h('div', {
-      key: 'spacer-top',
-      class: 'dsg-virtual-spacer',
-      'data-testid': 'session-groups-organize-candidates-spacer-top',
-      'aria-hidden': 'true',
-      style: { height: `${win.topPad}px`, flexShrink: 0 },
-    }) : null,
-    ...rows.slice(win.start, win.end).map(renderRow),
-    win.bottomPad > 0 ? h('div', {
-      key: 'spacer-bottom',
-      class: 'dsg-virtual-spacer',
-      'data-testid': 'session-groups-organize-candidates-spacer-bottom',
-      'aria-hidden': 'true',
-      style: { height: `${win.bottomPad}px`, flexShrink: 0 },
-    }) : null,
-  )
+  return h(VirtualizedCandidateList, { key: `virt:${query}`, rows, renderRow })
 }
 
 const CandidateFields = ({ t, picker, handlers, treeExpanded = {}, onToggleNode, onSetTreeExpanded }) => {
@@ -430,7 +434,7 @@ const CandidateFields = ({ t, picker, handlers, treeExpanded = {}, onToggleNode,
       : null,
     ready && missing ? h('div', { class: 'dsg-organize-hint', role: 'alert' }, t('organize.candidates.adjust')) : null,
     ready && visibleItems.length > 0 && flatRows.length > 0
-      ? h(CandidateList, { rows: flatRows, selected, t, handlers, onToggleNode })
+      ? h(CandidateList, { rows: flatRows, query, selected, t, handlers, onToggleNode })
       : ready && hasQuery
         ? h('div', {
             class: 'dsg-organize-candidate-empty',

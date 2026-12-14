@@ -3737,3 +3737,240 @@ test('SkillRepairCard, DocsCard and FlatFallback subscribe to store localeRevisi
   assert.equal(fallbackBare.props.dir, 'ltr')
   assert.equal(textOf(byTestId(fallbackBare, 'session-groups-error')), 'error.title')
 })
+
+test('CandidateList and PreviewItemList advance spacer-top onScroll and reset virtual scroll across threshold and query/filter changes', async () => {
+  const allByTestId = (tree, id) => flatten(tree).filter((node) => node.props?.['data-testid'] === id)
+  const createStatefulHarness = async (relativePath, tag) => {
+    const targetUrl = new URL(`${relativePath}?${tag}`, import.meta.url).href
+    const stubUrl = new URL('../support/react-runtime.mjs', import.meta.url).href
+    const peerSource = [
+      'export * from ' + JSON.stringify(stubUrl),
+      'export let useState',
+      'export const setUseState = (hook) => { useState = hook }',
+    ].join('\n')
+    const peerUrl = 'data:text/javascript,' + encodeURIComponent(peerSource)
+    const hook = registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (specifier === 'react' && context.parentURL === targetUrl) {
+          return { url: peerUrl, shortCircuit: true }
+        }
+        return nextResolve(specifier, context)
+      },
+    })
+    let mod
+    let setUseState
+    try {
+      ;({ setUseState } = await import(peerUrl))
+      mod = await import(targetUrl)
+    } finally {
+      hook.deregister()
+    }
+    let instances = new Map()
+    const render = (rootElement) => {
+      const nextInstances = new Map()
+      const reconcile = (node, path) => {
+        if (Array.isArray(node)) {
+          return node.map((child, index) => {
+            const childKey = child && typeof child === 'object' && child.props?.key !== undefined
+              ? `k:${String(child.props.key)}`
+              : `i:${index}`
+            return reconcile(child, `${path}/${childKey}`)
+          })
+        }
+        if (!node || typeof node !== 'object') return node
+        if (typeof node.type === 'function') {
+          const key = node.props?.key ?? null
+          const prev = instances.get(path)
+          const state = prev && prev.type === node.type && prev.key === key ? prev.state : []
+          nextInstances.set(path, { type: node.type, key, state })
+          let slot = 0
+          setUseState((initial) => {
+            const idx = slot++
+            if (!(idx in state)) state[idx] = typeof initial === 'function' ? initial() : initial
+            return [state[idx], (updater) => {
+              state[idx] = typeof updater === 'function' ? updater(state[idx]) : updater
+            }]
+          })
+          let output
+          try {
+            output = node.type(node.props)
+          } finally {
+            setUseState(undefined)
+          }
+          return reconcile(output, `${path}>fn`)
+        }
+        if (!node.type) return node
+        const nextChildren = 'children' in (node.props ?? {})
+          ? reconcile(node.props.children, `${path}>ch`)
+          : undefined
+        return { ...node, props: { ...node.props, ...(nextChildren !== undefined ? { children: nextChildren } : {}) } }
+      }
+      const rendered = reconcile(rootElement, 'root')
+      instances = nextInstances
+      return rendered
+    }
+    return { mod, render }
+  }
+
+  // 1. CandidateList: scroll -> >80 -> <=80 -> >80 reset & >80 -> >80 query change reset.
+  const candHarness = await createStatefulHarness('../../src/client/organize-dialog-setup.js', 'ui-cand-virt')
+  const makeCandidates = (count, prefix) => Array.from({ length: count }, (_, i) => ({
+    id: `${prefix}-${i}`, title: `${prefix} ${i}`, cwd: `/w/${i}`, groupId: null,
+  }))
+  const renderCand = (items, query) => candHarness.render({
+    type: candHarness.mod.SetupFields,
+    props: {
+      t: (key) => `T:${key}`,
+      snapshot: {
+        mode: 'quick',
+        logic: { preset: '', text: '' },
+        modelPicker: null,
+        candidatePicker: {
+          state: 'ready',
+          items,
+          groups: [],
+          query,
+          visibleItems: items,
+          matchCount: items.length,
+          selectedCount: 0,
+          selectedIds: [],
+          ungroupedCount: items.length,
+          ungroupedSelectedCount: 0,
+          groupedSelectedCount: 0,
+          missing: false,
+          batchSize: 16,
+          concurrency: 3,
+        },
+      },
+      handlers: {
+        setMode: () => {},
+        setLogic: () => {},
+        setBatchSize: () => {},
+        setConcurrency: () => {},
+        setCandidateQuery: () => {},
+        selectCandidates: () => {},
+        selectUngrouped: () => {},
+        refreshCandidates: () => {},
+        toggleCandidate: () => {},
+        toggleCandidateGroup: () => {},
+      },
+      treeExpanded: {},
+      onToggleNode: () => {},
+      onSetTreeExpanded: () => {},
+    },
+  })
+
+  const candAll = makeCandidates(110, 'c')
+  let candTree = renderCand(candAll, '')
+  let candList = byTestId(candTree, 'session-groups-organize-candidate-list')
+  assert.equal(candList.props['data-virtualized'], 'true')
+  assert.equal(byTestId(candTree, 'session-groups-organize-candidates-spacer-top'), undefined)
+  assert.equal(allByTestId(candTree, 'session-groups-organize-candidate')[0].props.value, 'c-0')
+
+  candList.props.onScroll({ currentTarget: { scrollTop: 1440, clientHeight: 320 } })
+  candTree = renderCand(candAll, '')
+  assert.equal(byTestId(candTree, 'session-groups-organize-candidates-spacer-top')?.props.style.height, '1152px')
+  assert.equal(allByTestId(candTree, 'session-groups-organize-candidate').some((n) => n.props.value === 'c-0'), false)
+
+  candTree = renderCand(candAll.slice(0, 10), '')
+  assert.equal(byTestId(candTree, 'session-groups-organize-candidate-list').props['data-virtualized'], 'false')
+
+  candTree = renderCand(candAll, '')
+  candList = byTestId(candTree, 'session-groups-organize-candidate-list')
+  assert.equal(byTestId(candTree, 'session-groups-organize-candidates-spacer-top'), undefined)
+  assert.equal(allByTestId(candTree, 'session-groups-organize-candidate')[0].props.value, 'c-0')
+
+  candList.props.onScroll({ currentTarget: { scrollTop: 1440, clientHeight: 320 } })
+  candTree = renderCand(candAll, '')
+  assert.equal(byTestId(candTree, 'session-groups-organize-candidates-spacer-top')?.props.style.height, '1152px')
+
+  candTree = renderCand(makeCandidates(90, 'q'), 'q')
+  assert.equal(byTestId(candTree, 'session-groups-organize-candidates-spacer-top'), undefined)
+  assert.equal(allByTestId(candTree, 'session-groups-organize-candidate')[0].props.value, 'q-0')
+
+  // 2. PreviewItemList: scroll -> >80 -> <=80 -> >80 reset & >80 -> >80 filter pill switch reset (group + pending).
+  const prevHarness = await createStatefulHarness('../../src/client/organize-preview.js', 'ui-prev-virt')
+  const makePrevItems = (count, selectedCount) => Array.from({ length: count }, (_, i) => ({
+    sessionId: `g-${i}`,
+    title: `Group Item ${i}`,
+    confidence: 'high',
+    selected: i < selectedCount,
+    pending: false,
+    selectable: true,
+    target: { kind: 'new', ref: 'n1' },
+    sourceGroupId: null,
+    warnings: [],
+  }))
+  const makePendingItems = (count) => Array.from({ length: count }, (_, i) => ({
+    sessionId: `pend-${i}`,
+    title: `Pending ${i}`,
+    confidence: 'low',
+    selected: false,
+    pending: true,
+    selectable: true,
+    target: null,
+    sourceGroupId: null,
+    warnings: [],
+  }))
+  const renderPrev = ({ items, pending = [], filter = 'all' }) => prevHarness.render({
+    type: prevHarness.mod.OrganizePreview,
+    props: {
+      store: { doc: { groups: [] } },
+      t: (key) => `T:${key}`,
+      filter,
+      snapshot: {
+        preview: {
+          groups: items.length > 0
+            ? [{ ref: 'n1', name: 'Big', parentId: null, singleSession: false, selectedCount: items.filter((i) => i.selected).length, items }]
+            : [],
+          existing: [],
+          pending,
+          unchanged: [],
+          skipped: [],
+          warnings: [],
+          empty: false,
+        },
+      },
+      handlers: {},
+    },
+  })
+
+  const prev140 = makePrevItems(140, 100)
+  let prevTree = renderPrev({ items: prev140, filter: 'all' })
+  let prevVirt = byTestId(prevTree, 'session-groups-organize-preview-virtual')
+  assert.equal(byTestId(prevTree, 'session-groups-organize-preview-spacer-top'), undefined)
+  assert.equal(allByTestId(prevTree, 'session-groups-organize-item')[0].props['data-session-id'], 'g-0')
+
+  prevVirt.props.onScroll({ currentTarget: { scrollTop: 2400, clientHeight: 440 } })
+  prevTree = renderPrev({ items: prev140, filter: 'all' })
+  assert.equal(byTestId(prevTree, 'session-groups-organize-preview-spacer-top')?.props.style.height, '1920px')
+  assert.equal(allByTestId(prevTree, 'session-groups-organize-item').some((n) => n.props['data-session-id'] === 'g-0'), false)
+
+  prevTree = renderPrev({ items: prev140.slice(0, 15), filter: 'all' })
+  assert.equal(byTestId(prevTree, 'session-groups-organize-preview-virtual'), undefined)
+
+  prevTree = renderPrev({ items: prev140, filter: 'all' })
+  prevVirt = byTestId(prevTree, 'session-groups-organize-preview-virtual')
+  assert.equal(byTestId(prevTree, 'session-groups-organize-preview-spacer-top'), undefined)
+  assert.equal(allByTestId(prevTree, 'session-groups-organize-item')[0].props['data-session-id'], 'g-0')
+
+  prevVirt.props.onScroll({ currentTarget: { scrollTop: 2400, clientHeight: 440 } })
+  prevTree = renderPrev({ items: prev140, filter: 'all' })
+  assert.equal(byTestId(prevTree, 'session-groups-organize-preview-spacer-top')?.props.style.height, '1920px')
+
+  prevTree = renderPrev({ items: prev140, filter: 'changes' })
+  assert.equal(byTestId(prevTree, 'session-groups-organize-preview-spacer-top'), undefined)
+  assert.equal(allByTestId(prevTree, 'session-groups-organize-item')[0].props['data-session-id'], 'g-0')
+
+  // Pending section >80 items also resets scroll across 'all' -> 'needs-review'.
+  const pend100 = makePendingItems(100)
+  prevTree = renderPrev({ items: [], pending: pend100, filter: 'all' })
+  prevVirt = byTestId(prevTree, 'session-groups-organize-preview-virtual')
+  prevVirt.props.onScroll({ currentTarget: { scrollTop: 2400, clientHeight: 440 } })
+  prevTree = renderPrev({ items: [], pending: pend100, filter: 'all' })
+  assert.equal(byTestId(prevTree, 'session-groups-organize-preview-spacer-top')?.props.style.height, '1920px')
+
+  prevTree = renderPrev({ items: [], pending: pend100, filter: 'needs-review' })
+  assert.equal(byTestId(prevTree, 'session-groups-organize-preview-spacer-top'), undefined)
+  assert.equal(allByTestId(prevTree, 'session-groups-organize-item')[0].props['data-session-id'], 'pend-0')
+})
