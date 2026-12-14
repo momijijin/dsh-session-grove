@@ -4,6 +4,7 @@ import {
   UNGROUPED_NODE_KEY,
   buildCandidateTree,
   filterCandidateTree,
+  findNodeInTree,
   groupCheckState,
   toggleGroupSelection,
 } from '../../src/core/organize-tree.js'
@@ -192,4 +193,30 @@ test('filterCandidateTree handles empty query, group-name subtree matches, sessi
   // Null tree
   const nullTree = filterCandidateTree(null, 'anything')
   assert.equal(nullTree.matchCount, 0)
+})
+
+test('findNodeInTree locates ungrouped, root, and deeply nested nodes and rejects missing or empty inputs', () => {
+  const tree = buildCandidateTree(sampleCandidates(), sampleGroups())
+
+  const ungrouped = findNodeInTree(tree, UNGROUPED_NODE_KEY)
+  assert.ok(ungrouped)
+  assert.equal(ungrouped.key, UNGROUPED_NODE_KEY)
+  assert.deepEqual(ungrouped.descendantIds, ['s-u1', 's-u2'])
+
+  const root = findNodeInTree(tree, 'g-work')
+  assert.ok(root)
+  assert.equal(root.id, 'g-work')
+  assert.equal(root.name, 'Work')
+
+  const nested = findNodeInTree(tree, 'g-deep')
+  assert.ok(nested)
+  assert.equal(nested.id, 'g-deep')
+  assert.deepEqual(nested.descendantIds, ['s-deep1'])
+
+  assert.equal(findNodeInTree(tree, 'g-does-not-exist'), null)
+  assert.equal(findNodeInTree(tree, 'g-unused'), null)
+  assert.equal(findNodeInTree(tree, ''), null)
+  assert.equal(findNodeInTree(tree, null), null)
+  assert.equal(findNodeInTree(null, 'g-work'), null)
+  assert.equal(findNodeInTree({ ungrouped: null, groups: [] }, 'g-work'), null)
 })
