@@ -1,24 +1,307 @@
 # Test Matrix
 
-Status: `0.4.0-beta.66`  
-`.66` is the sidebar performance batch: the release build ships with the perf
-capture **off** (a local two-end opt-in). The final tree runs **1173/1173**
-with coverage **95.00% lines / 86.89% branches / 91.97% functions** in the
-final gate round (92/80/85 thresholds), and the release lane adds real-runtime
-evidence on two fresh homes (see the `.66` release-lane block below).
-`check:ui` stays **45/45**
-(1 module-load + 44 component tests, 19 components across 28 client modules),
-`uiModules` stays 28, `DOC_VERSION` stays 1 and the 397 keys in 19 dictionaries
-are untouched.
+Status: `0.4.0-beta.67`<br>
+`.67` is the **smart organize + DSH 0.3 adapter** batch (`engines.dsh: >=0.2.0-rc.2 <0.4.0`):
+smart organize is **default off** and calls only the host `ctx.llm`; the host
+enumerates non-archived, non-subagent ungrouped sessions (plus opt-in active
+grouped sessions via `includeGrouped`) without reading a session log, supports
+configurable multi-way concurrency (`1..8`), cascading tri-state tree selection,
+wide `920×700` dual-pane workbench with zero-jump inline confirmation and live
+`inFlight` / sub-stage progress, and previews proposed changes (separating
+keep-in-place no-ops) before a single host CAS. An authoritative Apply receipt
+can enable strict Undo when the current page has the matching before document.
 
-The coverage denominator is exactly what `npm test` loads: **93 of the 120**
-`src/**/*.js` files. The 27 unloaded files are 26 non-entry client modules plus
-the bundle entry `src/client/index.js`; of the component modules only
-`components-resize-handle.js` is loaded (dynamically, from
-`width-gesture.test.js`), and the `GroupsView` component graph is **not** in the
-denominator. This is a different number from `check:ui`'s **28 `uiModules`**:
-the UI runtime loads the component graph that `npm test` does not, so the two
-figures must not be mixed.
+## Release-prep verification: DSH 0.3, concurrency, grouped reorganize & workbench (2026-12-14, HEAD `1445a86`)
+
+- Verified code HEAD `1445a864a0ba46e6a689119c7a0e165643e5035d`
+  (`feature/organize-batch-selection`, version `0.4.0-beta.67`, release-prep
+  tree; latest published tag prior to release remains `v0.4.0-beta.66`,
+  2026-11-16). Code-evidence tarball: **1,394,860 bytes**, **284 files**,
+  SHA-256 `69879A7A2FC4879BFAD3A789A061B8FFF65DF9D066DEE5E33C02576DEE3F8468`
+  (`lib/client.js` **1,123,648 B** / SHA-256 `B9BBE760…`). Documentation synced
+  after packaging.
+- Local gates (all PASS on `1445a86`):
+  - `npm run check:style`: **PASS** (**303 files**)
+  - `npm test` / `npm run check:coverage`: **2249/2249 PASS** (0 fail, 0 skip);
+    coverage **95.67% lines / 90.17% branches / 91.79% functions** (thresholds
+    92/80/85)
+  - `npm run check:ui`: **96/96 PASS**
+  - `npm run build` & `npm run check:lib`: **PASS** (`4ae08df9e0aa`,
+    `lib/client.js` **1,110,927 B** build output + 17 lazy locale chunks
+    **826,946 B**), `node --check lib/client.js` **PASS**
+  - `npm run check:release`: **PASS** (four version sources `0.4.0-beta.67`,
+    release note present, `.67` bundle stamp, **26/26** packaged paths)
+  - `node scripts/qa/check-bundled-audit.mjs`: **PASS** (`react-dom`,
+    threshold `high`)
+  - `npm pack --dry-run`: **PASS** (**284 files**); `git diff --check`: **PASS**
+  - Locales: **623 keys × 19 dictionaries** (100% key/placeholder/plural parity,
+    0 English leftovers across the 18 non-English dictionaries for new UI keys).
+- **DSH 0.3 (`DSH NEXT 2.0.27-next` / `@deepseek-ai/dsh 0.3.0-rc.1`) evidence**:
+  - Isolated `DSH NEXT 0.3.0-rc.1` live web smoke (agent run on P3 `0fe746c`
+    build): unauthenticated `401`, `200 /control/doctor`, `200 /load`
+    (`mode=webServerAuthorize`), and `200 /organize/status` **PASS**.
+  - **User real desktop acceptance on `DSH NEXT 2.0.27-next`** (2026-12-14):
+    - Real live-provider Deep organize runs verified end-to-end (103-session
+      run with zero `503`/truncations; 187-session / 24-batch concurrent Deep
+      organize with Apply completing cleanly);
+    - Cascading tri-state grouped-session selection, wide workbench UI, and
+      non-`zh`/`en` multi-language switching (via 17 synchronized lazy locale
+      chunks) verified normal by user on real desktop.
+- **Automated Playwright boundaries (truthful gaps)**:
+  - Automated Playwright suites (`test:isolated`, `test:ui-browser`,
+    `test:organize-lifecycle`, `test:locale-pack`, `test:all-locales`) were
+    **not** re-run on `1445a86`; the latest automated Playwright runs remain
+    `2e5e870` (2026-12-14, below) and `2026-11-28` (community 23/23 locales).
+
+## Organizer teardown, audit & coverage stabilization evidence (2026-12-14, historical HEAD `2e5e870`)
+
+- Verified code HEAD `2e5e870` (`feature/organize-batch-selection`, version
+  `0.4.0-beta.67`, local unpublished batch; latest published release remains
+  `v0.4.0-beta.66`, 2026-11-16). The code-evidence tarball was
+  **1,339,824 bytes**, **282 files**, SHA-256
+  `40DDE3D45FBFE57911962756BD3248F4F3C75D28635077EE51596C2810A73D08`. This
+  documentation record was added after packaging.
+- Local gates (all PASS on `2e5e870`): `check:style` (**292 files**),
+  `npm test` (**2181/2181**, 0 fail, 0 skip), `check:ui` (**96/96**),
+  `check:coverage` (**94.56% lines / 89.61% branches / 91.40% functions**
+  against 92/80/85 thresholds; `src/host/routes.js` restored to
+  `91.36% / 85.91% / 100.00%`, `src/host/organize-run-host.js`
+  `90.82% / 78.05% / 93.75%`), `npm run build` (reproducible), `check:lib`
+  (`835c3ffef355`, `lib/client.js` **1,056,815 B**), `node --check lib/client.js`,
+  `check:release` (**26/26** packaged paths), `check-bundled-audit.mjs`
+  (`react-dom`, threshold `high`) PASS, `npm pack --dry-run` (**282 files**),
+  and `git diff --check 6341d87..HEAD`.
+- Loopback Chromium `npm run test:organize-lifecycle`: **47/47 PASS**
+  (**509.3 s** total, `browserClosed: true`). The long case reached preview in
+  **322.991 s** (`47` serial summaries + `3` cluster batches `[16, 16, 15]`,
+  `50` synthetic calls / `600` synthetic tokens, **0 real provider calls**).
+- Official DeepSeek Harness 0.2.2.0 (`@deepseek-ai/dsh` 0.2.2-rc.1, agent runs
+  in separate disposable homes — **not** user desktop acceptance, **0 real
+  provider calls**):
+  - `npm run test:isolated` — **PASS** (port 4461, home
+    `dsh-sg-e2e-20261214-014556`): narrow matrix **30/30** (0 skip, 0 failure);
+    preview geometry `560×560` / narrow sidebar `256px` / body scroll
+    `3659>466` / row gaps `[0,0,0]`; organizer at `320×180` → `288×153` at
+    `(24, 19)`, `stubbedGET: true`, `organizerPosts: 0`.
+  - `npm run test:ui-browser` — **PASS** (port 4462, home
+    `dsh-sg-e2e-20261214-014836`): `executedRatio: 1` (**3,597,560 B**).
+- Community & locale boundaries (truthful gaps):
+  - Community Desktop was not installed on this machine during this run, so
+    community A+ and community locale sweeps were **not** re-run on this tarball.
+  - On Official DeepSeek Harness 0.2.2.0, `test:locale-pack` and
+    `test:all-locales` were blocked by the official host's initial welcome
+    overlay (`_mask_14mp3_18` / `"Get started"` modal, which those two legacy
+    Community-targeted specs do not yet dismiss).
+  - `lib/client*.js` (`835c3ffef355`) and `locale/*.json` (**596 keys × 19**)
+    are byte-identical to the 2026-11-28 `05:31` build that passed Community
+    `test:isolated` (30/30), `test:ui-browser`, `test:locale-pack`, and
+    `test:all-locales` (**23/23**). A fresh locale runtime sweep (and user
+    desktop acceptance) remains required before any release tag.
+
+## Organizer workflow acceptance (2026-11-28)
+
+- The same **1,334,715-byte** code-evidence tarball was installed in both
+  hosts. It contained 282 files and had SHA-256
+  `F33704DE2C9E73E275055E5BE4C90CF7958C983660D59B82C54E464317D5F0E3`.
+  Build, bundle freshness and syntax, style, release structure, and packaging
+  checks passed. The source, test, and generated file set matched all 348
+  pre-run SHA-256 values after validation. This record was added after packaging.
+- The independent integration reviews passed. Unit and contract tests passed
+  **2112/2112**, and UI runtime tests passed **96/96**. Coverage was
+  **94.54% lines / 89.33% branches / 91.02% functions**. The controller and
+  UI checks covered Apply rejection and separate Result read or compatibility
+  notices. A matching success receipt kept Done, Finish, and eligible Undo
+  available while the next Status was pending or returned 403.
+- The loopback Chromium lifecycle suite passed **47/47**. The long case
+  reached preview in **320.071 s**, retained the run across disconnect and
+  reload, and recorded zero real model calls. All four steps stayed pending
+  during the first run lookup. A named scanning status activated Scan. After
+  restart with a persisted Apply intent, Model output showed Preview as
+  complete and Apply as current.
+- The old-window close tests preserved the mounted rename input and text when
+  the user canceled confirmation. A restart required the matching Ready Result
+  before the protected window could close. Closing and reopening caused zero
+  additional POSTs or group CAS operations, kept the recovery record
+  byte-identical, and restored the saved preview with Apply still protected.
+- Community Desktop and official DeepSeek Harness 0.2.2.0 each passed full
+  `test:isolated` with a narrow matrix of **30/30** and passed `test:ui-browser`
+  in separate disposable homes. At 320 × 180 the installed organizer measured
+  **288 × 153** at **(24, 19)** with pointer, focus, scroll, and close verified.
+  The host menu trigger was obscured at that size. The installed test reopened
+  at 1280 × 900, and the loopback fixture reopened at 320 × 180. The installed
+  organizer smoke sent zero organizer POSTs. The community Japanese locale-pack
+  test and all **23/23** locale and alias switch cases passed in a disposable home.
+
+## Organizer workflow integration evidence (2026-11-28)
+
+This snapshot precedes two review fixes for a draft-version change during
+Apply settlement and a Result notice that persisted into a newer draft.
+
+- The installed code-evidence tarball was **1,333,699 bytes** with 282 files
+  and SHA-256 `566B6B1BA69264FA99DD325404E2BD6969F2F1B45D4436EC0944F655C69EC89B`.
+  Build, bundle freshness and syntax, style, release structure, and packaging
+  checks passed. All 348 source, test, and generated file hashes matched before
+  and after the validation lanes. This record was added after packaging.
+- Unit and contract tests passed **2098/2098**, and UI runtime tests passed
+  **96/96**. Coverage was **94.41% lines / 89.28% branches / 90.89% functions**.
+  The controller and UI tests covered confirmed Apply rejection alongside a
+  Result 403, ongoing Apply alongside a compatibility 409, and late replies
+  from a prior attempt. The settlement snapshots kept actions unavailable
+  until the matching Ready Status and Result made the preview available.
+- The complete loopback Chromium lifecycle suite passed **47/47**. The long
+  case reached preview in **320.578 s**, retained the run across disconnect
+  and reload, and recorded zero real model calls.
+- Community Desktop and official DeepSeek Harness 0.2.2.0 each passed full
+  `test:isolated` with a narrow matrix of **30/30** and passed `test:ui-browser`
+  in separate disposable homes. At 320 × 180, the installed organizer measured
+  **288 × 153** at **(24, 19)** with pointer, focus, scroll, and close verified.
+  The host menu trigger was obscured at that size. The installed test reopened
+  at 1280 × 900, and the loopback Chromium fixture also reopened at 320 × 180.
+  The installed organizer smoke sent zero organizer POSTs.
+- The community Japanese locale-pack test and all **23/23** locale and alias
+  switch cases passed in a disposable home. The switch sweep covered the host
+  header, group dialog and menu, profile controls, and settings.
+
+## Organizer elapsed and focus integration evidence (2026-11-28)
+
+This snapshot includes elapsed time across reload and focus-aware observation.
+The final Draft Retry and anonymous cancellation corrections came later.
+
+- Unit and contract **1976/1976**, UI runtime **81/81**, coverage
+  **93.94% lines / 88.60% branches / 90.49% functions**, and complete
+  loopback Chromium **42/42** passed. The long case reached preview in
+  **321.055 s**. Elapsed time rose from **2 to 10 s** offline, then showed
+  **13 s** after reload and **14 s** in an independent view on the same run.
+  The two views received the same preview. Real model calls were zero.
+- The **1,319,335-byte** code-evidence package SHA-256 was
+  `B2469E88565980419B529199C1CBEB860534C7C2F3731882A6D1BBCCAB115DC3`.
+  Build, freshness, syntax, style, release structure, and pack checks passed.
+  Both isolated host matrices passed **30/30**, and both browser UI tests passed.
+  Community Japanese locale-pack and all locale switches passed **23/23**.
+  Community A+ and the locale sweep passed in fresh homes on retry after a
+  detached confirmation button and an incorrect profile-popover language
+  in their respective first runs.
+
+## Organizer follow-up integration evidence (2026-11-28)
+
+This snapshot precedes the final fixes for draft conflict confirmation,
+run identity handoff, running time, and focus-aware observation.
+
+- Unit and contract tests passed **1939/1939**, and UI runtime tests passed
+  **79/79**. Coverage was **96.02% lines / 89.42% branches / 93.91% functions**.
+  Build, bundle freshness and syntax, style, release structure, and pack dry
+  run passed. The loopback Chromium suite passed **42/42**. The long case took
+  **321.534 s**, kept one run through disconnect and reload, and recorded zero
+  real model calls.
+- Both Community Desktop 0.14.0 and official DeepSeek Harness 0.2.2.0 passed
+  full `test:isolated` in disposable homes using the same **1,314,681-byte**
+  code-evidence pack, SHA-256
+  `E2300623508A7A4C9E2FCDE048265170F20FAB77C8F70A3CCB57E4DACB441A1A`.
+  Each narrow matrix passed **30/30**. At 320 × 180 the organizer measured
+  **288 × 153** at **(24, 19)**, with pointer, focus, scroll, and close verified.
+  The installed host covered the profile trigger at that size. The installed
+  test reopened at 1280 × 900, and the separate Chromium fixture reopened at
+  320 × 180. The installed organizer smoke used GET fixtures and sent zero
+  organizer POSTs.
+- Community browser UI, the Japanese locale pack, and all **23/23** locale
+  switch cases passed. Official browser UI passed on a second fresh home
+  after a groups-view visibility timeout on the first run. These browser
+  runs used the same pack and disposable profiles.
+
+## Organizer recovery and flow stage evidence (2026-11-27)
+
+- The integration run passed **1806/1806** unit and contract tests and
+  **72/72** UI runtime tests. Coverage was **95.98% lines / 89.18% branches /
+  93.80% functions**. Build, bundle freshness and syntax, style, and release
+  structure checks passed. Later changes require another integrated run.
+- The loopback Chromium lifecycle run passed **34/34** with synthetic models.
+  Its long case took **320.760 s** from confirmation to preview, retained the
+  same run across disconnection and reload, and recorded zero real provider
+  calls. The suite also covered cross-process draft recovery, Apply and Undo,
+  and candidate selection across 250 sessions.
+- The community isolated host used a 1,300,625-byte stage pack with SHA-256
+  `4B7BD32A62077ECD5A2FEA6886C1F3B3242150880F1CB1E384EE9F01263BE855`.
+  `test:ui-browser`, `test:locale-pack`, and `test:all-locales` (**23/23**)
+  passed. `test:isolated` failed two fractional-width assertions and one RTL
+  profile-popover placement assertion. The host ran with a disposable profile.
+
+## Earlier organize dialog flow and geometry (.67)
+
+- The earlier dialog-flow build passed **1688/1688** unit and contract tests and **58/58**
+  UI runtime tests. The full Chromium lifecycle suite passed **20/20** on
+  loopback routes with a synthetic provider, including a 321.062 s run that
+  reconnected and retained all 47 candidates. It also checked selection with
+  the candidate scrollbar, background detachment, confirmed discard,
+  strict undo, and frame position across dialog stages.
+- Browser geometry checks covered a fixed footer in RTL, a German completion
+  page resized to 180 px tall, and keyboard and pointer access to the footer
+  when a 350 × 120 viewport requires the dialog to scroll. The preview and
+  model output scroll independently of the footer when the dialog has room.
+- The community DSH `test:isolated` lane passed with the code-evidence tarball
+  `F967AA71104B7A9DA11DAEC5D594CADA521F9693A856729431D82A8D7568BB6D`
+  before this documentation update. The narrow matrix passed 30/30. The
+  installed dialog opened from the profile menu and passed pointer movement,
+  pointer and keyboard resizing, Home, and Escape. The smoke page stubbed
+  organizer GETs and observed zero organizer POSTs.
+
+## Background organize lifecycle (T6 / 2026-11-19)
+
+T6 evidence-package gates: **1595** unit/contract, **58** UI runtime, coverage
+**95.73–95.74% lines / 87.52% branches / 93.08% functions** (thresholds 92/80/85),
+**542 keys × 19**. Build, bundle freshness/syntax, style, release structure and
+pack dry run pass; `DOC_VERSION` is still 1. Browser lifecycle tests are an
+opt-in lane (`npm run test:organize-lifecycle`), not included in the coverage
+percentages.
+
+| Lane | Evidence and boundary |
+|---|---|
+| Lifecycle: wide model window | Chromium on a disposable loopback Node host with real routes/coordinator, controller, React views and CAS. 47 serial synthetic summaries + 1 cluster, 576 synthetic reported tokens. The run took **317.472 s** wall time and remained the same run/plan through 8.229 s offline, reload and a separate observer. The browser received `202` in **53 ms** with model work held. |
+| Lost ACK, retry, crash and cancellation | The transport fixture truncates a real `202`; the browser's request fails, then actual status discovery recovers without another start. Explicit byte-identical replay simulates an intermediary (not an assertion of automatic Chromium POST retry). A separate unconsumed case requires user action to resend. New process and port with empty browser storage report `interrupted` and reject the old ticket; no worker resumes. Explicit summary/cluster cancellation retains late synthetic usage but publishes no plan. |
+| Small context, RTL and expiry | 47 summaries + two cluster batches (24 + 23) against a synthetic 4,200-token native window and an 800-token output default; all 47 identities survive exactly once. At 360×620, Arabic RTL preview measures 340×588 and content scrolls vertically without horizontal overflow. Ready TTL is 15 minutes; expiry is tested by advancing the fixture host clock, not waiting another 15 minutes. |
+| Apply / Undo safety | Preview and observations do not change revision. One manual Apply commits revision 0 → 1 then releases; Undo commits 1 → 2 via the same CAS. Denied and stale Apply do not write; a racing real CAS conflict returns 409 and neither releases nor overwrites the winning document. Archive, title/content and profile reconciliation also remain covered by the unit/contract suites. |
+| Same-pack isolated installed host | `test:isolated` initially exited 1 on a stale English profile-count assertion; same pack on a fresh home passed once the test was corrected (no product change). Narrow matrix 30/0/0; profile preview 560×560, sidebar 256 px, scroll 3659 > 466, row gaps [0,0,0]. `test:ui-browser` passed on a separate fresh home. |
+| Same-pack community locale host | In a fresh temporary home with the Japanese fixture, `test:locale-pack` **PASS** (Japanese onboarding/dialog) and `test:all-locales` **PASS 23/23** (locale/alias cases). The sweep checked the header, new-group dialog, group menu, profile popover/preview and settings/config with organize off. This is not organizer locale coverage, official-host A+ O or user desktop acceptance. |
+
+The installed host lanes used the single code-evidence tarball SHA-256
+`CF65FF58683D2143917DA4CE174B6054FFEBFC5773C45324804681A58D2E53E3`
+(1,208,684 bytes, 277 entries; pre-T6-docs pack), not the older `.67` packs below.
+The lifecycle lane uses the same production source and a synthetic host-service
+fixture, not the installed desktop web shell. No real provider calls, billing,
+user desktop acceptance, or user-profile installation are claimed in T6.
+
+### Historical `.67` Step 5 baseline (2026-11-17)
+
+The final Step 5 gate sequence (the style/test/release rerun after the docs
+writeback) runs **1419/1419** unit/contract tests (0 fail, 0 skip; 4.3 s
+across the batch's gate logs) with coverage **95.74% lines / 87.03% branches /
+92.54% functions** (the batch's coverage-gate logs read 95.73–95.74 /
+87.03–87.05 / 92.54; 92/80/85 thresholds).
+`check:ui` is **53/53** (1 module-load + 52 cases across **32** client modules),
+`DOC_VERSION` stays 1, and the dictionaries carry **493 keys × 19**.
+The host registers **five** `/dsh-session-grove/organize/*` routes (`status`,
+`estimate`, `plan`, `apply`, `cancel`) and no `/organize/signal`.
+`check:style` is **PASS (265 files)**, `check:lib` **PASS** (the build
+reproduces the on-disk bundle byte-for-byte), `check:release` **PASS** (four
+version sources, this batch's release note, `.67` bundle stamp, 25/25 packaged
+paths) and `npm pack --dry-run` reports **268 files**.
+Both A+ commands passed for their dated evidence builds below. The later
+per-run model-picker change uses six additional keys (499 × 19) and is covered
+by model-catalog/argument/revalidation contract tests and a UI runtime case;
+the dated A+ evidence below is not a rerun against that change.
+
+For that November 17 `.67` baseline, the coverage denominator is what `npm test` loaded:
+**107 of the 136** `src/**/*.js` files. Every `src/core`, `src/host`,
+`src/shared` and `src/adapters` module is in the denominator; the **29**
+unloaded files are all client modules — 28 non-entry client modules plus the
+bundle entry `src/client/index.js` — and include the new
+`organize-dialog.js` / `organize-preview.js`, which are exercised only by
+`check:ui` and the browser runtime. That is a different number from
+`check:ui`'s **32** `uiModules`: the UI runtime loads the component graph that
+`npm test` does not, so the two figures must not be mixed. The `.66` baseline
+denominator was **93 of 120** (the 27 unloaded files were 26 non-entry client
+modules plus `src/client/index.js`; of the component modules only
+`components-resize-handle.js` loaded, dynamically, from
+`width-gesture.test.js`).
 
 | Step | Scope | Unit/contract | Coverage (lines / branches / functions) |
 |---|---|---|---|
@@ -69,6 +352,47 @@ tests call `previewWidth`/`commitWidth` directly) and fixes the `frame-batch` /
 `drag-frame` / `dialog-frame` header comments; none of that changes runtime
 behavior.
 
+**Historical `.67` community A+ evidence (2026-11-17, first code-evidence package).**
+The package is `dsh-session-grove-0.4.0-beta.67.tgz`, **1,089,345 bytes**, sha256
+`AF73ABCD4315384755B5E1771F9CA21C8C4A14CBB754B70BA4C798042D39DF22`, **268
+files**, packed to `%TEMP%\dsg-org-67\` (outside the repository) from the
+November 17 tree. The packaged `lib/client.js` is **824,426 bytes**, sha256
+`F86A6623809373D25C6CE680F91F6E44E8A32CCC2A5EC4DD68B7341A7E5BD2AF`, version
+stamp `.67`; it is byte-for-byte identical to the on-disk `lib/client.js` and
+to a fresh `npm run build`. Its packaged docs predate this evidence block and
+still say the A+ runs are pending, so the repository docs — not the tarball's
+docs — are the current ones; repacking the final tree yields a separate
+docs-current package. Both isolated instances below installed this package and
+report plugin version `0.4.0-beta.67`. These are **agent debug runs at the
+user's explicit authorization**, not user runs.
+
+- `npm run test:isolated` — **PASS** (exit 0) on fresh home
+  `<temp>\dsh-sg-e2e-20261117-121037` (port 4420): narrow matrix **30 pass /
+  0 skip / 0 failure** (the narrow-matrix count, not the whole suite), **71
+  screenshots** (69 narrow-matrix cells + 2 baseline), preview geometry dialog
+  **560×560**, narrow sidebar **252px**, body scroll **3659>466**, row gaps
+  **[0,0,0]**; log `%TEMP%\dsg-org-67\isolated-A.log`. The start script's 8 s
+  fixed wait plus 20 × 500 ms URL probe (≈18 s upper bound) expired before the
+  redirected stdout flushed on this cold start and it raised `isolated web URL
+  not found on port 4420`; the instance was running and the URL was read from
+  `<TEST_HOME>\web.out` (the web process was stopped after the run, no files
+  were deleted).
+- `npm run test:ui-browser` — **PASS** (exit 0) on a **second** fresh home
+  `<temp>\dsh-sg-e2e-20261117-121917` (port 4421; not reused from A):
+  `UI_RUNTIME {"bundleEntries":1,"executedBytes":2732313,"sourceBytes":2732313,
+  "executedRatio":1}`, coverage JSON `pageErrors: []`; this spec takes **no
+  screenshots** (0); log `%TEMP%\dsg-org-67\ui-browser-B.log`.
+- Neither command needed a retry and no failure screenshot exists.
+- The November 17 evidence packages did **not** run `test:locale-pack` or
+  `test:all-locales`. The separate November 19 T6 community results above
+  used a later code-evidence package and do not apply to these older packs.
+
+**Community Desktop 0.14.0 / DSH 0.2.2-rc.1 isolated A+ (2026-11-17, agent debug runs; not official A+ O or user desktop acceptance).** This historical compatibility lane used `dsh-desktop 0.14.0` with `@deepseek-ai/dsh 0.2.2-rc.1` and Cordis 4.1.0. It is separate from the November 19 T6 pack and temporary-host run. The 0.2.2 adapter audit found the plugin's used slots (`sidebar.workspaces`, `sidebar.footer.action`, `plugins.bundle.config`), client row fields (`id`/`displayTitle`/`projectionValues`/`retainedBy`), `useSessions` / `useWorkspaces` / `useSessionStatus`, `uiWorkspace`, `webServer`, `connection`, `sessions`, `sessionTitle.get` and `workspaceRegistry.archivedSessionIds` still present. In 0.2.2 the `ctx.slots` service is owned by `dsh-client-ui-renderer` (`dsh-client-ui-slots` is pure core), so the manifest lists both. Code-evidence package: `$TEMP\dsg-compat-022\dsh-session-grove-0.4.0-beta.67.tgz`, **1,095,110 bytes**, sha256 `41B825513689E4B1F38B0107E61FBF9DCDE06B643BF58F368B316D2E2ABEAA2C`, 268 files; packaged `lib/client.js` **827,325 bytes**, sha256 `C433ED00120DD5C78DCD7CB336B3C7E4F877187F50ECB5B39F4FDF2ADBC85D10`. The isolated host was started with the updated `start-isolated-web.ps1` fallback to `resources\app.asar\node_modules\@deepseek-ai\dsh\lib\bin.js`; installed plugin version reports `0.4.0-beta.67`.
+
+- `npm run test:isolated` — **PASS** (exit 0) on fresh home `<temp>\dsh-sg-e2e-20261117-154142` (port 4431): narrow matrix **30 pass / 0 skip / 0 failure**, **71 screenshots**, preview geometry dialog **560×560**, narrow sidebar **256px**, body scroll **3659>466**, row gaps **[0,0,0]**. The Desktop 0.14.0 shell has an **8px** host inset (community 2.0.18 has 12px); the e2e now measures that inset instead of hard-coding 12 and accepts the 300px Tier D title staying expanded because its measured title box lands in the documented 42–50px hysteresis band. Default-off organize still produces expected `403 organize-disabled` console lines for `/organize/status`; they are not page errors and did not fail the suite.
+- `npm run test:ui-browser` — **PASS** (exit 0) on a second fresh home `<temp>\dsh-sg-e2e-20261117-154430` (port 4432): `UI_RUNTIME {"bundleEntries":1,"executedBytes":3378425,"sourceBytes":3378425,"executedRatio":1}`; coverage JSON `pageErrors: []`. No screenshots in this spec.
+- Both isolated web processes were stopped; no files were deleted. The previous community 2.0.18 / 0.2.1-rc.2 evidence above remains the old-host record and was not overwritten.
+
 **`.66` release-lane evidence (2026-11-16, final package).** The package is
 `dsh-session-grove-0.4.0-beta.66.tgz`, **899,088 bytes**, sha256
 `FB2A4EE93E742B30D85A51A1778A21A3518408C7E444D748D406E9C6C32ABDB8`, **251
@@ -93,6 +417,9 @@ not user runs.
   `.66` behavior; the post-acceptance Step 14 delta is dead code, comments,
   docs and the rebuilt artifact only, so runtime behavior is unchanged.
 
+This `.66` block was written before the 2026-11-16 tag; `.66` was published
+afterwards (GitHub Release plus npm `latest`).
+
 This file is the single source of truth for **what has actually been verified**
 and at which level. Other docs should link here instead of restating counts.
 
@@ -102,17 +429,17 @@ Automated gates are `npm run check:style`, `npm run check:lib`, `npm test`,
 `npm run check:release` in the release workflow. Since the `.61` batch both
 workflows also run a production dependency audit
 (`npm audit --omit=dev --audit-level=high`) and the two third-party actions are
-pinned to immutable commit SHAs. `check:ui` is now 45 UI runtime cases (1
-module-load + 44 component tests, covering 19 components across 28 client
-modules) + 1 browser runtime spec, not full browser UI coverage. The A+ / LP
+pinned to immutable commit SHAs. `check:ui` is now 53 UI runtime cases (1
+module-load + 52 cases across 32 client modules) + 1 browser runtime spec, not
+full browser UI coverage. The A+ / LP
 rows below are manual local evidence: the release workflow does not start an
 isolated DSH instance or run Playwright, so a release note cannot claim A+ or
 all-locales as an automated CI result.
 
 Counts in this file describe the current `dev` tree unless a line says
-otherwise; the **`.66` batch evidence** above is the current count; the
-**`.65` batch evidence** below and the published `.64`/`.63` figures are
-historical. The `.65` tree runs **1031/1031** unit/contract tests and
+otherwise; the **`.67` batch evidence** above is the current count; the
+**`.66` release-lane block** below and the **`.65` batch evidence** below are
+historical (as are the published `.64`/`.63` figures). The `.65` tree runs **1031/1031** unit/contract tests and
 **45/45** `check:ui` cases with **397 locale keys in 19 dictionaries** (no
 locale resource changed); its real-host evidence is **PASS** (2026-11-13,
 agent debug run at the user's explicit request; the S1–S6 lane used two
@@ -609,6 +936,16 @@ cells remain historical through `.61` (no official `.62` run).
 
 ## Not verified
 
+- **`.67` official-host A+ O and user desktop acceptance are unverified.**
+  The November 17 isolated A+ runs and November 19 T6 installed-host runs
+  were agent-run community-host checks on different packs, not user runs.
+  The latest user desktop acceptance remains the 2026-11-15 `.66` run; the
+  latest published release is `v0.4.0-beta.66` (2026-11-16). `.67` has no tag
+  or Release of its own.
+- **A full `.67` organizer locale sweep is unverified.** The November 19
+  community locale-pack PASS and all-locales PASS 23/23 cover ordinary plugin
+  surfaces with organize off. The separate synthetic organizer browser test
+  samples Arabic RTL, not every organizer locale or a native desktop.
 - **`.66` has release-lane real-runtime evidence; no fresh user desktop
   acceptance after Step 14.** The two fresh-home lanes above (`test:isolated`;
   `test:locale-pack` + `test:all-locales`) are agent debug runs at the user's
@@ -616,8 +953,7 @@ cells remain historical through `.61` (no official `.62` run).
   covers `.66` behavior; the post-acceptance Step 14 delta is dead code,
   comments, docs and the rebuilt artifact only. `test:ui-browser` was **not**
   rerun for `.66`, and no official A+ O run is claimed (the latest official
-  evidence remains `.61`). The `.66` package is a local candidate, not a
-  tagged release.
+  evidence remains `.61`).
 - **The group-archive-specific A+ script was not executed.** `e2e/groups.spec.mjs`
   (two group tri-state segments, keep-open across group picks, hidden/`only`/
   `pathOnly`, archived-session rename/archive, drag/fork disabled, search/status
@@ -643,9 +979,10 @@ cells remain historical through `.61` (no official `.62` run).
 - The profile two-window active/`profile-changed` path has community A+ C
   (`.62`) and official A+ O (`.60`/`.61`, one context, two pages); a
   cross-desktop or cross-process multi-window run is still not recorded.
-- Full A+ remains English-only; Japanese has the onboarding/dialog fixture.
-- All 19 packaged dictionaries have header/dialog/group-menu/settings smoke
-  coverage through `.62` (23 cases), not full-surface A+.
+- The default-language full A+ path is English; Japanese has a separate
+  onboarding/dialog fixture. The `.67` November 19 community locale sweep
+  passed 23 language/alias cases for ordinary UI surfaces, not full-surface
+  A+ in every locale. The `.62` table above remains historical evidence.
 - No native/client visual pass beyond ru/hi/ar narrow-sidebar screenshots; the
   `.62` archived-group dimming and disabled-`+` effective opacity (~.28) still
   need a real-desktop visual check (the 2026-11-11 user desktop acceptance

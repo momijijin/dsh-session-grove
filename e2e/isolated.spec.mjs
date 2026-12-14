@@ -296,6 +296,13 @@ const TIER_A_VIEWPORTS = [
 const narrowCellKey = (width, viewport) => `${width}x${viewport.width}x${viewport.height}`
 const narrowViewportLabel = (viewport) => `${viewport.width}x${viewport.height}`
 const narrowMatrix = { passed: 0, skipped: new Set(), failures: [] }
+/**
+ * Host-side inset between the stored sidebar width and the plugin root.
+ * community 2.0.18 uses 12px; the 0.14.0 / DSH 0.2.2 shell uses 8px. The
+ * measured title box therefore has 4px more room at the 300px Tier D cell,
+ * which leaves it in the documented 42–50px title-collapse hysteresis band.
+ */
+let hostInset = 12
 
 /** Wait for two animation frames so a layout-effect correction has landed. */
 const nextFrame = (targetPage) =>
@@ -351,6 +358,12 @@ const setSidebarWidth = async (targetPage, width) => {
     await targetPage.locator('[data-testid="session-groups-onboarding-dismiss"]').click().catch(() => {})
     await onboarding.waitFor({ state: 'detached' }).catch(() => {})
   }
+  const measuredInset = await targetPage.evaluate(() => {
+    const stored = Number(localStorage.getItem('dsh-session-grove.width.v1') ?? '0')
+    const root = Number(document.querySelector('.dsg-root')?.getAttribute('data-width') ?? '0')
+    return Number.isFinite(stored) && stored > 0 && Number.isFinite(root) && root > 0 ? stored - root : null
+  })
+  if (measuredInset !== null) hostInset = measuredInset
   await waitForChrome(targetPage)
 }
 
@@ -461,10 +474,9 @@ const requireExpandedGroupsView = async (key, sidebarWidth = NaN) => {
     return false
   }
   if (Number.isFinite(sidebarWidth)) {
-    // Wait for the committed layout before the compact flags are trusted: the
-    // isolated host insets the plugin root by 12px, so `data-width` settles
-    // near `sidebarWidth - 12` after the width controller applied the track.
-    await waitForRootWidth(page, sidebarWidth - 12)
+    // Wait for the committed layout before the compact flags are trusted. The
+    // host inset is measured by setSidebarWidth (12px on 2.0.18, 8px on 0.14.0).
+    await waitForRootWidth(page, sidebarWidth - hostInset)
     await nextFrame(page)
   }
   return true
@@ -1253,8 +1265,12 @@ try {
         }
         // A12: the outer box equals the computed border-box width, so a
         // measured width can never grow by the panel's own padding/border.
-        if (!(first.rect.width === first.computedWidth)) {
+        // CSSOM serializes fractional widths with fewer digits than DOMRect.
+        if (!(Math.abs(first.rect.width - first.computedWidth) <= 0.001)) {
           throw new Error(`${name}: A12 outer width ${first.rect.width} != computed width ${first.computedWidth}`)
+        }
+        if (name === 'profile') {
+          console.log(`narrow A12 width: ${key} profile rect=${first.rect.width}px computed=${first.computedWidth}px`)
         }
         if (first.scrollHeight > first.clientHeight + 1 && !['auto', 'scroll'].includes(first.overflowY)) {
           throw new Error(`${name}: overflowing panel is not scrollable (overflow-y: ${first.overflowY})`)
@@ -1336,7 +1352,11 @@ try {
       await prepareMatrixCell(page, cell.width, viewport)
       if (!(await requireExpandedGroupsView(key, cell.width))) return 'skip'
       await waitForChromeFlag(page, 'data-narrow', 'true')
-      await waitForChromeFlag(page, 'data-title-collapsed', cell.collapsed)
+      // 0.14.0's 8px host inset leaves the 300px title box in the 42–50px
+      // collapse hysteresis band; it therefore keeps the expanded title. The
+      // 12px community host lands just below 42px and collapses it.
+      const expectedCollapsed = cell.width === 300 && hostInset <= 8 ? 'false' : cell.collapsed
+      await waitForChromeFlag(page, 'data-title-collapsed', expectedCollapsed)
       console.log(`narrow chrome: ${key} ${JSON.stringify(await readChrome(page))}`)
     })
   }
@@ -1380,16 +1400,10 @@ try {
     await openSurface(page, 'blocked')
     await page.screenshot({ path: `${testHome}/narrow-264-1440x900-rtl-blocked.png` })
     await closeSurface(page, 'blocked')
-    // The profile panel is `inline-start`: LTR aligns its left edge to the
-    // trigger's left, RTL must mirror that to the trigger's right edge. The
-    // status panel is `inline-end`: in LTR the right edge overflows the
-    // viewport and flips to the trigger's left, while in RTL the logical end is
-    // already the physical left. Both tokens are recorded, not inferred.
-    if (ltrProfile.panel.placement !== 'inline-start' || rtlProfile.panel.placement !== 'inline-start') {
-      throw new Error(
-        `profile popover placement must stay inline-start on both directions: ` +
-          `LTR ${ltrProfile.panel.placement}, RTL ${rtlProfile.panel.placement}`
-      )
+    // Profile prefers inline-start. In RTL, right alignment needs enough
+    // room to the left of the trigger's right edge, including the viewport inset.
+    if (ltrProfile.panel.placement !== 'inline-start') {
+      throw new Error(`LTR profile popover placement ${ltrProfile.panel.placement} != inline-start`)
     }
     if (Math.abs(ltrProfile.panel.rect.left - ltrProfile.trigger.left) > 1) {
       throw new Error(
@@ -1397,10 +1411,16 @@ try {
           `${ltrProfile.panel.rect.left} vs ${ltrProfile.trigger.left}`
       )
     }
-    if (Math.abs(rtlProfile.panel.rect.right - rtlProfile.trigger.right) > 1) {
+    const rtlPreferredLeft = rtlProfile.trigger.right - rtlProfile.panel.rect.width
+    const rtlProfileFits = rtlPreferredLeft >= PANEL_VIEWPORT_PADDING_PX
+    const rtlProfilePlacement = rtlProfileFits ? 'inline-start' : 'flipped'
+    const rtlProfileEdge = rtlProfileFits ? 'right' : 'left'
+    if (rtlProfile.panel.placement !== rtlProfilePlacement ||
+        Math.abs(rtlProfile.panel.rect[rtlProfileEdge] - rtlProfile.trigger[rtlProfileEdge]) > 1) {
       throw new Error(
-        `RTL profile popover is not mirrored to the trigger's right edge: ` +
-          `${rtlProfile.panel.rect.right} vs ${rtlProfile.trigger.right}`
+        `RTL profile expected ${rtlProfilePlacement} (preferred left ${rtlPreferredLeft}px) ` +
+          `and ${rtlProfileEdge} edge alignment, got ${rtlProfile.panel.placement} with ` +
+          `${rtlProfile.panel.rect[rtlProfileEdge]} vs ${rtlProfile.trigger[rtlProfileEdge]}`
       )
     }
     if (ltrBlocked.panel.placement !== 'flipped') {
@@ -1414,7 +1434,9 @@ try {
         `[${Math.round(ltrProfile.panel.rect.left)}..${Math.round(ltrProfile.panel.rect.right)}] -> ` +
         `${rtlProfile.panel.placement} ` +
         `[${Math.round(rtlProfile.panel.rect.left)}..${Math.round(rtlProfile.panel.rect.right)}], blocked ` +
-        `${ltrBlocked.panel.placement} -> ${rtlBlocked.panel.placement}`
+        `${ltrBlocked.panel.placement} -> ${rtlBlocked.panel.placement}; ` +
+        `RTL profile preferred left=${rtlPreferredLeft}px, viewport inset=${PANEL_VIEWPORT_PADDING_PX}px, ` +
+        `${rtlProfileEdge} edge panel=${rtlProfile.panel.rect[rtlProfileEdge]}px trigger=${rtlProfile.trigger[rtlProfileEdge]}px`
     )
   })
 
@@ -1666,8 +1688,8 @@ try {
   if ((await profileItem('default').getAttribute('aria-checked')) !== 'true') {
     throw new Error('default profile row is not marked current')
   }
-  const popoverText = await profilePopover().innerText()
-  if (!/\d+\s*(groups?|sessions?)\s*·\s*\d+\s*(groups?|sessions?)/i.test(popoverText)) {
+  const popoverText = await profileItem('default').locator('.dsg-profile-item-counts').innerText()
+  if (!/^\d+\s+custom groups?\s*·\s*\d+\s+grouped sessions?$/i.test(popoverText.trim())) {
     throw new Error(`profile popover does not show group/session counts: ${popoverText}`)
   }
   await page.keyboard.press('Escape')
@@ -2331,6 +2353,195 @@ try {
     )
   } finally {
     await reconnectPage.close().catch(() => {})
+  }
+
+  // Only this page supplies organizer GET fixtures for the credential-free
+  // home. The installed host supplies the menu, client bundle, focus and geometry.
+  const organizePage = await context.newPage()
+  const organizerWrites = []
+  const organizerErrors = []
+  const organizerStatusProtocols = []
+  const organizerModel = { provider: 'smoke', model: 'geometry' }
+  let capabilityReads = 0
+  organizePage.on('pageerror', (error) => organizerErrors.push(error.message))
+  await organizePage.route('**/dsh-session-grove/organize/**', async (route) => {
+    const request = route.request()
+    const { pathname, searchParams } = new URL(request.url())
+    if (request.method() !== 'GET') {
+      organizerWrites.push(pathname)
+      await route.abort('blockedbyclient')
+      return
+    }
+    if (pathname.endsWith('/run/status')) {
+      const protocol = searchParams.get('protocol')
+      organizerStatusProtocols.push(protocol)
+      await route.fulfill(protocol === 'background-v2'
+        ? { json: { ok: true, protocol, run: null } }
+        : { status: 409, json: { ok: false, code: 'organize-client-refresh-required' } })
+    }
+    else if (pathname.endsWith('/status') && searchParams.has('catalog')) {
+      await route.fulfill({ json: {
+        ok: true, catalog: { groups: [{ id: 'smoke', name: 'Smoke fixture', models: [{ id: 'geometry', name: 'Geometry' }] }] },
+        selection: organizerModel,
+      } })
+    } else if (pathname.endsWith('/status') && searchParams.has('candidates')) {
+      await route.fulfill({ json: { ok: true, profileId: searchParams.get('profileId'),
+        candidates: [{ id: 'smoke-geometry', title: 'Geometry smoke fixture', cwd: null }],
+      } })
+    } else if (pathname.endsWith('/status')) {
+      capabilityReads += 1
+      await route.fulfill({ json: { ok: true, enabled: true, available: true, reason: null,
+        model: organizerModel, counts: { candidates: 1 },
+      } })
+    } else await route.abort('blockedbyclient')
+  })
+  try {
+    await organizePage.goto(url.toString(), { waitUntil: 'domcontentloaded' })
+    const trigger = profileTrigger(organizePage)
+    const dialog = organizePage.getByTestId('session-groups-organize')
+    const title = dialog.getByTestId('session-groups-dialog-titlebar')
+    const grip = dialog.getByTestId('session-groups-dialog-resizer')
+    const backdrop = organizePage.getByTestId('session-groups-organize-backdrop')
+    const close = dialog.getByTestId('session-groups-organize-request-close')
+    await trigger.waitFor({ state: 'visible' })
+    const openOrganizer = async () => {
+      await trigger.click()
+      await organizePage.locator('[data-testid="session-groups-organize-entry"]:not([disabled])').click()
+      await dialog.and(organizePage.locator('[data-positioned="true"][data-state="idle"]')).waitFor({ state: 'visible' })
+    }
+    // The official host can mount Get started between the trigger and entry
+    // clicks. Let Playwright dismiss it during the first open's actionability checks.
+    const hostOnboarding = organizePage.getByRole('dialog', { name: 'Get started', exact: true })
+    await organizePage.addLocatorHandler(hostOnboarding, async () => {
+      const menuWasOpen = await trigger.getAttribute('aria-expanded') === 'true'
+      await closeGetStarted(organizePage)
+      // Clicking the host's close button can also close the profile menu.
+      if (menuWasOpen && await trigger.getAttribute('aria-expanded') === 'false') await trigger.click()
+    })
+    await openOrganizer()
+    await organizePage.removeLocatorHandler(hostOnboarding)
+    await dialog.getByTestId('session-groups-organize-first-ack').click()
+    const candidate = dialog.getByTestId('session-groups-organize-candidate')
+    await candidate.waitFor({ state: 'visible' })
+    await dialog.getByTestId('session-groups-organize-model-picker').selectOption(JSON.stringify([organizerModel.provider, organizerModel.model]))
+    const originalDialog = await dialog.elementHandle()
+    const assertHittable = async (locator) => {
+      const hit = await locator.evaluate((element) => {
+        const { x, y, width, height } = element.getBoundingClientRect()
+        return element.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+      })
+      if (!hit) throw new Error('organizer control failed hit testing: ' + await locator.getAttribute('data-testid'))
+    }
+    const initial = await dialog.boundingBox()
+    if (initial.width !== 920 || initial.height !== 700) throw new Error('unexpected organizer first rect ' + JSON.stringify(initial))
+    const drag = async (locator, dx, dy) => {
+      const box = await locator.boundingBox()
+      const x = box.x + box.width / 2
+      const y = box.y + box.height / 2
+      await organizePage.mouse.move(x, y)
+      await organizePage.mouse.down()
+      await organizePage.mouse.move(x + dx, y + dy, { steps: 5 })
+      await organizePage.mouse.up()
+      await nextFrame(organizePage)
+    }
+    await drag(title, 28, 18)
+    const moved = await dialog.boundingBox()
+    if (moved.x !== initial.x + 28 || moved.y !== initial.y + 18) throw new Error('organizer title drag did not move the dialog')
+    await drag(grip, -30, -24)
+    const resized = await dialog.boundingBox()
+    if (resized.width !== moved.width - 30 || resized.height !== moved.height - 24) throw new Error('organizer corner drag did not resize')
+    await title.press('ArrowRight')
+    await grip.press('Shift+ArrowUp')
+    const keyed = await dialog.boundingBox()
+    if (keyed.x !== resized.x + 10 || keyed.height !== resized.height - 1) throw new Error('organizer keyboard geometry did not update')
+    await title.press('Home')
+    const centered = await dialog.boundingBox()
+    const viewport = organizePage.viewportSize()
+    if (Math.abs(centered.x - (viewport.width - centered.width) / 2) > 1 ||
+        Math.abs(centered.y - (viewport.height - centered.height) / 2) > 1) throw new Error('organizer Home did not recenter')
+    const viewportCells = []
+    for (const size of [{ width: 350, height: 410 }, { width: 320, height: 180 }]) {
+      await organizePage.setViewportSize(size)
+      await nextFrame(organizePage)
+      const rect = await dialog.boundingBox()
+      if (rect.x < 0 || rect.y < 0 || rect.x + rect.width > size.width || rect.y + rect.height > size.height) {
+        throw new Error('organizer escapes narrowed viewport ' + JSON.stringify({ size, rect }))
+      }
+      if (size.width === 320) {
+        await assertHittable(title)
+        await title.click()
+        await title.focus()
+        if (!await title.evaluate((element) => element === document.activeElement)) throw new Error('320px organizer title is not focusable')
+        const selected = await candidate.isChecked()
+        await candidate.click()
+        await assertHittable(candidate)
+        if (await candidate.isChecked() === selected) throw new Error('320px organizer candidate did not toggle')
+        if (selected) await candidate.click()
+        const start = dialog.getByTestId('session-groups-organize-start')
+        await start.click({ trial: true })
+        await assertHittable(start)
+        if (!await dialog.locator('.dsg-organize-layout').evaluate((element) => element.scrollTop > 0)) {
+          throw new Error('320px organizer footer was not reached through its scrollport')
+        }
+        if (!selected) await candidate.click()
+      }
+      viewportCells.push({ size, rect })
+    }
+    await organizePage.setViewportSize(viewport)
+    await nextFrame(organizePage)
+    const restored = await dialog.boundingBox()
+    if (Object.keys(centered).some((key) => Math.abs(centered[key] - restored[key]) > 1)) {
+      throw new Error('organizer viewport clamp overwrote the user rectangle ' + JSON.stringify({ centered, restored }))
+    }
+    if (!await dialog.evaluate((element, original) => element === original, originalDialog)) {
+      throw new Error('resizing replaced the open organizer')
+    }
+    await originalDialog.dispose()
+    if (!await backdrop.evaluate((element) => element.parentElement === document.body)) {
+      throw new Error('organizer backdrop is not attached to the document body')
+    }
+    await organizePage.keyboard.press('Escape')
+    await backdrop.waitFor({ state: 'detached' })
+    await organizePage.waitForFunction(() => document.activeElement?.matches('[data-testid="session-groups-profile-trigger"]'))
+
+    await openOrganizer()
+    await organizePage.setViewportSize({ width: 320, height: 180 })
+    await nextFrame(organizePage)
+    const triggerWasInert = await trigger.evaluate((element) => Boolean(element.closest('[inert]')))
+    await assertHittable(close)
+    await close.click()
+    await backdrop.waitFor({ state: 'detached' })
+    if (triggerWasInert && await organizePage.evaluate(() => Boolean(document.activeElement?.closest('[inert]')))) {
+      throw new Error('organizer restored focus inside the inert drawer')
+    }
+    if (triggerWasInert) {
+      const toggle = organizePage.locator(HOST_OPEN_SIDEBAR_SELECTORS.join(', ')).first()
+      const shortcut = await toggle.getAttribute('aria-keyshortcuts', { timeout: 1500 }).catch(() => null)
+      // The toggle can be clipped inside the closed drawer. An opened drawer
+      // can still cover the profile trigger with host chrome at 180px high.
+      if (shortcut?.toLowerCase() === 'control+alt+b') await organizePage.keyboard.press('Control+Alt+b')
+    }
+    const narrowTriggerHittable = await trigger.click({ trial: true, timeout: 1500 }).then(() => true, () => false)
+    const narrowDrawerInert = await organizePage.evaluate(() => {
+      const element = document.querySelector('[data-testid="session-groups-profile-trigger"]')
+      return element ? Boolean(element.closest('[inert]')) : null
+    })
+    if (!narrowTriggerHittable) await organizePage.setViewportSize(viewport)
+    const reopenedViewport = organizePage.viewportSize()
+    await openOrganizer()
+    await assertHittable(close)
+    await close.click()
+    await backdrop.waitFor({ state: 'detached' })
+    if (!capabilityReads || organizerWrites.length || organizerErrors.length ||
+        !organizerStatusProtocols.length || organizerStatusProtocols.some((protocol) => protocol !== 'background-v2')) {
+      throw new Error('organizer smoke requests/errors: ' + JSON.stringify({ capabilityReads, organizerStatusProtocols, organizerWrites, organizerErrors }))
+    }
+    console.log('ORGANIZE_GEOMETRY', JSON.stringify({ initial, moved, resized, keyed, centered, viewportCells, restored,
+      triggerWasInert, narrowDrawerInert, narrowTriggerHittable, reopenedViewport,
+      sameDialog: true, verifiedHitTesting: true, wideTriggerFocus: true,
+      stubbedGET: true, organizerPosts: 0 }))
+  } finally {
+    await organizePage.close()
   }
 
   console.log('PASS: isolated onboarding, search, archive filter, drag auto-expand, group edges, dialog geometry, status buttons, head insertion, collapse/expand, 264px, narrow floating-panel matrix (Tier A/B/C/D, RTL subset, menu, host-rail allowlist), dark, host rail, external SSE refresh, workspace round-trip refresh, rapid revision convergence, multi-window SSE, concurrent CAS, forced reconnect, profiles (save-as, preview, undo, rename/archive, dual-window active/409, scoped collapse, limit 20), preview geometry (SPEC §8.1), session actions, clipboard copy, search, first-layer settings, localized title, option details, live diagnostics HUD, switch interaction and destructive confirmation')

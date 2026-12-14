@@ -12,6 +12,14 @@ import {
   MAX_DIAGNOSTICS_EVENTS,
   MAX_PERF_BODY_BYTES,
   MAX_PERF_FILE_BYTES,
+  ORGANIZE_APPLY_PATH,
+  ORGANIZE_CANCEL_PATH,
+  ORGANIZE_ESTIMATE_PATH,
+  ORGANIZE_PLAN_PATH,
+  ORGANIZE_RUN_RESULT_PATH,
+  ORGANIZE_RUN_START_PATH,
+  ORGANIZE_RUN_STATUS_PATH,
+  ORGANIZE_STATUS_PATH,
   PERF_FILE_NAME,
   PERF_PATH,
   PROFILES_ACTIVATE_PATH,
@@ -70,14 +78,33 @@ const commitBody = (baseRevision, doc) => JSON.stringify({ baseRevision, doc })
 test('route registration mounts the frozen paths and diagnostics by default', async (t) => {
   const mounted = await mountRoutes()
   t.after(() => mounted.cleanup())
-  assert.equal(mounted.routes.length, 14)
+  assert.equal(mounted.routes.length, 23)
   for (const path of [LOAD_PATH, COMMIT_PATH, DIAGNOSTICS_PATH, DEBUG_PATH]) {
     assert.equal(mounted.routes.some((route) => route.path === path), true)
   }
+  for (const path of [
+    ORGANIZE_STATUS_PATH,
+    ORGANIZE_ESTIMATE_PATH,
+    ORGANIZE_PLAN_PATH,
+    ORGANIZE_APPLY_PATH,
+    ORGANIZE_CANCEL_PATH,
+    ORGANIZE_RUN_START_PATH,
+    ORGANIZE_RUN_STATUS_PATH,
+    ORGANIZE_RUN_RESULT_PATH,
+  ]) {
+    assert.equal(mounted.routes.some((route) => route.path === path), true, `${path} must be mounted`)
+    assert.equal(mounted.mounted.routes.includes(path), true, `${path} must be reported by registerRoutes`)
+  }
+  assert.equal(
+    mounted.mounted.routes.some((path) => path.includes('/organize/signal')),
+    false,
+    'there is deliberately no /organize/signal route (spec §3.12)',
+  )
   assert.deepEqual(mounted.mounted.routes.slice(0, 3), [LOAD_PATH, COMMIT_PATH, DIAGNOSTICS_PATH])
   assert.equal(mounted.mounted.routes.includes('/dsh-session-grove/control/state'), true)
   assert.equal(mounted.mounted.routes.includes('/dsh-session-grove/control/catalog'), true)
   assert.equal(mounted.mounted.routes.includes('/dsh-session-grove/control/session/inspect'), true)
+  assert.equal(mounted.mounted.routes.includes(ORGANIZE_APPLY_PATH), true)
   assert.equal(
     mounted.routes.some((route) => route.path.startsWith('/dsh-session-grove/profiles')),
     false,
@@ -85,7 +112,7 @@ test('route registration mounts the frozen paths and diagnostics by default', as
   )
 })
 
-test('a legacy single-store composition with events and skill repair keeps 16 routes', async (t) => {
+test('a legacy single-store composition with events and skill repair has 25 routes', async (t) => {
   const temp = await makeTempStore()
   t.after(temp.cleanup)
   const hub = createChangeHub()
@@ -98,7 +125,7 @@ test('a legacy single-store composition with events and skill repair keeps 16 ro
     changeHub: hub,
     skillDshHome: temp.dir,
   })
-  assert.equal(mounted.routes.length, 16)
+  assert.equal(mounted.routes.length, 25)
   assert.equal(
     mounted.routes.some((route) => route.path.startsWith('/dsh-session-grove/profiles')),
     false,
@@ -651,9 +678,9 @@ const makeProfileRoutes = async (t, { activeId, revision = 3, profiles } = {}) =
   return { home, manager, mounted }
 }
 
-test('a profile-manager composition mounts the six profile routes (20 total)', async (t) => {
+test('a profile-manager composition mounts the six profile routes (28 total)', async (t) => {
   const { mounted } = await makeProfileRoutes(t, { activeId: 'default' })
-  assert.equal(mounted.routes.length, 20)
+  assert.equal(mounted.routes.length, 29)
   for (const path of [
     PROFILES_PATH,
     PROFILES_PREVIEW_PATH,

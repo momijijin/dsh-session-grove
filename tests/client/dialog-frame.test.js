@@ -167,6 +167,23 @@ test('a pointercancel with 0/0 coordinates settles on the pending sample', () =>
   assert.equal(frames.armed(), 0, 'the queued frame was settled synchronously')
 })
 
+test('flushing before a key edit consumes the queued sample without ending the gesture', () => {
+  const { frames, batch, frame, commits } = makeGesture()
+  frame.move(20, 10)
+  frame.move(30, 20)
+  batch.flush()
+  assert.equal(frame.pending(), false)
+  assert.equal(frames.armed(), 0)
+  assert.deepEqual(commits.map(({ rect }) => rect), [{ x: 120, y: 110, width: 400, height: 300 }])
+
+  frame.move(35, 25)
+  const [x, y] = releaseFor({ type: 'pointercancel', clientX: 0, clientY: 0 })
+  assert.equal(frame.end(x, y), true, 'cancel still settles a newer sample')
+  assert.deepEqual(commits[1].rect, { x: 125, y: 115, width: 400, height: 300 })
+  frames.run()
+  assert.equal(commits.length, 2, 'no queued frame can reapply an older sample')
+})
+
 test('pointerup still settles on the release coordinates', () => {
   const { frame, commits } = makeGesture()
   frame.move(20, 10)
@@ -224,14 +241,19 @@ const gestureBlock = dialogHost.slice(
 const onMoveBody = gestureBlock.slice(gestureBlock.indexOf('const onMove = (moveEvent) => {'), gestureBlock.indexOf('const onEnd = (endEvent) => {'))
 const onEndBody = gestureBlock.slice(
   gestureBlock.indexOf('const onEnd = (endEvent) => {'),
-  gestureBlock.indexOf("doc?.addEventListener?.('pointermove', onMove)")
+  gestureBlock.indexOf('const detachListeners = () => {')
 )
-const cleanupBody = gestureBlock.slice(gestureBlock.indexOf('gestureCleanupRef.current = () => {'))
+const disposeBody = gestureBlock.slice(gestureBlock.indexOf('dispose() {'), gestureBlock.indexOf('const frame ='))
+const detachBody = gestureBlock.slice(
+  gestureBlock.indexOf('const detachListeners = () => {'),
+  gestureBlock.indexOf('gestureRef.current = gesture')
+)
 
 test('dialog-host gesture wiring: onMove only records the newest sample', () => {
   assert.match(dialogHost, /import \{ createDialogGestureFrame \} from '\.\/dialog-frame\.js'/)
   assert.match(dialogHost, /import \{ createFrameBatch \} from '\.\/frame-batch\.js'/)
-  assert.match(gestureBlock, /createDialogGestureFrame\(\{\s+batch: createFrameBatch\(\),/)
+  assert.match(gestureBlock, /const batch = createFrameBatch\(\)/)
+  assert.match(gestureBlock, /createDialogGestureFrame\(\{\s+batch,/)
   assert.match(onMoveBody, /perfCount\('dialog:gestureMove'\)/)
   assert.match(onMoveBody, /frame\.move\(moveEvent\.clientX, moveEvent\.clientY\)/)
   // The mutant this lock kills: solving and setState inside every pointermove.
@@ -252,14 +274,18 @@ test('dialog-host gesture wiring: onEnd settles synchronously before persisting'
 test('dialog-host gesture wiring: only pointerup contributes release coordinates', () => {
   // Chromium's scroll-takeover pointercancel carries clientX=0, clientY=0;
   // passing those through would teleport the dialog to the top-left.
-  assert.match(onEndBody, /const release = endEvent\?\.type === 'pointerup' \? endEvent : null/)
-  assert.doesNotMatch(onEndBody, /frame\.end\(endEvent\?\.clientX/)
+  assert.match(onEndBody, /const release = endEvent\.type === 'pointerup' \? endEvent : null/)
+  assert.doesNotMatch(onEndBody, /frame\.end\(endEvent\??\.clientX/)
 })
 
 test('dialog-host gesture wiring: the cleanup cancels the pending frame', () => {
-  assert.match(cleanupBody, /frame\.dispose\(\)/)
+  assert.match(dialogHost, /gesture\?\.dispose\(\)/)
+  assert.match(disposeBody, /detachListeners\(\)/)
+  assert.match(disposeBody, /frame\.dispose\(\)/)
+  assert.match(onEndBody, /detachListeners\(\)/)
+  assert.match(detachBody, /removeEventListener\?\.\('pointercancel', onEnd\)/)
   assert.ok(
-    cleanupBody.indexOf('frame.dispose()') > cleanupBody.indexOf("removeEventListener?.('pointercancel'"),
+    disposeBody.indexOf('frame.dispose()') > disposeBody.indexOf('detachListeners()'),
     'listeners are released first, then the queued frame is dropped'
   )
 })

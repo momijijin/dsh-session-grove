@@ -82,6 +82,7 @@ export const registerSessionRoutes = ({
         sendJson(res, 200, { ok: true, sessionId: body.sessionId, live: live !== null, archived, title })
       },
       `dsh-session-grove: POST ${CONTROL_SESSION_INSPECT_PATH}`,
+      { allowControlToken: true },
     )
   }
 
@@ -155,6 +156,7 @@ export const registerSessionRoutes = ({
         }
       },
       `dsh-session-grove: POST ${CONTROL_SESSION_RENAME_PATH}`,
+      { allowControlToken: true },
     )
   }
 
@@ -225,6 +227,7 @@ export const registerSessionRoutes = ({
         }
       },
       `dsh-session-grove: POST ${CONTROL_SESSION_ARCHIVE_PATH}`,
+      { allowControlToken: true },
     )
   }
 

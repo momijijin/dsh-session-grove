@@ -24,7 +24,10 @@ const lazyLocalePlugin = {
 }
 
 const result = await build({
+  // Anchor module labels and esbuild's logical output to the checkout.
+  absWorkingDir: root,
   entryPoints: [resolve(root, 'src/client/index.js')],
+  outfile: 'lib/client.js',
   bundle: true,
   write: false,
   format: 'cjs',
@@ -32,6 +35,9 @@ const result = await build({
   target: 'es2022',
   charset: 'utf8',
   legalComments: 'none',
+  // Bundle the installed ReactDOM package's lightweight createPortal entry.
+  // The host renderer still consumes the portal and owns event delegation.
+  define: { 'process.env.NODE_ENV': '"production"' },
   plugins: [lazyLocalePlugin],
   external: [
     'react',

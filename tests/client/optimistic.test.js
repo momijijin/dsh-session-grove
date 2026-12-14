@@ -9,6 +9,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
+import { createApi } from '../../src/client/api.js'
 import { createOptimisticQueue } from '../../src/client/optimistic.js'
 import { createStore } from '../../src/client/state.js'
 import { assignSession, createGroup, emptyDoc } from '../../src/shared/model.js'
@@ -62,6 +63,152 @@ const waitFor = async (predicate, label = 'condition') => {
     await flushTasks()
   }
   throw new Error(`timed out waiting for ${label}`)
+}
+
+test('strict organize commit adopts but rejects a conflict even when it contains the intended content', async () => {
+  const base = seedDoc()
+  const store = makeStore(base, 7)
+  const winning = { ...base, revision: 8 }
+  let writes = 0
+  const api = createApi({ fetchImpl: async () => {
+    writes += 1
+    return Response.json({ ok: false, code: 'conflict', doc: winning, revision: 8 }, { status: 409 })
+  } })
+  const queue = createOptimisticQueue({ store, commit: api.commit })
+  await assert.rejects(queue.commitStrict(() => winning, { rejectConflict: true }), { code: 'conflict' })
+  assert.equal(writes, 1)
+  assert.deepEqual(store.getSnapshot().doc, winning)
+})
+
+test('review fix: strict positive old-profile CAS reaches its caller without changing the new view', async () => {
+  const store = makeStore(seedDoc(), 7)
+  const ongoing = controlledCommit()
+  const api = createApi({ fetchImpl: async (_, init) => {
+    const { doc, baseRevision, profileId } = JSON.parse(init.body)
+    return Response.json(await ongoing.commit(doc, baseRevision, profileId))
+  } })
+  const queue = createOptimisticQueue({ store, commit: api.commit })
+  const request = queue.commitStrict((doc) => doc, { rejectConflict: true })
+  await waitFor(() => ongoing.calls.length === 1)
+  assert.equal(ongoing.calls[0].profileId, 'default')
+  const next = { ...seedDoc(), revision: 4 }
+  store.dispatch('load-success', { profileId: 'work', revision: 4, doc: next })
+  const old = { ...ongoing.calls[0].doc, revision: 8 }
+  ongoing.calls[0].resolve({ ok: true, status: 200, profileId: 'default', revision: 8, doc: old })
+  assert.deepEqual(await request, old)
+  assert.equal(store.getSnapshot().profileId, 'work')
+  assert.equal(store.getSnapshot().doc, next)
+})
+
+test('review fix: an opaque late CAS conflict is still an unknown outcome', async () => {
+  const store = makeStore(seedDoc(), 7)
+  const ongoing = controlledCommit()
+  const queue = createOptimisticQueue({ store, commit: ongoing.commit })
+  const request = queue.commitStrict((doc) => doc, { rejectConflict: true })
+  await waitFor(() => ongoing.calls.length === 1)
+  store.dispatch('load-success', { profileId: 'work', revision: 4, doc: { ...seedDoc(), revision: 4 } })
+  // The generic client classifier uses this shape for an opaque HTTP 409 too.
+  ongoing.calls[0].resolve({ ok: false, status: 409, code: 'conflict', conflict: true })
+  await assert.rejects(request, { code: 'organize-commit-unknown' })
+})
+
+test('T5 round 2: strict CAS only adopts a canonical conflict with a valid GroupDoc', async () => {
+  const base = { ...seedDoc(), revision: 7 }
+  const winning = { ...base, revision: 8 }
+  for (const [status, body] of [
+    [409, { ok: false, revision: 8, doc: winning }],
+    [409, { ok: true, code: 'conflict', revision: 8, doc: winning }],
+    [409, { ok: false, code: 'conflict', revision: 8, doc: { revision: 8 } }],
+    [200, { ok: true, profileId: 'default', revision: 8, doc: { revision: 8 } }],
+  ]) {
+    const store = makeStore(base, 7)
+    const api = createApi({ fetchImpl: async () => Response.json(body, { status }) })
+    const queue = createOptimisticQueue({ store, commit: api.commit })
+    await assert.rejects(queue.commitStrict(() => winning, { rejectConflict: true }), (error) =>
+      error.code === 'organize-commit-unknown' && error.definitive !== true)
+    assert.deepEqual(store.getSnapshot().doc, base)
+  }
+  const store = makeStore(base, 7)
+  const api = createApi({ fetchImpl: async () => Response.json({ ok: false, code: 'conflict', doc: winning, revision: 8 }, { status: 409 }) })
+  const queue = createOptimisticQueue({ store, commit: api.commit })
+  await assert.rejects(queue.commitStrict(() => winning, { rejectConflict: true }), { code: 'conflict', definitive: true })
+  assert.deepEqual(store.getSnapshot().doc, winning)
+})
+
+for (const switched of [false, true]) {
+  test(`T5 round 3: strict 409 requires semantic proof (${switched ? 'old' : 'current'} view)`, async () => {
+    const base = { ...seedDoc(), revision: 7 }
+    const conflict = { ok: false, code: 'conflict' }
+    const profileChange = { ok: false, code: 'profile-changed' }
+    const verify = async (body, expectedCode, definitive = false) => {
+      const store = makeStore(base, 7)
+      const entered = Promise.withResolvers()
+      const release = Promise.withResolvers()
+      const api = createApi({ fetchImpl: async (_, init) => {
+        entered.resolve(JSON.parse(init.body))
+        await release.promise
+        return Response.json(body, { status: 409 })
+      } })
+      const queue = createOptimisticQueue({ store, commit: api.commit })
+      const writing = queue.commitStrict(() => base, { rejectConflict: true })
+      const result = assert.rejects(writing, (error) => error.code === expectedCode && (error.definitive === true) === definitive)
+      assert.equal((await entered.promise).baseRevision, 7)
+      const next = { ...seedDoc(), revision: 4 }
+      if (switched) store.dispatch('load-success', { profileId: 'work', revision: 4, doc: next })
+      release.resolve()
+      await result
+      const winner = definitive && expectedCode === 'conflict' ? body.doc : base
+      assert.deepEqual(store.getSnapshot().doc, switched ? next : winner)
+      if (switched || !definitive) assert.equal(store.getSnapshot().banner, null)
+    }
+    const unknown = 'organize-commit-unknown'
+    await verify({ ...conflict, revision: 7, doc: { ...base, ungrouped: ['different'] } }, unknown)
+    await verify({ ...profileChange, activeId: 'default', revision: 8 }, unknown)
+    await verify({ ...profileChange, activeId: '../../work', revision: 8 }, unknown)
+    await verify({ ...profileChange, activeId: 'work' }, unknown)
+    await verify({ ...profileChange, activeId: 'work', revision: -1 }, unknown)
+    await verify({ ...profileChange, activeId: 'work', revision: 8, registryRevision: -1 }, unknown)
+    await verify({ ...conflict, revision: 8, doc: { ...base, revision: 8 } }, 'conflict', true)
+    await verify({ ...profileChange, activeId: 'work', revision: 8, registryRevision: 1 }, 'profile-changed', true)
+    await verify({ ...profileChange, activeId: 'work', revision: null }, 'profile-changed', true)
+  })
+}
+
+for (const switched of [false, true]) {
+  for (const [activeId, revision, expectedCode, definitive] of [
+    ['default', null, 'organize-commit-unknown', undefined],
+    ['default', 0, 'profile-changed', true],
+    ['unhealthy', null, 'profile-changed', true],
+  ]) {
+    test(`T5 round 4: strict profile-changed ${activeId}:${revision} (${switched ? 'switched' : 'current'} view)`, async () => {
+      const base = { ...seedDoc(), revision: 7 }
+      const store = makeStore(base, 7, 'work')
+      const candidate = assignSession(base, 's3', base.groups[0].id)
+      const entered = Promise.withResolvers()
+      const release = Promise.withResolvers()
+      const api = createApi({ fetchImpl: async (url, init) => {
+        entered.resolve({ path: new URL(url).pathname, method: init.method, body: JSON.parse(init.body) })
+        await release.promise
+        return Response.json({ ok: false, code: 'profile-changed', activeId, revision, registryRevision: 3 }, { status: 409 })
+      } })
+      const queue = createOptimisticQueue({ store, commit: api.commit })
+      const writing = queue.commitStrict(candidate, { rejectConflict: true })
+      const result = assert.rejects(writing, (error) => {
+        assert.deepEqual({ code: error.code, definitive: error.definitive }, { code: expectedCode, definitive })
+        return true
+      })
+      const request = await entered.promise
+      if (switched) store.dispatch('load-success', { profileId: 'later', revision: 4, doc: { ...seedDoc(), revision: 4 } })
+      const before = store.getSnapshot()
+      release.resolve()
+      await result
+
+      assert.deepEqual(request, { path: '/dsh-session-grove/commit', method: 'POST', body: { baseRevision: 7, doc: candidate, profileId: 'work' } })
+      const after = store.getSnapshot()
+      if (switched || !definitive) assert.equal(after, before, 'leave the current view untouched')
+      else assert.deepEqual(after, { ...before, banner: { kind: 'warning', code: 'conflict' } })
+    })
+  }
 }
 
 test('optimistic: dispatches the next doc immediately and keeps the confirmed revision', async () => {

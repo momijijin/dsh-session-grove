@@ -21,7 +21,7 @@ const allowed = {
   core: new Set(['core', 'shared']),
   adapters: new Set(['adapters', 'core', 'shared']),
   client: new Set(['client', 'core', 'shared', 'adapters']),
-  host: new Set(['host', 'core', 'shared']),
+  host: new Set(['host', 'core', 'shared', 'adapters']),
   // Composition root may wire every layer, including the client half.
   root: new Set(['host', 'core', 'shared', 'adapters', 'client']),
 }
@@ -132,4 +132,17 @@ test('every core module loads in a plain Node process without DSH adapters', asy
     const mod = await import(new URL(`file:///${file.replace(/\\/g, '/')}`))
     assert.ok(mod && typeof mod === 'object')
   }
+})
+
+test('adapter modules never import node:* builtins (browser bundle safe)', () => {
+  const violations = []
+  for (const file of walk(join(srcDir, 'adapters'))) {
+    const source = readFileSync(file, 'utf8')
+    for (const specifier of specifiers(source)) {
+      if (specifier.startsWith('node:')) {
+        violations.push(`${relative(srcDir, file)} -> ${specifier}`)
+      }
+    }
+  }
+  assert.deepEqual(violations, [])
 })

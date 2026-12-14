@@ -1431,7 +1431,7 @@ export const GroupsView = (props) => {
     h(Toast, { store }),
     h(MenuPopover, { store, handlers: stableHandlers }),
     // SPEC §9.3: the switch preview resolves session titles from the live list.
-    h(DialogHost, { store, props, sessionsById: byId })
+    h(DialogHost, { store, props, sessionsById: byId, rootRef, direction })
   )
 }
 /** Export the error boundary wrapped occupant used by the slot registration. */

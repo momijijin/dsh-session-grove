@@ -26,13 +26,16 @@
 
 import { appendFile, mkdir, stat, writeFile } from 'node:fs/promises'
 import { timingSafeEqual } from 'node:crypto'
-import { dirname } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { repairManagedSkill } from './skill-install.js'
 import { registerSessionRoutes } from './session-routes.js'
 import { registerControlRoutes } from './control-routes.js'
+import { registerOrganizeRoutes } from './organize-routes.js'
+import { projectOrganizeEvent } from './organize-run-diagnostics.js'
 import { registerProfileRoutes } from './profile-routes.js'
-import { COMMIT_PATH, DEBUG_PATH, DIAGNOSTICS_PATH, LOAD_PATH, MAX_BODY_BYTES, MAX_CONTROL_BODY_BYTES, MAX_DIAGNOSTICS_BODY_BYTES, MAX_DIAGNOSTICS_FILE_BYTES, MAX_PERF_BODY_BYTES, MAX_PERF_FILE_BYTES, PERF_PATH, SKILL_REPAIR_PATH, DEFAULT_PROFILE_ID } from './constants.js'
-import { fenceRequest, probeConnection } from './fence.js'
+import { storageIdentity } from './storage-identity.js'
+import { COMMIT_PATH, DEBUG_PATH, DIAGNOSTICS_PATH, LOAD_PATH, MAX_BODY_BYTES, MAX_CONTROL_BODY_BYTES, MAX_DIAGNOSTICS_BODY_BYTES, MAX_DIAGNOSTICS_FILE_BYTES, MAX_ORGANIZE_LOG_FILE_BYTES, MAX_PERF_BODY_BYTES, MAX_PERF_FILE_BYTES, ORGANIZE_LOG_FILE_NAME, PERF_PATH, SKILL_REPAIR_PATH, DEFAULT_PROFILE_ID } from './constants.js'
+import { fenceRequest, probeConnection, routeAuthFor } from './fence.js'
 import { logInfo, logWarn } from './log.js'
 import { createLegacyProfileManager, isProfileManager } from './legacy-profile-manager.js'
 
@@ -71,6 +74,69 @@ const parsePerfBody = (body) => {
   return { ok: true, runId, schemaVersion, record }
 }
 
+// Keep per-file write tails across route mounts and module re-evaluations.
+const organizeLogWriteRegistry = Symbol.for('dsh-session-grove.organize-log-writes.v1')
+const organizeLogWrites = (globalThis[organizeLogWriteRegistry] ??= new Map())
+const DEFAULT_ORGANIZE_LOG_DRAIN_TIMEOUT_MS = 2000
+
+const normalizeOrganizeLogDrainTimeout = (timeoutMs) =>
+  typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? timeoutMs
+    : DEFAULT_ORGANIZE_LOG_DRAIN_TIMEOUT_MS
+
+const drainOrganizeLog = async (key, timeoutMs = DEFAULT_ORGANIZE_LOG_DRAIN_TIMEOUT_MS) => {
+  if (key === null || organizeLogWrites.get(key) === undefined) return
+  const boundMs = normalizeOrganizeLogDrainTimeout(timeoutMs)
+  const timedOut = Symbol('timeout')
+  let timer
+  const timeoutPromise = new Promise((resolveTimeout) => {
+    timer = setTimeout(() => resolveTimeout(timedOut), boundMs)
+    timer.unref?.()
+  })
+  try {
+    while (true) {
+      const pending = organizeLogWrites.get(key)
+      if (pending === undefined) break
+      const outcome = await Promise.race([pending, timeoutPromise])
+      if (outcome === timedOut) break
+    }
+  } catch {
+    /* local logging drain must never reject teardown */
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+const organizeLogKeyFor = (filePath) => {
+  if (filePath === null) return null
+  try {
+    return storageIdentity(filePath)
+  } catch {
+    // Identity lookup is best effort for this diagnostic file.
+    return process.platform === 'win32' ? filePath.toLowerCase() : filePath
+  }
+}
+
+const enqueueOrganizeLog = (key, filePath, line) => {
+  const write = (organizeLogWrites.get(key) ?? Promise.resolve()).then(async () => {
+    await mkdir(dirname(filePath), { recursive: true })
+    try {
+      const info = await stat(filePath)
+      if (info.size + Buffer.byteLength(line, 'utf8') > MAX_ORGANIZE_LOG_FILE_BYTES) {
+        await writeFile(filePath, '', 'utf8')
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+    await appendFile(filePath, line, 'utf8')
+  }).catch(() => {
+    /* local logging must never break a model run */
+  }).finally(() => {
+    if (organizeLogWrites.get(key) === write) organizeLogWrites.delete(key)
+  })
+  organizeLogWrites.set(key, write)
+}
+
 export const registerRoutes = (ctx, store, options = {}) => {
   if (typeof ctx?.webServer?.register !== 'function') {
     logWarn(ctx, 'dsh-session-grove: webServer.register is unavailable; host routes are not mounted')
@@ -97,6 +163,23 @@ export const registerRoutes = (ctx, store, options = {}) => {
     typeof options.debugFilePath === 'string' && options.debugFilePath.length > 0 ? options.debugFilePath : null
   const perfFilePath =
     typeof options.perfFilePath === 'string' && options.perfFilePath.length > 0 ? options.perfFilePath : null
+  // Auto-organize records projected request, run, model and error metadata in one
+  // bounded NDJSON file next to the record. The log is always on and independent
+  // of opt-in drag diagnostics.
+  const organizeStorageDir = profileManager.storageDir ?? (diagnosticsFilePath === null ? null : dirname(diagnosticsFilePath))
+  const organizeLogFilePath = organizeStorageDir === null ? null : resolve(organizeStorageDir, ORGANIZE_LOG_FILE_NAME)
+  const organizeLogKey = organizeLogKeyFor(organizeLogFilePath)
+  const organizeLogDrainTimeoutMs = normalizeOrganizeLogDrainTimeout(options.organizeLogDrainTimeoutMs)
+  const appendOrganizeLog = (event) => {
+    if (organizeLogFilePath === null) return
+    try {
+      const row = projectOrganizeEvent(event)
+      if (row === null) return
+      enqueueOrganizeLog(organizeLogKey, organizeLogFilePath, `${JSON.stringify({ at: new Date().toISOString(), ...row })}\n`)
+    } catch {
+      /* local logging must never break a model run */
+    }
+  }
   const perfEnabled = () =>
     typeof options.perfEnabled === 'function' ? options.perfEnabled() === true : options.perfEnabled === true
   const diagnosticsEnabled = () =>
@@ -111,6 +194,9 @@ export const registerRoutes = (ctx, store, options = {}) => {
   const controlDestructiveEnabled = () => (typeof options.controlDestructiveEnabled === 'function' ? options.controlDestructiveEnabled() === true : options.controlDestructiveEnabled === true)
   const controlSessionsEnabled = () => (typeof options.controlSessionsEnabled === 'function' ? options.controlSessionsEnabled() === true : options.controlSessionsEnabled === true)
   const skillDshHome = typeof options.skillDshHome === 'string' && options.skillDshHome.length > 0 ? options.skillDshHome : null
+  const organizeEnabled = () =>
+    typeof options.organizeEnabled === 'function' ? options.organizeEnabled() === true : options.organizeEnabled === true
+  const now = typeof options.now === 'function' ? options.now : () => Date.now()
   const changeHub = options.changeHub ?? null
   const publishChange = (revision, source, profileId = DEFAULT_PROFILE_ID) => {
     try {
@@ -150,7 +236,7 @@ export const registerRoutes = (ctx, store, options = {}) => {
   const controlToken = typeof options.controlToken === 'string' && options.controlToken.length > 0 ? options.controlToken : null
   const hasControlToken = (req) => {
     if (controlToken === null) return false
-    const header = req.headers.authorization
+    const header = req?.headers?.authorization
     if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false
     const value = header.slice(7)
     const supplied = Buffer.from(value, 'utf8')
@@ -189,9 +275,11 @@ export const registerRoutes = (ctx, store, options = {}) => {
   // The composition's `connection` service may arrive through a sibling row
   // after this plugin activates, so the fence is resolved per request and the
   // winning mechanism is logged once for Gate 1 diagnostics.
+  const admittedPeers = new WeakMap()
   let fenceLogged = false
   const fenceDenied = (req, res) => {
-    const fence = fenceRequest(ctx, req)
+    const peer = req !== null && typeof req === 'object' ? admittedPeers.get(req) : undefined
+    const fence = fenceRequest(ctx, req, peer)
     if (!fenceLogged) {
       fenceLogged = true
       const probe = probeConnection(ctx)
@@ -199,7 +287,7 @@ export const registerRoutes = (ctx, store, options = {}) => {
         ctx,
         `[dsh-session-grove] request fence: ${fence.via} (mode=${probe.mode} requestRejection=${String(
           probe.requestRejection,
-        )} fetchRegister=${String(probe.fetchRegister)})${
+        )} webServerAuthorize=${String(probe.webServerAuthorize)} fetchRegister=${String(probe.fetchRegister)})${
           fence.allowed ? '' : `; first request rejected: ${String(fence.status)}`
         }`,
       )
@@ -209,7 +297,7 @@ export const registerRoutes = (ctx, store, options = {}) => {
       sendJson(res, 503, {
         ok: false,
         code: 'fence-unavailable',
-        message: 'connection.requestRejection is unavailable; refusing to serve group routes',
+        message: fence.clientMessage ?? 'connection.requestRejection is unavailable; refusing to serve group routes',
       })
       return true
     }
@@ -217,13 +305,26 @@ export const registerRoutes = (ctx, store, options = {}) => {
     return true
   }
 
-  const register = (path, handler, label) => {
+  const register = (path, handler, label, routeOptions = {}) => {
+    const authFields = routeAuthFor(ctx, {
+      allowControlToken: routeOptions.allowControlToken === true,
+      hasControlToken,
+    })
     ctx.effect(
       () =>
         ctx.webServer.register({
           kind: 'exact',
           path,
-          handler,
+          ...authFields,
+          handler: async (req, res, peer) => {
+            const trackPeer = peer !== undefined && req !== null && typeof req === 'object'
+            if (trackPeer) admittedPeers.set(req, peer)
+            try {
+              return await handler(req, res)
+            } finally {
+              if (trackPeer) admittedPeers.delete(req)
+            }
+          },
         }),
       label,
     )
@@ -622,6 +723,23 @@ export const registerRoutes = (ctx, store, options = {}) => {
     `dsh-session-grove: POST ${DEBUG_PATH}`,
   )
 
+  // 0.4.0-beta.67 auto-organize: mounted after the debug probe and before the
+  // control surface (plan §2.2). The routes stay registered and read the
+  // `organize` config flag per request, exactly like the perf capture.
+  const organizeRoutes = registerOrganizeRoutes({
+    register,
+    profileManager,
+    storageDir: organizeStorageDir,
+    getService,
+    organizeEnabled,
+    fenceDenied,
+    effect: (body, label) => ctx.effect(body, label),
+    now,
+    log: appendOrganizeLog,
+    flushLog: () => drainOrganizeLog(organizeLogKey, organizeLogDrainTimeoutMs),
+    publishChange,
+  })
+
   let controlStatePath = null
   let controlCatalogPath = null
   let controlDoctorPath = null
@@ -740,6 +858,8 @@ const sessionRoutes = registerSessionRoutes({
 
   return {
     registered: true,
+    // Fixtures can observe the tail when they read or remove their temporary log.
+    pendingOrganizeLogWrite: () => organizeLogWrites.get(organizeLogKey),
     routes: [
       loadPath,
       commitPath,
@@ -747,6 +867,15 @@ const sessionRoutes = registerSessionRoutes({
       perfPath,
       ...(eventsPath === null ? [] : [eventsPath]),
       debugPath,
+      organizeRoutes.statusPath,
+      organizeRoutes.estimatePath,
+      organizeRoutes.planPath,
+      organizeRoutes.applyPath,
+      organizeRoutes.cancelPath,
+      organizeRoutes.runStartPath,
+      organizeRoutes.runStatusPath,
+      organizeRoutes.runResultPath,
+      organizeRoutes.runDraftPath,
       ...(controlDoctorPath === null ? [] : [controlDoctorPath]),
       ...(controlStatePath === null ? [] : [controlStatePath, controlCatalogPath, controlResolvePath, controlPlanPath, controlApplyPath]),
       ...(sessionInspectPath === null ? [] : [sessionInspectPath, sessionRenamePath, sessionArchivePath]),

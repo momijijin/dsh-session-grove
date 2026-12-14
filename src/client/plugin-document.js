@@ -42,12 +42,12 @@ export const createDocumentSync = ({ store, api, queue, diag, onProfileUnavailab
    * action can never overwrite a newer optimistic drop with a stale snapshot.
    * `saving` stays unpublished for the same reason as 0.2.2 (no view consumer).
    */
-  const commitDoc = (nextDocOrUpdater) => {
+  const commitDoc = (nextDocOrUpdater, options) => {
     const run = commitTail.then(async () => {
       perfMark('commitDoc:start')
       try {
         perfMark('api:commit:start')
-        const committed = await queue.commitStrict(nextDocOrUpdater)
+        const committed = await queue.commitStrict(nextDocOrUpdater, options)
         perfMark('api:commit:end', { ok: true })
         perfMark('store:doc')
         if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -175,6 +175,13 @@ export const createDocumentSync = ({ store, api, queue, diag, onProfileUnavailab
   const isPending = () => queue?.isPending() === true
 
   /**
+   * Drain every queued/in-flight optimistic write (spec §3.10): smart organize
+   * calls this before reading the revision that becomes the plan snapshot and
+   * again before the apply request, so `baseRevision` matches the applied doc.
+   */
+  const flushOptimistic = () => queue?.flush() ?? Promise.resolve()
+
+  /**
    * Store-publish hook owned by the host mount wiring: an optimistic write that
    * settles may have left a deferred refresh behind.
    */
@@ -221,6 +228,7 @@ export const createDocumentSync = ({ store, api, queue, diag, onProfileUnavailab
     commitDoc,
     commitOptimistic,
     isPending,
+    flushOptimistic,
     onStorePublish,
     applyEpoch,
     invalidate,

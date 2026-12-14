@@ -31,6 +31,7 @@
  * ruling C7; the store never re-normalizes icons).
  */
 
+import { withManagedStorageWrite } from './managed-storage-fence.js'
 import { copyFile, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { findArchiveViolation } from '../shared/archive.js'
@@ -45,6 +46,7 @@ import {
 } from './atomic-write.js'
 import { RECORD_FILE_NAME } from './constants.js'
 import { LOCK_RETRY_MS, LOCK_STALE_MS, LOCK_WAIT_MS, createFileLock } from './file-lock.js'
+import { organizeDocDigest, organizeFailure } from './organize-profile.js'
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 
@@ -200,7 +202,7 @@ export const createStore = (options = {}) => {
    * valid `.bak`. A corrupt current file must not force an empty document when
    * the atomic write path left a good previous revision behind.
    */
-  const quarantineWithBackupRecovery = async (reason, detail) => {
+  const quarantineWithBackupRecovery = (reason, detail) => withManagedStorageWrite(filePath, async () => {
     const backup = await readBackupCandidate()
     if (backup === null) return await quarantine(reason, detail)
     const moved = await quarantine(reason, detail)
@@ -233,7 +235,7 @@ export const createStore = (options = {}) => {
         recoveryFailed: true,
       }
     }
-  }
+  })
 
   /** Read and classify the current file. Never mutates a trusted document. */
   const readState = async () => {
@@ -280,7 +282,7 @@ export const createStore = (options = {}) => {
    * @param {object} doc validated document
    * @param {number} revision host-owned revision to stamp
    */
-  const writeDoc = async (doc, revision) => {
+  const writeDoc = async (doc, revision, organize) => {
     const persisted = {
       version: DOC_VERSION,
       revision,
@@ -290,18 +292,29 @@ export const createStore = (options = {}) => {
     await mkdir(directory, { recursive: true })
     const text = `${JSON.stringify(persisted, null, 2)}\n`
     const temporaryPath = temporaryPathForWrite(filePath)
-    const handle = await open(temporaryPath, 'w')
     try {
-      await handle.writeFile(text, 'utf8')
-      await handle.sync()
-    } finally {
-      await handle.close()
-    }
-    try {
+      const handle = await open(temporaryPath, 'w')
+      try {
+        await handle.writeFile(text, 'utf8')
+        await handle.sync()
+      } finally {
+        await handle.close()
+      }
       if (await pathExists(filePath)) {
+        if (organize) {
+          const check = await organize.verifyRegistry()
+          check?.()
+        }
         await withRetries(() => copyFile(filePath, backupPath))
       }
-      await withRetries(() => rename(temporaryPath, filePath))
+      await withRetries(async () => {
+        if (organize) {
+          const check = await organize.verifyRegistry()
+          check?.()
+        }
+        organize?.enterRename()
+        await rename(temporaryPath, filePath)
+      })
       await syncDirectory(directory)
     } catch (error) {
       await rm(temporaryPath, { force: true }).catch(() => undefined)
@@ -370,6 +383,22 @@ export const createStore = (options = {}) => {
     return { kind: 'ok', doc: parsed, revision: parsed.revision, exists: true }
   }
 
+  const validateCommit = (doc, current) => {
+    const verdict = validateForWrite(inheritIncomingArchived(doc, current))
+    if (!verdict.ok) return { kind: 'invalid', errors: verdict.errors }
+    const violation = findArchiveViolation(current, verdict.candidate)
+    if (violation !== null) {
+      return {
+        kind: 'archive-frozen',
+        code: violation.code,
+        groupId: violation.groupId,
+        field: violation.field,
+        message: violation.code,
+      }
+    }
+    return { kind: 'ok', doc: verdict.candidate }
+  }
+
   return {
     path: filePath,
     backupPath,
@@ -390,7 +419,7 @@ export const createStore = (options = {}) => {
 
     /** Host-owned write: stamp revision = current + 1. */
     save(doc) {
-      return enqueue(() => withLock(async () => {
+      return withManagedStorageWrite(filePath, () => enqueue(() => withLock(async () => {
         const current = await readState()
         if (current.kind === 'unsupported-version') {
           throw Object.assign(new Error(`unsupported document version ${String(current.version)}`), {
@@ -402,7 +431,7 @@ export const createStore = (options = {}) => {
           throw Object.assign(new Error(verdict.errors.join('; ')), { code: 'invalid', errors: verdict.errors })
         }
         return await writeDoc(verdict.candidate, current.revision + 1)
-      }))
+      })))
     },
 
     /**
@@ -410,33 +439,54 @@ export const createStore = (options = {}) => {
      * on the same serialized critical section.
      */
     commit(baseRevision, doc) {
-      return enqueue(() => withLock(async () => {
+      return withManagedStorageWrite(filePath, () => enqueue(() => withLock(async () => {
         const current = await readState()
         if (current.kind === 'unsupported-version') return current
         if (current.revision !== baseRevision) {
           return { kind: 'conflict', doc: current.doc, revision: current.revision }
         }
-        // 0.4.0-beta.62: inherit the additive `archived` flag dropped by old
-        // clients before structural validation (SPEC §3.4).
-        const inherited = inheritIncomingArchived(doc, current.doc)
-        const verdict = validateForWrite(inherited)
-        if (!verdict.ok) return { kind: 'invalid', errors: verdict.errors }
-        // SPEC §6.3: the frozen-subtree invariant is authoritative here. The
-        // current (confirmed) document is the before-state; a violation is a
-        // rejected commit that must not write or bump the revision.
-        const violation = findArchiveViolation(current.doc, verdict.candidate)
-        if (violation !== null) {
-          return {
-            kind: 'archive-frozen',
-            code: violation.code,
-            groupId: violation.groupId,
-            field: violation.field,
-            message: violation.code,
-          }
-        }
-        const persisted = await writeDoc(verdict.candidate, current.revision + 1)
+        const verdict = validateCommit(doc, current.doc)
+        if (verdict.kind !== 'ok') return verdict
+        const persisted = await writeDoc(verdict.doc, current.revision + 1)
         return { kind: 'ok', doc: persisted, revision: persisted.revision }
-      }))
+      })))
+    },
+
+    async commitOrganize({ baseRevision, baselineDigest, doc, allowMissing, verifyAdmission, verifyRegistry }) {
+      let enteredRename = false
+      let persisted
+      try {
+        // Admission stamps include already queued managed writes. From enqueue
+        // onward only the registry stamp applies, since this CAS advances the
+        // document stamp itself. The live document is checked under its lock.
+        verifyAdmission()
+        return await withManagedStorageWrite(filePath, () => enqueue(() => withLock(async () => {
+          await verifyRegistry()
+          const peek = await peekState()
+          const current = peek.kind === 'ok' ? peek.doc : peek.kind === 'missing' && allowMissing ? emptyDoc() : null
+          if (current === null) {
+            return { kind: 'rejected', error: organizeFailure(409, 'organize-unavailable', { reason: 'profile-unavailable' }) }
+          }
+          if (current.revision !== baseRevision || organizeDocDigest(current) !== baselineDigest) {
+            return { kind: 'conflict', revision: current.revision }
+          }
+          if (!Number.isSafeInteger(current.revision + 1)) return { kind: 'invalid' }
+          const verdict = validateCommit(doc, current)
+          if (verdict.kind !== 'ok') return verdict
+          persisted = await writeDoc(verdict.doc, current.revision + 1, {
+            verifyRegistry, enterRename: () => { enteredRename = true },
+          })
+          return { kind: 'ok', revision: persisted.revision }
+        })))
+      } catch (error) {
+        if (persisted) return { kind: 'ok', revision: persisted.revision }
+        if (enteredRename) return { kind: 'unknown' }
+        return {
+          kind: 'rejected',
+          error: error?.code === 'organize-stale' || error?.code === 'organize-unavailable' || error?.code === 'organize-disabled'
+            ? error : organizeFailure(503, 'organize-run-io'),
+        }
+      }
     },
   }
 }

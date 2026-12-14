@@ -5,10 +5,10 @@
  * strip shown when the active profile cannot be loaded. The switch sequence
  * lives in 'profile-switch.js'; this module only renders and forwards clicks.
  */
-import { createElement, useEffect, useRef } from 'react'
+import { createElement, useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
 import { clientRuntime as rt } from '../adapters/client-runtime.js'
 import { MAX_PROFILES } from '../shared/profile-limits.js'
-import { renderGlyph } from './icons.js'
+import { renderGlyph, renderIcon } from './icons.js'
 import { useFloatingPanel } from './floating-panel.js'
 import { StatusSpinner, TextButton } from './components-primitives.js'
 import { profileLabel, recoverProfile } from './profile-switch.js'
@@ -61,8 +61,38 @@ const ProfileMenu = ({ store, handlers, open = false, onOpenChange, onBeforeOpen
   }, [open, onOpenChange])
   // Refresh the registry list every time the popover opens (SPEC §9.2).
   useEffect(() => {
-    if (!open) return
+    if (!open) return undefined
     rt()?.refreshProfiles?.({ background: true })
+    // Smart-organize capability/count probe (spec §3.13): re-probe on every
+    // open so a host that gained/lost a model updates the entry tooltip.
+    //
+    // The settings page can finish before the host has applied the patched
+    // config. The first probe then still sees `organize: false`; because there
+    // is no host config-change event, a bounded re-probe while the menu remains
+    // open bridges that short handoff window. This is not a background poll and
+    // stops on the first enabled status or when the menu closes.
+    let cancelled = false
+    const timers = []
+    const probeStatus = (attempt) => {
+      let pending
+      try {
+        pending = rt()?.organize?.refreshStatus?.()
+      } catch {
+        return
+      }
+      if (!pending || typeof pending.then !== 'function') return
+      void pending
+        .then((status) => {
+          if (cancelled || status?.enabled !== false || attempt >= 2) return
+          timers.push(setTimeout(() => probeStatus(attempt + 1), attempt === 0 ? 350 : 1200))
+        })
+        .catch(() => {})
+    }
+    probeStatus(0)
+    return () => {
+      cancelled = true
+      for (const timer of timers) clearTimeout(timer)
+    }
   }, [open])
   if (!available) return null
   const closePopover = () => {
@@ -116,23 +146,47 @@ const profileItemCheck = (active, switchingHere) => {
 }
 
 /**
+ * Subscribe the popover to the organize controller.
+ *
+ * Opening the menu calls `refreshStatus()`, but that probe is asynchronous. A
+ * plain `getSnapshot()` read during render leaves the menu on the pre-probe
+ * disabled snapshot until the whole view remounts. Subscribing here makes the
+ * row flip from disabled to enabled as soon as the probe publishes.
+ */
+const useOrganizeSnapshot = () => {
+  const organize = rt()?.organize ?? null
+  const subscribe = useCallback(
+    (onChange) => {
+      if (typeof organize?.subscribe !== 'function') return () => {}
+      const unsubscribe = organize.subscribe(onChange)
+      return typeof unsubscribe === 'function' ? unsubscribe : () => {}
+    },
+    [organize]
+  )
+  const getSnapshot = useCallback(() => organize?.getSnapshot?.() ?? null, [organize])
+  const getServerSnapshot = useCallback(() => null, [])
+  return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)
+}
+
+/**
  * Registry-backed list. Rows are `menuitemradio`; the active row gets a check
  * and bold text, every row carries the `N groups · M sessions` second line.
  * Degraded registries show a warning and keep rows visible (default is a no-op).
  *
  * 0.4.0-beta.64: the panel is anchored with the logical `inline-start` edge
- * (RTL mirrors to the right), sizes itself between 220 and 300px, and is
+ * (RTL mirrors to the right), sizes itself between 220 and 400px, and is
  * mounted through the shared floating-panel controller (spec §6.2/§6.4/§6.5).
  */
 const ProfilePopover = ({ store, handlers, onClose, triggerRef }) => {
   const t = rt()?.t ?? ((key) => key)
+  const organizeSnapshot = useOrganizeSnapshot()
   // ProfileMenu only renders the popover while it is open, so `open` is a
   // constant here; the controller owns placement and `data-placement`.
   const panel = useFloatingPanel({
     open: true,
     triggerRef,
     align: 'inline-start',
-    designWidth: 300,
+    designWidth: 400,
     designHeight: Math.round((globalThis.innerHeight || 0) * 0.6),
     fixedWidth: false,
   })
@@ -262,6 +316,96 @@ const ProfilePopover = ({ store, handlers, onClose, triggerRef }) => {
       )
     )
   }
+  // SPEC §3.14: two smart-organize rows below the profile list and above the
+  // footer, after a menu separator. The entry always renders; the disabled
+  // matrix comes from the controller snapshot and drives title/aria-disabled.
+  const runtime = rt()
+  const organizeEntry = organizeSnapshot?.entry ?? null
+  const organizeDisabled = organizeEntry?.disabled === true
+  const organizeTitle = organizeDisabled
+    ? t(organizeEntry.key ?? 'organize.disabled.noService', organizeEntry.params ?? undefined)
+    : t('organize.entry')
+  // Capability/lock blocks new admission, not read-only discovery or explicit stop.
+  const canObserve = organizeDisabled && organizeSnapshot?.canObserve === true
+  const undoSnapshot = organizeSnapshot?.undo ?? null
+  const undoDisabled = undoSnapshot?.available !== true
+  const undoTitle = undoDisabled ? t('organize.undoUnavailable') : t('organize.undoEntry')
+  children.push(
+    h('div', {
+      key: 'organize-separator',
+      class: 'dsg-menu-separator',
+      role: 'separator',
+      'data-testid': 'session-groups-profile-separator',
+    }),
+  )
+  children.push(
+    h(
+      'button',
+      {
+        key: 'organize-entry',
+        type: 'button',
+        role: 'menuitem',
+        class: 'dsg-profile-item dsg-profile-organize',
+        'data-testid': 'session-groups-organize-entry',
+        'aria-disabled': organizeDisabled ? 'true' : 'false',
+        title: organizeTitle,
+        ...(organizeDisabled ? { disabled: true, 'data-disabled': 'true' } : {}),
+        onClick: (event) => {
+          event.stopPropagation()
+          if (organizeDisabled) return
+          onClose?.({ restoreFocus: true })
+          runtime?.organize?.open?.()
+        },
+      },
+      h('span', { class: 'dsg-profile-item-icon', 'aria-hidden': 'true' }, renderIcon(h, 'bulb', 16)),
+      h(
+        'span',
+        { class: 'dsg-profile-item-text' },
+        h('span', { class: 'dsg-profile-item-label' }, t('organize.entry')),
+        organizeDisabled ? h('span', {
+          class: 'dsg-profile-item-sub dsg-profile-organize-reason',
+          'data-testid': 'session-groups-organize-entry-reason',
+        }, organizeTitle) : null,
+      ),
+    ),
+  )
+  if (canObserve) children.push(h('button', {
+    key: 'organize-observe', type: 'button', role: 'menuitem', class: 'dsg-profile-item dsg-profile-organize',
+    'data-testid': 'session-groups-organize-observe', title: t('organize.run.observe'),
+    onClick: (event) => {
+      event.stopPropagation()
+      onClose?.({ restoreFocus: true })
+      runtime?.organize?.open?.({ observeOnly: true })
+    },
+  }, h('span', { class: 'dsg-profile-item-text' },
+    h('span', { class: 'dsg-profile-item-label' }, t('organize.run.observe')))))
+  children.push(
+    h(
+      'button',
+      {
+        key: 'organize-undo',
+        type: 'button',
+        role: 'menuitem',
+        class: 'dsg-profile-item dsg-profile-organize',
+        'data-testid': 'session-groups-organize-undo-entry',
+        'aria-disabled': undoDisabled ? 'true' : 'false',
+        title: undoTitle,
+        ...(undoDisabled ? { disabled: true, 'data-disabled': 'true' } : {}),
+        onClick: (event) => {
+          event.stopPropagation()
+          if (undoDisabled) return
+          onClose?.({ restoreFocus: true })
+          runtime?.organize?.undo?.()
+        },
+      },
+      h('span', { class: 'dsg-profile-item-icon', 'aria-hidden': 'true' }, renderGlyph(h, 'restore', 16)),
+      h(
+        'span',
+        { class: 'dsg-profile-item-text' },
+        h('span', { class: 'dsg-profile-item-label' }, t('organize.undoEntry')),
+      ),
+    ),
+  )
   // SPEC §9.2 footer (S7): save-as + manage sit below the divider. Both are
   // disabled for a degraded registry or while a switch/write is in flight; the
   // 20-profile cap only disables save-as (manage must stay reachable so a slot

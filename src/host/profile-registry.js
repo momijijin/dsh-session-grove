@@ -21,6 +21,7 @@
  *   path used by doctor/storage-health.
  */
 
+import { withManagedStorageWrite } from './managed-storage-fence.js'
 import { copyFile, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { normalizeProfileName, profileNameTaken } from '../shared/profile-name.js'
@@ -466,19 +467,18 @@ const createProfileRegistry = (options = {}) => {
     return { kind: 'ok', revision: persisted.revision, registry: persisted }
   }
 
+  const enqueueMutation = (work) => withManagedStorageWrite(filePath, () => enqueue(() => withLock(work)))
+
   /** CAS mutation: `baseRevision` must match the registry revision read inside the lock. */
-  const commit = (baseRevision, mutate) =>
-    enqueue(() =>
-      withLock(async () => {
-        const current = await readState()
-        if (current.degraded === true) return registryUnhealthy(current)
-        if (current.revision !== baseRevision) {
-          return { kind: 'conflict', revision: current.revision, registry: current.registry }
-        }
-        const draft = clone(current.registry)
-        return await writeMutation(current, mutate(draft))
-      }),
-    )
+  const commit = (baseRevision, mutate) => enqueueMutation(async () => {
+    const current = await readState()
+    if (current.degraded === true) return registryUnhealthy(current)
+    if (current.revision !== baseRevision) {
+      return { kind: 'conflict', revision: current.revision, registry: current.registry }
+    }
+    const draft = clone(current.registry)
+    return await writeMutation(current, mutate(draft))
+  })
 
   /** Read the registry, healing only when the file is untrusted. */
   const load = () =>
@@ -489,7 +489,7 @@ const createProfileRegistry = (options = {}) => {
         return { kind: 'ok', registry: live.registry, revision: live.revision, exists: true, degraded: false }
       }
       if (live.kind === 'missing') return synthesizedLoad()
-      return withLock(readState)
+      return withManagedStorageWrite(filePath, () => withLock(readState))
     })
 
   return {
@@ -578,21 +578,19 @@ const createProfileRegistry = (options = {}) => {
      */
     activateProfile({ id, expectedRegistryRevision } = {}) {
       if (!isProfileId(id)) return Promise.resolve({ kind: 'invalid-profile-id' })
-      return enqueue(() =>
-        withLock(async () => {
-          const current = await readState()
-          if (current.degraded === true) return registryUnhealthy(current)
-          if (expectedRegistryRevision !== undefined && current.revision !== expectedRegistryRevision) {
-            return { kind: 'preview-stale', revision: current.revision, registry: current.registry }
-          }
-          const target = current.registry.profiles.find((profile) => profile.id === id)
-          if (target === undefined) return { kind: 'profile-missing', revision: current.revision }
-          if (target.archivedAt !== null) return { kind: 'profile-archived', revision: current.revision }
-          const draft = clone(current.registry)
-          draft.activeId = id
-          return await writeMutation(current, { ok: true, registry: draft })
-        }),
-      )
+      return enqueueMutation(async () => {
+        const current = await readState()
+        if (current.degraded === true) return registryUnhealthy(current)
+        if (expectedRegistryRevision !== undefined && current.revision !== expectedRegistryRevision) {
+          return { kind: 'preview-stale', revision: current.revision, registry: current.registry }
+        }
+        const target = current.registry.profiles.find((profile) => profile.id === id)
+        if (target === undefined) return { kind: 'profile-missing', revision: current.revision }
+        if (target.archivedAt !== null) return { kind: 'profile-archived', revision: current.revision }
+        const draft = clone(current.registry)
+        draft.activeId = id
+        return await writeMutation(current, { ok: true, registry: draft })
+      })
     },
   }
 }
