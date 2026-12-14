@@ -516,6 +516,7 @@
   },
   "organize.candidates.empty": "Brak niepustych, niepogrupowanych sesji do uporządkowania.",
   "organize.candidates.batchSize": "Maksymalna liczba sesji na żądanie do modelu",
+  "organize.candidates.concurrency": "Jednoczesne żądania do modelu",
   "organize.candidates.select": "Sesje do uporządkowania",
   "organize.candidates.selectAll": "Zaznacz wszystkie wyniki",
   "organize.candidates.clear": "Wyczyść zaznaczenie",

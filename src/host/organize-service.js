@@ -117,7 +117,7 @@ const checkCallerSignal = (signal, onAbort) => {
   }
 }
 
-const mapQuickBatches = async (items, { signal, assertCurrent }, mapper) => {
+const mapQuickBatches = async (items, { signal, assertCurrent, concurrency = QUICK_BATCH_CONCURRENCY }, mapper) => {
   const siblings = new AbortController()
   const shared = signal ? AbortSignal.any([signal, siblings.signal]) : siblings.signal
   const stop = (error) => siblings.abort(error) // first failure owns the reason
@@ -152,7 +152,7 @@ const mapQuickBatches = async (items, { signal, assertCurrent }, mapper) => {
   }
   // Workers catch their own failures, so this is a join, not fail-fast.
   // An adapter ignoring abort still occupies the slot until its stream settles.
-  await Promise.all(Array.from({ length: Math.min(QUICK_BATCH_CONCURRENCY, items.length) }, worker))
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker))
   signal?.throwIfAborted()
   siblings.signal.throwIfAborted()
   return results
@@ -360,17 +360,19 @@ export const createOrganizeService = ({
   const estimateFor = ({ doc, candidates, model }, body, modelInfo) => {
     const options = promptOptions(body)
     const reasoningEffort = model?.reasoningEffort
+    const quickConcurrency = body.concurrency ?? QUICK_BATCH_CONCURRENCY
+    const deepConcurrency = body.concurrency ?? ORGANIZE_DEEP_CONCURRENCY
     if (body.mode === 'quick') {
       if (candidates.length > QUICK_MAX_CANDIDATES) {
         throw tooLarge(`fast mode handles at most ${String(QUICK_MAX_CANDIDATES)} candidates; use deep mode`)
       }
       const requests = llm.planQuick({ doc, candidates, modelInfo, reasoningEffort, ...options })
-      return { estimate: estimateRequests(requests, QUICK_BATCH_CONCURRENCY), requests }
+      return { estimate: estimateRequests(requests, quickConcurrency), requests }
     }
     const requests = llm.planSummaries({ candidates, modelInfo, reasoningEffort })
-    const summary = estimateRequests(requests, ORGANIZE_DEEP_CONCURRENCY)
+    const summary = estimateRequests(requests, deepConcurrency)
     const entries = candidates.map(({ id, title, cwd, updatedAt }) => ({ id, title, cwd, updatedAt, summary: estimatedSummaryText }))
-    const cluster = estimateRequests(llm.planCluster({ doc, entries, modelInfo, reasoningEffort, ...options }), ORGANIZE_DEEP_CONCURRENCY)
+    const cluster = estimateRequests(llm.planCluster({ doc, entries, modelInfo, reasoningEffort, ...options }), deepConcurrency)
     return { estimate: sumEstimate([summary, cluster]), requests, cluster }
   }
 
@@ -709,12 +711,14 @@ export const createOrganizeService = ({
     const { estimate: estimateValue, requests, cluster } = atBudget('plan-budget', () => estimateFor(snapshot, body, modelInfo), snapshot.model)
     const { reprice, reserve } = atBudget('run-budget', () => confirmationFor(estimateValue.totalTokens, body.allowOverLimit), snapshot.model)
     const control = { signal, assertCurrent: check, model: snapshot.model, runId }
+    const quickConcurrency = body.concurrency ?? QUICK_BATCH_CONCURRENCY
+    const deepConcurrency = body.concurrency ?? ORGANIZE_DEEP_CONCURRENCY
     let raw
     let extraWarnings = []
     let sameParentOnly = false
     if (body.mode === 'quick') {
       const progress = enter('quick', requests.length)
-      const outputs = await mapQuickBatches(requests, control, async (request, batchControl) => {
+      const outputs = await mapQuickBatches(requests, { ...control, concurrency: quickConcurrency }, async (request, batchControl) => {
         const generated = await llm.generateJson({
           ...control,
           ...progress,
@@ -745,7 +749,7 @@ export const createOrganizeService = ({
           requests,
           reserve,
           deadlineMs: ORGANIZE_SUMMARY_DEADLINE_MS,
-          concurrency: ORGANIZE_DEEP_CONCURRENCY,
+          concurrency: deepConcurrency,
         })
         await check()
         // Keep only the legacy same-runId re-use until that route stops
@@ -762,7 +766,7 @@ export const createOrganizeService = ({
       const clusterRequests = atBudget('cluster-budget', () => llm.planCluster({
         doc: snapshot.doc, entries: analysed.summaries, modelInfo, reasoningEffort: snapshot.model?.reasoningEffort, ...promptOptions(body),
       }), snapshot.model)
-      atBudget('run-budget', () => reprice(cluster.totalTokens, estimateRequests(clusterRequests, ORGANIZE_DEEP_CONCURRENCY).totalTokens),
+      atBudget('run-budget', () => reprice(cluster.totalTokens, estimateRequests(clusterRequests, deepConcurrency).totalTokens),
         snapshot.model)
       const clustered = await llm.cluster({
         ...control,
@@ -771,6 +775,7 @@ export const createOrganizeService = ({
         requests: clusterRequests,
         reserve,
         deadlineMs: ORGANIZE_QUICK_DEADLINE_MS,
+        concurrency: deepConcurrency,
       })
       raw = clustered.raw
       extraWarnings = clustered.warnings

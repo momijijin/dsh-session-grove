@@ -488,6 +488,7 @@
   },
   "organize.candidates.empty": "沒有可整理的非空未分組工作階段。",
   "organize.candidates.batchSize": "每次模型請求最多處理的工作階段數",
+  "organize.candidates.concurrency": "同時進行的模型請求數",
   "organize.candidates.select": "選擇要整理的工作階段",
   "organize.candidates.selectAll": "全選符合項目",
   "organize.candidates.clear": "清除選取",

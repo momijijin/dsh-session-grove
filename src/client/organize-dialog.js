@@ -1,7 +1,7 @@
 /** Smart-organize stages rendered inside the shared dialog frame. */
 import { createElement, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { clientRuntime as rt } from '../adapters/client-runtime.js'
-import { QUICK_BATCH_SIZE } from '../core/organize-limits.js'
+import { MAX_ORGANIZE_CONCURRENCY, ORGANIZE_DEFAULT_CONCURRENCY, QUICK_BATCH_SIZE } from '../core/organize-limits.js'
 import { renderGlyph } from './icons.js'
 import { OrganizePreview } from './organize-preview.js'
 import { StatusSpinner } from './components-primitives.js'
@@ -312,6 +312,13 @@ const SetupFields = ({ t, snapshot, handlers }) => [
       value: String(snapshot.candidatePicker.batchSize),
       onChange: (event) => handlers.setBatchSize(Number(event.target.value)),
       options: Array.from({ length: QUICK_BATCH_SIZE }, (_, index) => h('option', { key: index, value: String(index + 1) }, index + 1)),
+    }) : null,
+    snapshot.candidatePicker ? h(ModelSelect, {
+      label: t('organize.candidates.concurrency'),
+      testId: 'session-groups-organize-concurrency',
+      value: String(snapshot.candidatePicker.concurrency ?? ORGANIZE_DEFAULT_CONCURRENCY),
+      onChange: (event) => handlers.setConcurrency(Number(event.target.value)),
+      options: Array.from({ length: MAX_ORGANIZE_CONCURRENCY }, (_, index) => h('option', { key: index, value: String(index + 1) }, index + 1)),
     }) : null,
   ),
   h(LogicField, { key: 'logic', t, snapshot, onLogic: handlers.setLogic }),
@@ -957,6 +964,7 @@ const OrganizeDialog = ({ store, t: tProp, controller, frameProps, renderTitleba
     setCandidateQuery: (query) => service?.setCandidateQuery?.(query),
     toggleCandidate: (id, checked) => service?.toggleCandidate?.(id, checked),
     setBatchSize: (value) => service?.setBatchSize?.(value),
+    setConcurrency: (value) => service?.setConcurrency?.(value),
     setLogic: (value) => service?.setLogic?.(value),
     toggleItem: (sessionId) => service?.toggleItem?.(sessionId),
     toggleGroup: (key) => service?.toggleGroup?.(key),

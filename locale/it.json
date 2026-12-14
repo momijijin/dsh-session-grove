@@ -488,6 +488,7 @@
   },
   "organize.candidates.empty": "Nessuna sessione non vuota e senza gruppo da organizzare.",
   "organize.candidates.batchSize": "Numero massimo di sessioni per richiesta al modello",
+  "organize.candidates.concurrency": "Richieste simultanee al modello",
   "organize.candidates.select": "Sessioni da organizzare",
   "organize.candidates.selectAll": "Seleziona tutti i risultati",
   "organize.candidates.clear": "Deseleziona tutto",

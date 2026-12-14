@@ -143,7 +143,7 @@ const parseEstimateBody = (body) => {
   const runId = parseRunId(body.runId)
   if (!runId.ok) return runId
   if (!hasOnly(body, ['protocol', 'runId', 'profileId', 'mode', 'logic', 'updatedAtById', 'currentSessionId', 'modelSelection',
-    'selectedIds', 'batchSize'])) {
+    'selectedIds', 'batchSize', 'concurrency'])) {
     return rejection('body', 'unexpected background estimate field')
   }
   if (body.logic != null && !hasOnly(body.logic, ['preset', 'text', 'timeBuckets'])) return rejection('logic', 'unexpected logic field')
@@ -160,7 +160,7 @@ const parseEstimateBody = (body) => {
   }
   return accepted({
     protocol: background, profileId: profileId.value, mode: mode.value, logic: logic.value, hint: hint.value, modelSelection, runId: body.runId,
-    selectedIds: body.selectedIds, batchSize: body.batchSize,
+    selectedIds: body.selectedIds, batchSize: body.batchSize, concurrency: body.concurrency,
   })
 }
 

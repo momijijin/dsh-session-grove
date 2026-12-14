@@ -1236,8 +1236,8 @@ export const CSS = `
 .dsg-organize-label { font-size: var(--dsg-font-12, 12px); line-height: 16px; font-weight: 600; }
 .dsg-organize-logic-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .dsg-organize-models { display: flex; flex-wrap: wrap; gap: 8px; }
-.dsg-organize-model-settings { display: flex; align-items: flex-end; gap: 8px; }
-.dsg-organize-model-settings > :first-child:not(:only-child) { flex: 1; min-inline-size: 0; }
+.dsg-organize-model-settings { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.dsg-organize-model-settings > :first-child:not(:only-child) { flex: 1 1 220px; min-inline-size: 0; }
 .dsg-organize-models > label { flex: 1 1 0; min-inline-size: 0; }
 .dsg-organize-model-settings .dsg-organize-select { min-inline-size: 0; max-inline-size: 100%; text-overflow: ellipsis; }
 .dsg-organize-candidate-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 4px; }

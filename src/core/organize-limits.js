@@ -56,6 +56,12 @@ const OUTPUT_TOKENS_PER_SECOND = 40
 /** Deep per-session summaries run one at a time (also the estimate default). */
 const ORGANIZE_CONCURRENCY = 1
 
+/** Default user-facing organize concurrency on setup Page 1. */
+const ORGANIZE_DEFAULT_CONCURRENCY = 3
+
+/** Upper bound for user-selected concurrent organize model requests. */
+const MAX_ORGANIZE_CONCURRENCY = 8
+
 /** Cross-window organize lock: stale after 60s without a heartbeat. */
 const LOCK_TTL_MS = 60000
 
@@ -83,6 +89,8 @@ const ORGANIZE_LIMITS = Object.freeze({
   MAX_UNANALYZED_RATIO,
   OUTPUT_TOKENS_PER_SECOND,
   ORGANIZE_CONCURRENCY,
+  ORGANIZE_DEFAULT_CONCURRENCY,
+  MAX_ORGANIZE_CONCURRENCY,
   LOCK_TTL_MS,
   LOCK_HEARTBEAT_MS,
   LOCK_ACQUIRE_JITTER_MS,
@@ -196,6 +204,8 @@ export {
   MAX_UNANALYZED_RATIO,
   OUTPUT_TOKENS_PER_SECOND,
   ORGANIZE_CONCURRENCY,
+  ORGANIZE_DEFAULT_CONCURRENCY,
+  MAX_ORGANIZE_CONCURRENCY,
   LOCK_TTL_MS,
   LOCK_HEARTBEAT_MS,
   LOCK_ACQUIRE_JITTER_MS,

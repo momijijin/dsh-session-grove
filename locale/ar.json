@@ -544,6 +544,7 @@
   },
   "organize.candidates.empty": "لا توجد جلسات غير فارغة وغير مجمّعة لتنظيمها.",
   "organize.candidates.batchSize": "الحد الأقصى للجلسات في كل طلب إلى النموذج",
+  "organize.candidates.concurrency": "طلبات النموذج المتزامنة",
   "organize.candidates.select": "الجلسات المطلوب تنظيمها",
   "organize.candidates.selectAll": "تحديد كل النتائج",
   "organize.candidates.clear": "مسح التحديد",

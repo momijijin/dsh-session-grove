@@ -488,6 +488,7 @@
   },
   "organize.candidates.empty": "No non-empty ungrouped sessions to organize.",
   "organize.candidates.batchSize": "Maximum sessions per model request",
+  "organize.candidates.concurrency": "Concurrent model requests",
   "organize.candidates.select": "Sessions to organize",
   "organize.candidates.selectAll": "Select all matches",
   "organize.candidates.clear": "Clear selection",

@@ -563,9 +563,9 @@ export const createApi = ({
 
   /** POST the cost estimate for one mode/logic combination. */
   const organizeEstimate = async ({
-    profileId, mode, logic, updatedAtById, currentSessionId, modelSelection, runId, selectedIds, batchSize,
+    profileId, mode, logic, updatedAtById, currentSessionId, modelSelection, runId, selectedIds, batchSize, concurrency,
   } = {}) => classifyRunReply(await postJson(ORGANIZE_ESTIMATE_PATH, {
-    protocol: ORGANIZE_PROTOCOL, profileId, mode, logic, runId, selectedIds, batchSize,
+    protocol: ORGANIZE_PROTOCOL, profileId, mode, logic, runId, selectedIds, batchSize, concurrency,
     updatedAtById, currentSessionId, modelSelection,
   }), 200, validPrice, { legacyRejection: LEGACY_ESTIMATE_REJECTION })
 

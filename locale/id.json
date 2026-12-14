@@ -488,6 +488,7 @@
   },
   "organize.candidates.empty": "Tidak ada sesi tidak kosong yang belum dikelompokkan untuk dirapikan.",
   "organize.candidates.batchSize": "Jumlah maksimum sesi per permintaan model",
+  "organize.candidates.concurrency": "Permintaan model bersamaan",
   "organize.candidates.select": "Sesi yang akan ditata",
   "organize.candidates.selectAll": "Pilih semua hasil",
   "organize.candidates.clear": "Hapus pilihan",

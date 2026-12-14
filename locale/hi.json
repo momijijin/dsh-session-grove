@@ -488,6 +488,7 @@
   },
   "organize.candidates.empty": "व्यवस्थित करने के लिए कोई गैर-खाली, बिना समूह वाला सत्र नहीं है।",
   "organize.candidates.batchSize": "हर मॉडल अनुरोध में सत्रों की अधिकतम संख्या",
+  "organize.candidates.concurrency": "एक साथ मॉडल अनुरोध",
   "organize.candidates.select": "व्यवस्थित करने के लिए सत्र",
   "organize.candidates.selectAll": "सभी मिलान चुनें",
   "organize.candidates.clear": "चयन हटाएँ",

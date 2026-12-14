@@ -488,6 +488,7 @@
   },
   "organize.candidates.empty": "Keine nicht leeren, nicht gruppierten Sitzungen zum Organisieren.",
   "organize.candidates.batchSize": "Maximale Sitzungsanzahl pro Modellanfrage",
+  "organize.candidates.concurrency": "Gleichzeitige Modellanfragen",
   "organize.candidates.select": "Zu organisierende Sitzungen",
   "organize.candidates.selectAll": "Alle Treffer auswählen",
   "organize.candidates.clear": "Auswahl aufheben",

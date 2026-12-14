@@ -976,8 +976,40 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
   }
 
   /**
-   * Deep-mode per-session summaries (spec §3.4.1): one at a time, one transient
-   * retry per session, and the 20% gate measured against every candidate.
+   * Wrap `assertCurrent` for a bounded worker pool: preserve caller-signal
+   * `onAbort` + exact `signal.reason`, while converting sibling aborts into a
+   * fresh zero-counter `fail('aborted')` so `generateJsonAttempts` never
+   * double-counts or mutates `siblings.signal.reason` in place.
+   */
+  const wrapConcurrentCheck = ({ signal, siblings, assertCurrent }) => async (onAbort) => {
+    if (signal?.aborted) {
+      onAbort?.()
+      signal.throwIfAborted()
+    }
+    if (siblings.signal.aborted) {
+      onAbort?.()
+      throw fail('aborted', 'the run was cancelled')
+    }
+    const assertLive = await assertCurrent?.(onAbort)
+    const verify = () => {
+      if (signal?.aborted) {
+        onAbort?.()
+        signal.throwIfAborted()
+      }
+      if (siblings.signal.aborted) {
+        onAbort?.()
+        throw fail('aborted', 'the run was cancelled')
+      }
+      if (typeof assertLive === 'function') assertLive()
+    }
+    verify()
+    return verify
+  }
+
+  /**
+   * Deep-mode per-session summaries (spec §3.4.1): bounded worker pool with
+   * one transient retry per session and the 20% gate measured against every
+   * candidate.
    */
   const summarize = async ({
     candidates,
@@ -1000,13 +1032,15 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     const results = new Map()
     const failed = []
     const totals = { calls: 0, usage: zeroUsage() }
+    const siblings = new AbortController()
+    const shared = signal ? AbortSignal.any([signal, siblings.signal]) : siblings.signal
+    const checkCurrent = wrapConcurrentCheck({ signal, siblings, assertCurrent })
     let cursor = 0
     const worker = async () => {
-      for (;;) {
+      while (!shared.aborted) {
         const index = cursor
-        cursor += 1
         if (index >= list.length) return
-        signal?.throwIfAborted()
+        cursor += 1
         const candidate = list[index]
         const request = planned[index]
         const requestDeadline = deadlineMs === ORGANIZE_SUMMARY_DEADLINE_MS
@@ -1018,7 +1052,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
             ...request,
             onDispatch: reserve?.(request),
             deadlineMs: requestDeadline,
-            signal,
+            signal: shared,
             model,
             attempts: 2,
             phase: 'summary',
@@ -1026,13 +1060,23 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
             workIndex: index + 1,
             workTotal: list.length,
             candidateCount: 1,
-            assertCurrent,
+            assertCurrent: checkCurrent,
             onAttempt,
             onRetry,
           })
         } catch (error) {
-          signal?.throwIfAborted()
-          if (error?.code !== 'organize-llm-failed') throw error
+          if (signal?.aborted) return
+          if (siblings.signal.aborted) {
+            if (error?.code === 'organize-llm-failed') {
+              totals.usage = addUsage(totals.usage, error.usage)
+              totals.calls += error.calls ?? 0
+            }
+            return
+          }
+          if (error?.code !== 'organize-llm-failed') {
+            siblings.abort(error)
+            return
+          }
           totals.usage = addUsage(totals.usage, error.usage)
           totals.calls += error.calls ?? 0
           emitLog({
@@ -1044,12 +1088,16 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
             elapsedMs: null,
           })
           onItem?.(false)
-          if (isTerminal(error)) throw withCounters(error, totals.usage, totals.calls)
+          if (isTerminal(error)) {
+            siblings.abort(error)
+            return
+          }
           failed.push(asString(candidate?.id))
           continue
         }
         totals.usage = addUsage(totals.usage, generated.usage)
         totals.calls += generated.calls
+        if (shared.aborted) return
         const summary = normalizeSummary(generated.value)
         onItem?.(summary !== null)
         if (summary === null) {
@@ -1073,6 +1121,11 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     }
     const poolSize = Math.max(1, Math.min(Math.floor(concurrency) || 1, list.length || 1))
     await Promise.all(Array.from({ length: poolSize }, () => worker()))
+    signal?.throwIfAborted()
+    if (siblings.signal.aborted) {
+      const fatal = siblings.signal.reason
+      throw fatal?.code === 'organize-llm-failed' ? withCounters(fatal, totals.usage, totals.calls) : fatal
+    }
     const summaries = [...results.entries()].sort((left, right) => left[0] - right[0]).map(([, value]) => value)
     const rate = list.length === 0 ? 0 : failed.length / list.length
     return {
@@ -1086,8 +1139,9 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
   }
 
   /**
-   * Cluster phase: serial calls planned against both the input and output
-   * budgets. Merge only when every planned batch has completed.
+   * Cluster phase: bounded concurrent worker pool planned against both the
+   * input and output budgets. Merge deterministically by batch index only
+   * when every planned batch has completed.
    */
   const cluster = async ({
     doc,
@@ -1099,6 +1153,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     model,
     signal,
     deadlineMs = ORGANIZE_QUICK_DEADLINE_MS,
+    concurrency = ORGANIZE_CONCURRENCY,
     runId = null,
     assertCurrent,
     onAttempt,
@@ -1111,31 +1166,62 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
       modelInfo: await preflight(model, signal, runId), reasoningEffort: model?.reasoningEffort,
     })
     onTotal?.(planned.length > 1 ? planned.length : null)
-    const outputs = []
+    const outputs = new Array(planned.length)
     const totals = { calls: 0, usage: zeroUsage() }
-    for (const [index, request] of planned.entries()) {
-      const requestDeadline = deadlineMs === ORGANIZE_QUICK_DEADLINE_MS
-        ? deadlineForOutput({ phase: 'cluster', maxTokens: request.maxTokens, baseDeadlineMs: deadlineMs })
-        : deadlineMs
-      const generated = await generateJson({
-        ...request,
-        onDispatch: reserve?.(request),
-        deadlineMs: requestDeadline,
-        signal,
-        model,
-        attempts: 2,
-        phase: 'cluster',
-        runId,
-        workIndex: index + 1,
-        workTotal: planned.length,
-        assertCurrent,
-        onAttempt,
-        onRetry,
-      })
-      onItem?.(true)
-      totals.usage = addUsage(totals.usage, generated.usage)
-      totals.calls += generated.calls
-      outputs.push(generated.value)
+    const siblings = new AbortController()
+    const shared = signal ? AbortSignal.any([signal, siblings.signal]) : siblings.signal
+    const checkCurrent = wrapConcurrentCheck({ signal, siblings, assertCurrent })
+    const stop = (error) => siblings.abort(error)
+    let cursor = 0
+    const worker = async () => {
+      while (!shared.aborted) {
+        const index = cursor
+        if (index >= planned.length) return
+        cursor += 1
+        const request = planned[index]
+        const requestDeadline = deadlineMs === ORGANIZE_QUICK_DEADLINE_MS
+          ? deadlineForOutput({ phase: 'cluster', maxTokens: request.maxTokens, baseDeadlineMs: deadlineMs })
+          : deadlineMs
+        let generated
+        try {
+          generated = await generateJson({
+            ...request,
+            onDispatch: reserve?.(request),
+            deadlineMs: requestDeadline,
+            signal: shared,
+            model,
+            attempts: 2,
+            phase: 'cluster',
+            runId,
+            workIndex: index + 1,
+            workTotal: planned.length,
+            assertCurrent: checkCurrent,
+            onFailure: stop,
+            onAttempt,
+            onRetry,
+          })
+        } catch (error) {
+          if (signal?.aborted) return
+          if (error?.code === 'organize-llm-failed') {
+            totals.usage = addUsage(totals.usage, error.usage)
+            totals.calls += error.calls ?? 0
+          }
+          stop(error)
+          return
+        }
+        totals.usage = addUsage(totals.usage, generated.usage)
+        totals.calls += generated.calls
+        if (shared.aborted) return
+        onItem?.(true)
+        outputs[index] = generated.value
+      }
+    }
+    const poolSize = Math.max(1, Math.min(Math.floor(concurrency) || 1, planned.length || 1))
+    await Promise.all(Array.from({ length: poolSize }, () => worker()))
+    signal?.throwIfAborted()
+    if (siblings.signal.aborted) {
+      const fatal = siblings.signal.reason
+      throw fatal?.code === 'organize-llm-failed' ? withCounters(fatal, totals.usage, totals.calls) : fatal
     }
     emitLog({
       phase: 'cluster',

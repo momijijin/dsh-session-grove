@@ -516,6 +516,7 @@
   },
   "organize.candidates.empty": "Нет непустых сессий вне групп для организации.",
   "organize.candidates.batchSize": "Максимум сессий на запрос к модели",
+  "organize.candidates.concurrency": "Одновременных запросов к модели",
   "organize.candidates.select": "Сессии для группировки",
   "organize.candidates.selectAll": "Выбрать все совпадения",
   "organize.candidates.clear": "Снять выделение",

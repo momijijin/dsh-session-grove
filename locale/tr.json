@@ -488,6 +488,7 @@
   },
   "organize.candidates.empty": "Düzenlenecek boş olmayan, gruplanmamış oturum yok.",
   "organize.candidates.batchSize": "Model isteği başına en fazla oturum sayısı",
+  "organize.candidates.concurrency": "Eşzamanlı model istekleri",
   "organize.candidates.select": "Düzenlenecek oturumlar",
   "organize.candidates.selectAll": "Tüm eşleşmeleri seç",
   "organize.candidates.clear": "Seçimi temizle",

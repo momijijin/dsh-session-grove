@@ -488,6 +488,7 @@
   },
   "organize.candidates.empty": "没有可整理的非空未归组会话。",
   "organize.candidates.batchSize": "每次模型请求最多处理的会话数",
+  "organize.candidates.concurrency": "同时进行的模型请求数",
   "organize.candidates.select": "选择要整理的会话",
   "organize.candidates.selectAll": "全选匹配项",
   "organize.candidates.clear": "清空",

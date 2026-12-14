@@ -12,7 +12,7 @@
  */
 import { canonicalGroupDoc } from '../core/organize-canonical.js'
 import { buildTimeBuckets, isOrganizeSessionId } from '../core/organize-candidates.js'
-import { CONFIRM_TOKEN_LIMIT, MAX_NEW_GROUPS, QUICK_BATCH_SIZE } from '../core/organize-limits.js'
+import { CONFIRM_TOKEN_LIMIT, MAX_NEW_GROUPS, MAX_ORGANIZE_CONCURRENCY, ORGANIZE_DEFAULT_CONCURRENCY, QUICK_BATCH_SIZE } from '../core/organize-limits.js'
 import { effectiveArchived } from '../shared/archive.js'
 import { MAX_GROUP_NAME } from '../shared/constants.js'
 import { findGroup } from '../shared/model.js'
@@ -173,6 +173,7 @@ const createOrganizeRun = ({
   let candidateLoad = 'idle'
   let candidateToken = 0
   let batchSize = QUICK_BATCH_SIZE
+  let concurrency = ORGANIZE_DEFAULT_CONCURRENCY
   let modelCatalog = null
   let modelSelection = null
   let runModelSelection = null
@@ -733,7 +734,7 @@ const createOrganizeRun = ({
       candidatePicker: usesCandidatePicker ? {
         state: candidateLoad, items: [...candidates.values()], query: candidateQuery, visibleItems,
         matchCount: visibleItems.length, selectedCount: selectedIds.size,
-        selectedIds: [...selectedIds].filter((id) => candidates.has(id)), missing: missingCandidates(), batchSize,
+        selectedIds: [...selectedIds].filter((id) => candidates.has(id)), missing: missingCandidates(), batchSize, concurrency,
       } : null,
       counts,
       estimate: estimateValue,
@@ -775,6 +776,7 @@ const createOrganizeRun = ({
     candidateQuery = ''
     candidateLoad = 'idle'
     batchSize = QUICK_BATCH_SIZE
+    concurrency = ORGANIZE_DEFAULT_CONCURRENCY
   }
 
   const refreshCandidates = async () => {
@@ -1851,7 +1853,7 @@ const createOrganizeRun = ({
     const selectedMode = mode
     const selectedLogic = { ...logic }
     const selection = usesCandidatePicker ? new Set(selectedIds) : null
-    const inputSelection = selection === null ? {} : { selectedIds: [...selection], batchSize }
+    const inputSelection = selection === null ? {} : { selectedIds: [...selection], batchSize, concurrency }
     const selectedModel = usesModelPicker ? modelSelection : status.model
     if (!selectedModel || typeof selectedModel.provider !== 'string' || typeof selectedModel.model !== 'string') return false
     localSetup = true
@@ -2340,6 +2342,13 @@ const createOrganizeRun = ({
     const text = typeof next?.text === 'string' ? next.text.slice(0, 500) : ''
     logic = { preset, text }
     writeOrganizeLogic(logic, storage, profileIdOf())
+    publish()
+    return true
+  }
+
+  const setConcurrency = (value) => {
+    if (!usesCandidatePicker || !editable() || !Number.isSafeInteger(value) || value < 1 || value > MAX_ORGANIZE_CONCURRENCY) return false
+    concurrency = value
     publish()
     return true
   }
@@ -3084,6 +3093,7 @@ const createOrganizeRun = ({
     selectCandidates,
     toggleCandidate,
     setBatchSize,
+    setConcurrency,
     setLogic,
     start,
     confirm,

@@ -488,6 +488,7 @@
   },
   "organize.candidates.empty": "整理できる空でない未グループのセッションはありません。",
   "organize.candidates.batchSize": "モデルへの1回のリクエストあたりの最大セッション数",
+  "organize.candidates.concurrency": "モデルへの同時リクエスト数",
   "organize.candidates.select": "整理するセッション",
   "organize.candidates.selectAll": "一致する項目をすべて選択",
   "organize.candidates.clear": "選択を解除",

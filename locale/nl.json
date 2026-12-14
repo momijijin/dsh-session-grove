@@ -488,6 +488,7 @@
   },
   "organize.candidates.empty": "Geen niet-lege, niet-gegroepeerde sessies om te ordenen.",
   "organize.candidates.batchSize": "Maximumaantal sessies per modelverzoek",
+  "organize.candidates.concurrency": "Gelijktijdige modelverzoeken",
   "organize.candidates.select": "Te ordenen sessies",
   "organize.candidates.selectAll": "Selecteer alle treffers",
   "organize.candidates.clear": "Selectie wissen",

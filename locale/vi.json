@@ -488,6 +488,7 @@
   },
   "organize.candidates.empty": "Không có phiên không rỗng và chưa được nhóm để sắp xếp.",
   "organize.candidates.batchSize": "Số phiên tối đa trong mỗi yêu cầu gửi đến mô hình",
+  "organize.candidates.concurrency": "Yêu cầu đồng thời đến mô hình",
   "organize.candidates.select": "Các phiên cần sắp xếp",
   "organize.candidates.selectAll": "Chọn tất cả kết quả",
   "organize.candidates.clear": "Bỏ chọn tất cả",

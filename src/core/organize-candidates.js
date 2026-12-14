@@ -8,18 +8,21 @@
  * buckets and the live-600 / preview-50 first-text tiers.
  */
 import { hasControlChars } from '../shared/model.js'
-import { FIRST_TEXT_LIMIT, OUTLINE_PROMPT_LIMIT, QUICK_BATCH_SIZE } from './organize-limits.js'
+import { FIRST_TEXT_LIMIT, MAX_ORGANIZE_CONCURRENCY, OUTLINE_PROMPT_LIMIT, QUICK_BATCH_SIZE } from './organize-limits.js'
 
 const isOrganizeSessionId = (id) =>
   typeof id === 'string' && id.length <= 128 && id.trim().length > 0 && !hasControlChars(id)
 
-const selectionError = ({ selectedIds, batchSize }) => {
+const selectionError = ({ selectedIds, batchSize, concurrency }) => {
   if (selectedIds !== undefined && (!Array.isArray(selectedIds) || selectedIds.length === 0 ||
       !Array.from(selectedIds).every(isOrganizeSessionId) || new Set(selectedIds).size !== selectedIds.length)) {
     return { reason: 'selectedIds', message: 'selectedIds must be a non-empty array of unique session IDs' }
   }
   if (batchSize !== undefined && (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > QUICK_BATCH_SIZE)) {
     return { reason: 'batchSize', message: `batchSize must be an integer from 1 to ${QUICK_BATCH_SIZE}` }
+  }
+  if (concurrency !== undefined && (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > MAX_ORGANIZE_CONCURRENCY)) {
+    return { reason: 'concurrency', message: `concurrency must be an integer from 1 to ${MAX_ORGANIZE_CONCURRENCY}` }
   }
   return null
 }

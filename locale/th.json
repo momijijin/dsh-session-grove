@@ -488,6 +488,7 @@
   },
   "organize.candidates.empty": "ไม่มีเซสชันที่ไม่ว่างและยังไม่อยู่ในกลุ่มให้จัดระเบียบ",
   "organize.candidates.batchSize": "จำนวนเซสชันสูงสุดต่อคำขอไปยังโมเดล",
+  "organize.candidates.concurrency": "คำขอไปยังโมเดลพร้อมกัน",
   "organize.candidates.select": "เซสชันที่จะจัดกลุ่ม",
   "organize.candidates.selectAll": "เลือกผลการค้นหาทั้งหมด",
   "organize.candidates.clear": "ล้างการเลือก",
