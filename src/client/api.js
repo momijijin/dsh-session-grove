@@ -195,9 +195,11 @@ const sameJsonValue = (left, right) => {
 const validTitle = (title) => title === null || (typeof title === 'string' && title.length <= 512 && !hasControlChars(title))
 const validPreviewItem = (item) => hasKeys(item, [
   'sessionId', 'title', 'updatedAt', 'current', 'running', 'confidence', 'selected', 'pending', 'target', 'warnings',
-]) && usableId(item.sessionId) && validTitle(item.title) && (item.updatedAt === null || nonnegativeNumber(item.updatedAt)) &&
+], ['sourceGroupId']) && usableId(item.sessionId) && validTitle(item.title) && (item.updatedAt === null || nonnegativeNumber(item.updatedAt)) &&
   [item.current, item.running, item.selected, item.pending].every(isBoolean) && CONFIDENCE.has(item.confidence) &&
-  validTarget(item.target) && (!item.selected || item.target !== null) && Array.isArray(item.warnings) && item.warnings.length === 0
+  validTarget(item.target) && (!item.selected || item.target !== null) &&
+  (item.sourceGroupId === undefined || item.sourceGroupId === null || usableId(item.sourceGroupId)) &&
+  Array.isArray(item.warnings) && item.warnings.length === 0
 const validPreviewWarning = (warning, sessions, refs) => hasKeys(warning, ['code'], ['sessionId', 'ref']) &&
   PREVIEW_WARNINGS.has(warning.code) && (warning.sessionId === undefined || sessions.has(warning.sessionId)) &&
   (warning.ref === undefined || refs.has(warning.ref))
@@ -531,9 +533,25 @@ export const createApi = ({
     return classifyPayload(await getJson(`${ORGANIZE_STATUS_PATH}?${query}`))
   }
 
-  const organizeCandidates = async (profileId) => {
+  const validCandidateRow = (row) => isObject(row) && usableId(row.id) &&
+    (row.title === null || typeof row.title === 'string') &&
+    (row.cwd === null || typeof row.cwd === 'string') &&
+    (row.groupId === undefined || row.groupId === null || usableId(row.groupId))
+
+  const validCandidateGroup = (group) => isObject(group) && usableId(group.id) &&
+    typeof group.name === 'string' &&
+    (group.parentId === null || usableId(group.parentId))
+
+  const organizeCandidates = async (profileId, { includeGrouped = false } = {}) => {
     const query = new URLSearchParams({ candidates: '1', profileId })
-    return classifyPayload(await getJson(`${ORGANIZE_STATUS_PATH}?${query}`))
+    if (includeGrouped === true) query.set('includeGrouped', '1')
+    const result = classifyPayload(await getJson(`${ORGANIZE_STATUS_PATH}?${query}`))
+    if (!result.ok) return result
+    if (result.profileId !== profileId || !Array.isArray(result.candidates) || !result.candidates.every(validCandidateRow) ||
+        (result.groups !== undefined && (!Array.isArray(result.groups) || !result.groups.every(validCandidateGroup)))) {
+      return { ok: false, code: API_ERRORS.NOT_JSON, status: result.status, message: 'invalid candidates response' }
+    }
+    return result
   }
 
   // Transport success has no lifecycle authority until the endpoint's
@@ -563,9 +581,10 @@ export const createApi = ({
 
   /** POST the cost estimate for one mode/logic combination. */
   const organizeEstimate = async ({
-    profileId, mode, logic, updatedAtById, currentSessionId, modelSelection, runId, selectedIds, batchSize, concurrency,
+    profileId, mode, logic, updatedAtById, currentSessionId, modelSelection, runId, selectedIds, batchSize, concurrency, includeGrouped,
   } = {}) => classifyRunReply(await postJson(ORGANIZE_ESTIMATE_PATH, {
     protocol: ORGANIZE_PROTOCOL, profileId, mode, logic, runId, selectedIds, batchSize, concurrency,
+    ...(includeGrouped === undefined ? {} : { includeGrouped }),
     updatedAtById, currentSessionId, modelSelection,
   }), 200, validPrice, { legacyRejection: LEGACY_ESTIMATE_REJECTION })
 

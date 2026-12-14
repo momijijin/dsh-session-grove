@@ -13,6 +13,7 @@
 import { canonicalGroupDoc } from '../core/organize-canonical.js'
 import { buildTimeBuckets, isOrganizeSessionId } from '../core/organize-candidates.js'
 import { CONFIRM_TOKEN_LIMIT, MAX_NEW_GROUPS, MAX_ORGANIZE_CONCURRENCY, ORGANIZE_DEFAULT_CONCURRENCY, QUICK_BATCH_SIZE } from '../core/organize-limits.js'
+import { buildCandidateTree, filterCandidateTree, toggleGroupSelection } from '../core/organize-tree.js'
 import { effectiveArchived } from '../shared/archive.js'
 import { MAX_GROUP_NAME } from '../shared/constants.js'
 import { findGroup } from '../shared/model.js'
@@ -168,12 +169,14 @@ const createOrganizeRun = ({
   const usesModelPicker = typeof api?.organizeModels === 'function'
   const usesCandidatePicker = typeof api?.organizeCandidates === 'function'
   let candidates = new Map()
+  let candidateGroups = []
   let selectedIds = new Set()
   let candidateQuery = ''
   let candidateLoad = 'idle'
   let candidateToken = 0
   let batchSize = QUICK_BATCH_SIZE
   let concurrency = ORGANIZE_DEFAULT_CONCURRENCY
+  let runConcurrency = null
   let modelCatalog = null
   let modelSelection = null
   let runModelSelection = null
@@ -368,6 +371,26 @@ const createOrganizeRun = ({
   const editable = () => !checkingRun && !statusError && !stopPending && !cancelPrompt &&
     admission === null && RESTARTABLE.has(state) && canPrepare() &&
     !(observed && isLive(observed))
+  const editableForSetup = () => editable() || (
+    state === 'confirming' && admission !== null && canPrepare() &&
+    !checkingRun && !statusError && !stopPending && !cancelPrompt &&
+    !(observed && isLive(observed))
+  )
+  const invalidateConfirm = () => {
+    if (state !== 'confirming') return false
+    runToken += 1
+    admission = null
+    pendingConfirm = null
+    estimateValue = null
+    counts = null
+    overLimit = false
+    runModelSelection = null
+    runConcurrency = null
+    error = null
+    state = 'idle'
+    releaseLock()
+    return true
+  }
   const canDiscardGuardedPreview = () => {
     if (observed.state === 'apply-unknown') return true
     const pending = currentApply()?.input
@@ -536,6 +559,10 @@ const createOrganizeRun = ({
     return parts.length === 0 ? t('organize.logic.hint') : parts.join(' · ')
   }
 
+  const isUnchangedItem = (item) =>
+    typeof item?.sourceGroupId === 'string' && item.sourceGroupId !== '' &&
+    item.target?.kind === 'existing' && item.target.id === item.sourceGroupId
+
   const copyItem = (item) => ({
     sessionId: item.sessionId,
     title: item.title,
@@ -552,11 +579,13 @@ const createOrganizeRun = ({
     changed: item.changed,
     selectable: item.selectable,
     target: item.target === null ? null : { ...item.target },
+    sourceGroupId: item.sourceGroupId ?? null,
     reason: item.reason,
     warnings: [...item.warnings],
   })
 
-  const isAppliedItem = (item) => item.selected === true && item.skipped !== true && item.target !== null
+  const isAppliedItem = (item) =>
+    item.selected === true && item.skipped !== true && item.target !== null && !isUnchangedItem(item)
 
   const lookupGroup = (groupId) => {
     const doc = storeSnapshot().doc
@@ -571,8 +600,10 @@ const createOrganizeRun = ({
     return effectiveArchived(doc, groupId) !== true
   }
 
+  const activePreviewItems = () => items.filter((item) => item.skipped !== true && !isUnchangedItem(item))
+
   const pendingDisplayItems = () => {
-    const notSkipped = items.filter((item) => item.skipped !== true)
+    const notSkipped = activePreviewItems()
     const visible = new Set()
     for (const group of groups) {
       const list = notSkipped.filter((item) => item.target?.kind === 'new' && item.target.ref === group.ref)
@@ -590,7 +621,8 @@ const createOrganizeRun = ({
   }
 
   const buildPreview = () => {
-    const notSkipped = items.filter((item) => item.skipped !== true)
+    const notSkipped = activePreviewItems()
+    const unchangedItems = items.filter((item) => item.skipped !== true && isUnchangedItem(item))
     const groupSections = []
     for (const group of groups) {
       const list = notSkipped.filter((item) => item.target?.kind === 'new' && item.target.ref === group.ref)
@@ -621,11 +653,26 @@ const createOrganizeRun = ({
         selectedCount: list.filter((item) => item.selected).length,
       })
     }
+    const pendingList = pendingDisplayItems().map(copyItem)
+    const unchangedList = unchangedItems.map(copyItem)
+    const skippedList = items.filter((item) => item.skipped).map(copyItem)
+    const appliedList = items.filter(isAppliedItem)
+    const fromGrouped = appliedList.filter((item) => typeof item.sourceGroupId === 'string' && item.sourceGroupId !== '').length
     return {
       groups: groupSections,
       existing: existingSections,
-      pending: pendingDisplayItems().map(copyItem),
-      skipped: items.filter((item) => item.skipped).map(copyItem),
+      pending: pendingList,
+      unchanged: unchangedList,
+      skipped: skippedList,
+      summary: {
+        newGroups: groupSections.length,
+        moveCount: appliedList.length,
+        fromUngrouped: appliedList.length - fromGrouped,
+        fromGrouped,
+        unchangedCount: unchangedList.length,
+        pendingCount: pendingList.length,
+        skippedCount: skippedList.length,
+      },
       warnings: previewWarnings(),
       empty: plan !== null && (plan.planId === null || items.length === 0),
       logicUsed: logicLabel(),
@@ -670,10 +717,28 @@ const createOrganizeRun = ({
     return items.some(isAppliedItem)
   }
 
+  const filteredCandidateTree = () =>
+    filterCandidateTree(buildCandidateTree([...candidates.values()], candidateGroups), candidateQuery)
+
+  const findNodeInTree = (tree, groupKey) => {
+    if (!tree || typeof groupKey !== 'string' || groupKey === '') return null
+    if (tree.ungrouped?.key === groupKey) return tree.ungrouped
+    const visit = (nodes) => {
+      for (const node of nodes) {
+        if (node.key === groupKey) return node
+        const found = visit(node.children)
+        if (found) return found
+      }
+      return null
+    }
+    return visit(tree.groups ?? [])
+  }
+
   const filteredCandidates = () => {
-    const query = candidateQuery.trim().toLowerCase()
-    return [...candidates.values()].filter(({ title, cwd }) =>
-      !query || title?.toLowerCase().includes(query) || cwd?.toLowerCase().includes(query))
+    const { visibleIds } = filteredCandidateTree()
+    if (visibleIds.length === 0) return []
+    const visibleSet = new Set(visibleIds)
+    return [...candidates.values()].filter((row) => visibleSet.has(row.id))
   }
 
   const buildSnapshot = () => {
@@ -682,8 +747,16 @@ const createOrganizeRun = ({
     const displayError = settlingRejection ? rejection : error ?? rejection
     const current = storeSnapshot()
     const preview = buildPreview()
-    const visibleItems = filteredCandidates()
+    const allCandidates = [...candidates.values()]
+    const filteredTree = usesCandidatePicker ? filteredCandidateTree() : null
+    const visibleSet = filteredTree ? new Set(filteredTree.visibleIds) : null
+    const visibleItems = visibleSet ? allCandidates.filter((row) => visibleSet.has(row.id)) : []
+    const validSelectedIds = [...selectedIds].filter((id) => candidates.has(id))
+    const ungroupedCount = allCandidates.filter((row) => (row.groupId ?? null) === null).length
+    const ungroupedSelectedCount = validSelectedIds.filter((id) => (candidates.get(id)?.groupId ?? null) === null).length
+    const groupedSelectedCount = validSelectedIds.length - ungroupedSelectedCount
     const retryReleaseToken = releaseTokenForSnapshot()
+    const action = stopAction()
     return {
       state,
       open: opened,
@@ -720,6 +793,7 @@ const createOrganizeRun = ({
       canAdjust: canAdjust(),
       localSetup,
       canRegenerate: canRegenerate(),
+      canReconfigure: state === 'ready' && action === 'release' && canPrepare(),
       canDismiss: canDismiss(),
       canDeferPreview: canDeferPreview(),
       canCloseAndKeepRun: canCloseAndKeepRun(),
@@ -727,14 +801,17 @@ const createOrganizeRun = ({
       stopError,
       previewDirty: draftDirty(),
       undoOutcome,
-      stopAction: stopAction(),
+      stopAction: action,
+      runConcurrency,
       model: usesModelPicker ? (runModelSelection ?? modelSelection) : status.model,
       modelSelection: modelSelection === null ? null : { ...modelSelection },
       modelPicker: usesModelPicker ? { state: modelLoad, groups: modelCatalog?.groups ?? [] } : null,
       candidatePicker: usesCandidatePicker ? {
-        state: candidateLoad, items: [...candidates.values()], query: candidateQuery, visibleItems,
-        matchCount: visibleItems.length, selectedCount: selectedIds.size,
-        selectedIds: [...selectedIds].filter((id) => candidates.has(id)), missing: missingCandidates(), batchSize, concurrency,
+        state: candidateLoad, items: allCandidates, groups: candidateGroups.map((group) => ({ ...group })),
+        query: candidateQuery, visibleItems,
+        matchCount: filteredTree.matchCount, selectedCount: selectedIds.size,
+        selectedIds: validSelectedIds, missing: missingCandidates(), batchSize, concurrency,
+        ungroupedCount, ungroupedSelectedCount, groupedSelectedCount,
       } : null,
       counts,
       estimate: estimateValue,
@@ -772,34 +849,52 @@ const createOrganizeRun = ({
   const resetCandidates = () => {
     candidateToken += 1
     candidates = new Map()
+    candidateGroups = []
     selectedIds = new Set()
     candidateQuery = ''
     candidateLoad = 'idle'
     batchSize = QUICK_BATCH_SIZE
     concurrency = ORGANIZE_DEFAULT_CONCURRENCY
+    runConcurrency = null
   }
 
   const refreshCandidates = async () => {
-    if (!usesCandidatePicker || !editable()) return false
+    if (!usesCandidatePicker || !editableForSetup()) return false
+    invalidateConfirm()
     const stamp = profileStamp()
     const profileId = profileIdOf()
     const token = ++candidateToken
     candidateLoad = 'loading'
     publish()
     let result
-    try { result = await api.organizeCandidates(profileId) } catch { /* reported below */ }
+    try { result = await api.organizeCandidates(profileId, { includeGrouped: true }) } catch { /* reported below */ }
     if (!opened || disposed || stamp !== profileStamp() || token !== candidateToken) return false
     if (result?.ok !== true || result.profileId !== profileId || !Array.isArray(result.candidates) ||
         !result.candidates.every((row) => isOrganizeSessionId(row?.id) &&
-          (row.title === null || typeof row.title === 'string') && (row.cwd === null || typeof row.cwd === 'string'))) {
+          (row.title === null || typeof row.title === 'string') &&
+          (row.cwd === null || typeof row.cwd === 'string') &&
+          (row.groupId === undefined || row.groupId === null || typeof row.groupId === 'string')) ||
+        (result.groups !== undefined && !Array.isArray(result.groups))) {
       candidateLoad = 'error'
       publish()
       return false
     }
     candidates = new Map()
-    for (const { id, title, cwd } of result.candidates) {
-      if (!candidates.has(id)) candidates.set(id, { id, title, cwd })
+    for (const row of result.candidates) {
+      if (candidates.has(row.id)) continue
+      const entry = { id: row.id, title: row.title, cwd: row.cwd }
+      if (Object.hasOwn(row, 'groupId')) entry.groupId = row.groupId ?? null
+      candidates.set(row.id, entry)
     }
+    candidateGroups = Array.isArray(result.groups)
+      ? result.groups
+          .filter((group) => group && typeof group.id === 'string' && group.id !== '' && typeof group.name === 'string')
+          .map((group) => ({
+            id: group.id,
+            name: group.name,
+            parentId: typeof group.parentId === 'string' && group.parentId !== '' ? group.parentId : null,
+          }))
+      : []
     candidateLoad = 'ready'
     publish()
     return true
@@ -981,7 +1076,7 @@ const createOrganizeRun = ({
    * (spec §3.8: the group checkbox only toggles selectable rows).
    */
   const itemSelectable = (item) =>
-    item.blocked !== true && !(item.changed === true && item.allowed !== true) && item.target !== null
+    !isUnchangedItem(item) && item.blocked !== true && !(item.changed === true && item.allowed !== true) && item.target !== null
 
   const toEditableItem = (item) => {
     const warnings = Array.isArray(item?.warnings)
@@ -991,7 +1086,9 @@ const createOrganizeRun = ({
     const changed = warnings.some((code) => CHANGED_WARNINGS.has(code))
     const confidence = item?.confidence === 'high' || item?.confidence === 'medium' ? item.confidence : 'low'
     const target = normalizeTarget(item?.target)
-    const selected = blocked || changed ? false : item?.selected === true && target !== null
+    const sourceGroupId = typeof item?.sourceGroupId === 'string' && item.sourceGroupId !== '' ? item.sourceGroupId : null
+    const unchanged = sourceGroupId !== null && target?.kind === 'existing' && target.id === sourceGroupId
+    const selected = unchanged || blocked || changed ? false : item?.selected === true && target !== null
     return {
       sessionId: String(item?.sessionId ?? ''),
       title: typeof item?.title === 'string' ? item.title : '',
@@ -1000,14 +1097,15 @@ const createOrganizeRun = ({
       running: item?.running === true,
       confidence,
       selected,
-      pending: selected ? false : item?.pending === true || confidence === 'low' || blocked || changed,
+      pending: unchanged ? false : (selected ? false : item?.pending === true || confidence === 'low' || blocked || changed),
       skipped: false,
       allowed: false,
       wasSelected: false,
       blocked,
       changed,
-      selectable: !blocked && !changed && target !== null,
+      selectable: !unchanged && !blocked && !changed && target !== null,
       target,
+      sourceGroupId,
       reason: typeof item?.reason === 'string' ? item.reason : '',
       warnings,
     }
@@ -1618,6 +1716,7 @@ const createOrganizeRun = ({
       runToken += 1
       preparingApply = false
       localSetup = false
+      runConcurrency = null
       cancelPrompt = false
       retireApply({ ...previous, planId: previousPlan })
       if (sameRun(observedUnknownApply, previous) && observedUnknownApply !== observed) observedUnknownApply = null
@@ -1687,6 +1786,7 @@ const createOrganizeRun = ({
           applied = []
           skipped = []
           undoOutcome = null
+          runConcurrency = null
           error = null
         }
       }
@@ -1853,10 +1953,17 @@ const createOrganizeRun = ({
     const selectedMode = mode
     const selectedLogic = { ...logic }
     const selection = usesCandidatePicker ? new Set(selectedIds) : null
-    const inputSelection = selection === null ? {} : { selectedIds: [...selection], batchSize, concurrency }
+    const hasGroupedSelection = selection !== null && [...selection].some((id) => (candidates.get(id)?.groupId ?? null) !== null)
+    const inputSelection = selection === null ? {} : {
+      selectedIds: [...selection],
+      batchSize,
+      concurrency,
+      ...(hasGroupedSelection ? { includeGrouped: true } : {}),
+    }
     const selectedModel = usesModelPicker ? modelSelection : status.model
     if (!selectedModel || typeof selectedModel.provider !== 'string' || typeof selectedModel.model !== 'string') return false
     localSetup = true
+    runConcurrency = usesCandidatePicker ? concurrency : null
     stopError = null
     releaseMayClose = false
     undoOutcome = null
@@ -1937,6 +2044,7 @@ const createOrganizeRun = ({
     observeDraftDocument()
     viewOnly = observeOnly
     localSetup = false
+    runConcurrency = null
     undoOutcome = null
     state = hasLifecycle ? 'checking' : 'idle'
     modelCatalog = null
@@ -1997,6 +2105,7 @@ const createOrganizeRun = ({
     pendingConfirm = null
     cancelPrompt = false
     runModelSelection = null
+    runConcurrency = null
     stopError = null
     error = null
     state = 'idle'
@@ -2305,6 +2414,7 @@ const createOrganizeRun = ({
   const replaceModelSelection = (next) => {
     if (modelSelection?.provider === next.provider && modelSelection?.model === next.model &&
       modelSelection?.reasoningEffort === next.reasoningEffort) return true
+    invalidateConfirm()
     modelSelection = next
     runModelSelection = null
     publish()
@@ -2312,7 +2422,7 @@ const createOrganizeRun = ({
   }
 
   const setModel = (provider, model) => {
-    if (!opened || !editable() || modelLoad !== 'ready') return false
+    if (!opened || !editableForSetup() || modelLoad !== 'ready') return false
     const entry = catalogModel({ provider, model })
     if (!entry) return false
     const effort = entry.reasoning?.defaultEffort
@@ -2320,7 +2430,7 @@ const createOrganizeRun = ({
   }
 
   const setReasoningEffort = (effort) => {
-    if (!opened || !editable() || modelLoad !== 'ready' || modelSelection === null) return false
+    if (!opened || !editableForSetup() || modelLoad !== 'ready' || modelSelection === null) return false
     const reasoning = catalogModel(modelSelection)?.reasoning
     if (!reasoning || (effort === '' ? reasoning.defaultEffort !== undefined : !reasoning.efforts.some((row) => row.id === effort))) return false
     const { provider, model } = modelSelection
@@ -2328,18 +2438,21 @@ const createOrganizeRun = ({
   }
 
   const setMode = (next) => {
-    if (!editable()) return false
+    if (!editableForSetup()) return false
     const modeNext = next === 'deep' ? 'deep' : 'quick'
     if (modeNext === mode) return true
+    invalidateConfirm()
     mode = modeNext
     publish()
     return true
   }
 
   const setLogic = (next) => {
-    if (!editable()) return false
+    if (!editableForSetup()) return false
     const preset = ORGANIZE_LOGIC_PRESETS.includes(next?.preset) ? next.preset : ''
     const text = typeof next?.text === 'string' ? next.text.slice(0, 500) : ''
+    if (logic.preset === preset && logic.text === text) return true
+    invalidateConfirm()
     logic = { preset, text }
     writeOrganizeLogic(logic, storage, profileIdOf())
     publish()
@@ -2347,42 +2460,82 @@ const createOrganizeRun = ({
   }
 
   const setConcurrency = (value) => {
-    if (!usesCandidatePicker || !editable() || !Number.isSafeInteger(value) || value < 1 || value > MAX_ORGANIZE_CONCURRENCY) return false
+    if (!usesCandidatePicker || !editableForSetup() || !Number.isSafeInteger(value) || value < 1 || value > MAX_ORGANIZE_CONCURRENCY) return false
+    if (concurrency === value) return true
+    invalidateConfirm()
     concurrency = value
     publish()
     return true
   }
 
   const setBatchSize = (value) => {
-    if (!usesCandidatePicker || !editable() || !Number.isSafeInteger(value) || value < 1 || value > QUICK_BATCH_SIZE) return false
+    if (!usesCandidatePicker || !editableForSetup() || !Number.isSafeInteger(value) || value < 1 || value > QUICK_BATCH_SIZE) return false
+    if (batchSize === value) return true
+    invalidateConfirm()
     batchSize = value
     publish()
     return true
   }
 
   const selectCandidates = (all) => {
-    if (!editable() || !usesCandidatePicker) return false
+    if (!editableForSetup() || !usesCandidatePicker) return false
     if (all === true) {
       if (candidateLoad !== 'ready') return false
       const visible = filteredCandidates()
       if (visible.length === 0) return false
+      if (visible.every(({ id }) => selectedIds.has(id))) return true
+      invalidateConfirm()
       for (const { id } of visible) selectedIds.add(id)
-    } else selectedIds = new Set()
+    } else {
+      if (selectedIds.size === 0) return true
+      invalidateConfirm()
+      selectedIds = new Set()
+    }
+    publish()
+    return true
+  }
+
+  const selectUngrouped = () => {
+    if (!editableForSetup() || !usesCandidatePicker || candidateLoad !== 'ready') return false
+    const ungroupedIds = [...candidates.values()]
+      .filter((row) => (row.groupId ?? null) === null)
+      .map((row) => row.id)
+    if (ungroupedIds.length === 0) return false
+    const next = new Set(ungroupedIds)
+    const same = selectedIds.size === next.size && ungroupedIds.every((id) => selectedIds.has(id))
+    if (same) return true
+    invalidateConfirm()
+    selectedIds = next
+    publish()
+    return true
+  }
+
+  const toggleCandidateGroup = (groupKey) => {
+    if (!editableForSetup() || !usesCandidatePicker || candidateLoad !== 'ready' || typeof groupKey !== 'string' || groupKey === '') return false
+    const node = findNodeInTree(filteredCandidateTree(), groupKey)
+    if (!node || node.descendantIds.length === 0) return false
+    invalidateConfirm()
+    const currentValid = new Set([...selectedIds].filter((selected) => candidates.has(selected)))
+    selectedIds = toggleGroupSelection(node, currentValid)
     publish()
     return true
   }
 
   const setCandidateQuery = (query) => {
-    if (!usesCandidatePicker || !editable() || typeof query !== 'string') return false
+    if (!usesCandidatePicker || !editableForSetup() || typeof query !== 'string') return false
     candidateQuery = query
     publish()
     return true
   }
 
   const toggleCandidate = (id, checked) => {
-    if (!editable() || candidateLoad !== 'ready' || !candidates.has(id)) return false
-    selectedIds = new Set([...selectedIds].filter((selected) => candidates.has(selected)))
-    if (checked) selectedIds.add(id)
+    if (!editableForSetup() || candidateLoad !== 'ready' || !candidates.has(id)) return false
+    const cleaned = new Set([...selectedIds].filter((selected) => candidates.has(selected)))
+    const nextChecked = Boolean(checked)
+    if (cleaned.has(id) === nextChecked && cleaned.size === selectedIds.size) return true
+    invalidateConfirm()
+    selectedIds = cleaned
+    if (nextChecked) selectedIds.add(id)
     else selectedIds.delete(id)
     publish()
     return true
@@ -2415,7 +2568,7 @@ const createOrganizeRun = ({
     }
     if (key.startsWith('existing:')) {
       const id = key.slice(9)
-      return items.filter((item) => item.skipped !== true && item.target?.kind === 'existing' && item.target.id === id)
+      return items.filter((item) => item.skipped !== true && !isUnchangedItem(item) && item.target?.kind === 'existing' && item.target.id === id)
     }
     return []
   }
@@ -2458,9 +2611,16 @@ const createOrganizeRun = ({
       if (name === '') return false
       groups.push({ ref: normalized.ref, name, parentId: normalizeParent(target.parentId), sessionIds: [] })
     }
+    const wasUnchanged = isUnchangedItem(item)
     item.target = normalized
     item.selectable = itemSelectable(item)
-    item.pending = item.selected ? false : item.confidence === 'low'
+    if (isUnchangedItem(item)) {
+      item.selected = false
+      item.pending = false
+    } else {
+      if (wasUnchanged && item.skipped !== true) item.selected = itemSelectable(item)
+      item.pending = item.selected ? false : (item.confidence === 'low' || (wasUnchanged && !item.selectable))
+    }
     previewEdited()
     return true
   }
@@ -2498,6 +2658,10 @@ const createOrganizeRun = ({
       if (item.target?.kind !== 'new' || item.target.ref !== ref) continue
       item.target = normalized
       item.selectable = itemSelectable(item)
+      if (isUnchangedItem(item)) {
+        item.selected = false
+        item.pending = false
+      }
     }
     groups = groups.filter((candidate) => candidate.ref !== ref)
     previewEdited()
@@ -2510,8 +2674,13 @@ const createOrganizeRun = ({
     if (item === null) return false
     if (item.skipped === true) {
       item.skipped = false
-      item.selected = item.wasSelected === true && itemSelectable(item)
-      item.pending = item.selected ? false : item.confidence === 'low'
+      if (isUnchangedItem(item)) {
+        item.selected = false
+        item.pending = false
+      } else {
+        item.selected = item.wasSelected === true && itemSelectable(item)
+        item.pending = item.selected ? false : item.confidence === 'low'
+      }
       item.wasSelected = false
     } else {
       item.wasSelected = item.selected
@@ -2529,7 +2698,7 @@ const createOrganizeRun = ({
     if (item === null || !item.changed || item.blocked || item.skipped) return false
     item.allowed = true
     item.selectable = itemSelectable(item)
-    item.selected = item.target !== null
+    item.selected = itemSelectable(item)
     item.pending = false
     previewEdited()
     return true
@@ -2957,6 +3126,7 @@ const createOrganizeRun = ({
   }
 
   const regenerate = () => stopAction() === 'release' ? requestStop('regenerate') : start()
+  const reconfigure = () => stopAction() === 'release' && canPrepare() ? requestStop('regenerate') : false
 
   // --- lifecycle ------------------------------------------------------------
   const applyEpoch = () => {
@@ -3091,7 +3261,9 @@ const createOrganizeRun = ({
     refreshCandidates,
     setCandidateQuery,
     selectCandidates,
+    selectUngrouped,
     toggleCandidate,
+    toggleCandidateGroup,
     setBatchSize,
     setConcurrency,
     setLogic,
@@ -3105,6 +3277,7 @@ const createOrganizeRun = ({
     checkDocument,
     undo: undoLast,
     regenerate,
+    reconfigure,
     refreshStatus,
     toggleItem,
     toggleGroup,

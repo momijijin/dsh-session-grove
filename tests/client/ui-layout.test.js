@@ -1797,8 +1797,8 @@ test('0.4.0-beta.67 smart organize: preview rows, groups, pending and warning su
 })
 
 test('0.4.0-beta.67 smart organize: modal reuse and RTL alignment are declared additively', () => {
-  assert.match(CSS, /\.dsg-organize-dialog \{\r?\n  width: min\(560px, calc\(100vw - 32px\)\);/)
-  assert.match(dialogHost, /ORGANIZE_DEFAULT_SIZE = Object\.freeze\(\{ width: 560, height: 600 \}\)/)
+  assert.match(CSS, /\.dsg-organize-dialog \{\r?\n  width: min\(920px, calc\(100vw - 32px\)\);/)
+  assert.match(dialogHost, /ORGANIZE_DEFAULT_SIZE = Object\.freeze\(\{ width: 920, height: 700 \}\)/)
   assert.match(dialogHost, /defaultSize = isOrganize \? ORGANIZE_DEFAULT_SIZE : null/)
   assert.match(dialogHost, /renderTitlebar, handles/)
   assert.match(CSS, /\.dsg-dialog-titlebar \{[^}]*cursor: move;/)

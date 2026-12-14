@@ -24,6 +24,10 @@ const draftEdits = (original, items, groups) => ({
   items: items.map(itemEdit).filter((item, index) => editKey(item) !== editKey(original.items[index])),
 })
 
+const isUnchangedItem = (item) =>
+  typeof item?.sourceGroupId === 'string' && item.sourceGroupId !== '' &&
+  item.target?.kind === 'existing' && item.target.id === item.sourceGroupId
+
 const restoreDraft = (original, edits) => {
   const changes = new Map(edits.items.map((item) => [item.sessionId, item]))
   return {
@@ -32,9 +36,15 @@ const restoreDraft = (original, edits) => {
       const change = changes.get(item.sessionId)
       if (!change) return { ...item }
       const next = { ...item, ...change }
-      next.selectable = !next.blocked && (!next.changed || next.allowed) && next.target !== null
-      next.pending = !next.selected && !next.skipped &&
-        (next.confidence === 'low' || !next.selectable)
+      const unchanged = isUnchangedItem(next)
+      next.selectable = !unchanged && !next.blocked && (!next.changed || next.allowed) && next.target !== null
+      if (unchanged) {
+        next.selected = false
+        next.pending = false
+      } else {
+        next.pending = !next.selected && !next.skipped &&
+          (next.confidence === 'low' || !next.selectable)
+      }
       return next
     }),
   }

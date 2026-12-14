@@ -2158,12 +2158,13 @@ test('OrganizeDialog shows Apply as current in model output when the host outcom
   })
   const output = get(unknown, 'panel-output')
   assert.equal(output.props.hidden, false)
+  assert.equal(get(output, 'stages'), undefined)
   for (const step of ['scan', 'model', 'preview']) {
-    assert.equal(get(output, 'stage-' + step).props['data-state'], 'done', step)
+    assert.equal(get(unknown, 'stage-' + step).props['data-state'], 'done', step)
   }
-  assert.equal(get(output, 'stage-apply').props['data-state'], 'active')
-  assert.equal(get(output, 'stages').props['data-stage'], 'apply')
-  assert.equal(get(output, 'stages').props['data-failed'], 'false')
+  assert.equal(get(unknown, 'stage-apply').props['data-state'], 'active')
+  assert.equal(get(unknown, 'stages').props['data-stage'], 'apply')
+  assert.equal(get(unknown, 'stages').props['data-failed'], 'false')
   assert.ok(textOf(unknown).includes('T:organize.apply.unknown'))
   assert.equal(get(unknown, 'preview-editor').props.disabled, true)
   for (const id of ['apply', 'edit', 'later', 'done', 'undo']) assert.equal(get(unknown, id), undefined)
@@ -2773,32 +2774,48 @@ test('OrganizeDialog renders only the selected model’s reasoning options and s
   assert.equal(byTestId(noSelection.tree, 'session-groups-organize-start').props.disabled, true)
 })
 
-test('OrganizeDialog separates the preview and model-output tabs behind a stage bar', async () => {
-  const { tree } = await renderOrganize(
-    organizeSnapshot({
-      state: 'ready',
-      canApply: true,
-      preview: {
-        groups: [{ ref: 'n1', name: 'New One', parentId: null, items: [{ sessionId: 's1', title: 'One' }], selectedCount: 1, singleSession: true }],
-        existing: [],
-        pending: [{ sessionId: 's2', title: 'Two' }],
-        warnings: [],
-        empty: false,
-        logicUsed: 'T:organize.logic.hint',
-        limitHint: false,
-      },
-    }),
-  )
-  const stages = byTestId(tree, 'session-groups-organize-stages')
-  assert.equal(stages.props['data-stage'], 'preview')
+test('OrganizeDialog keeps a single top stage bar, collapsible run details drawer and on-demand group edit tools', async (t) => {
+  const ready = {
+    state: 'ready',
+    canApply: true,
+    preview: {
+      groups: [{ ref: 'n1', name: 'New One', parentId: null, items: [{ sessionId: 's1', title: 'One' }], selectedCount: 1, singleSession: true }],
+      existing: [],
+      pending: [{ sessionId: 's2', title: 'Two' }],
+      warnings: [],
+      empty: false,
+      logicUsed: 'T:organize.logic.hint',
+      limitHint: false,
+    },
+  }
+  const { mount, update } = await organizeClockFixture(t)
+  const tree = mount(ready)
+  const stages = flatten(tree).filter((node) => node.props?.['data-testid'] === 'session-groups-organize-stages')
+  assert.equal(stages.length, 1)
+  assert.equal(stages[0].props['data-stage'], 'preview')
   assert.equal(byTestId(tree, 'session-groups-organize-stage-scan').props['data-state'], 'done')
   assert.equal(byTestId(tree, 'session-groups-organize-stage-preview').props['data-state'], 'active')
-  assert.equal(byTestId(tree, 'session-groups-organize-tab-preview').props['aria-selected'], 'true')
-  assert.ok(byTestId(tree, 'session-groups-organize-panel-preview'))
+  assert.equal(byTestId(tree, 'session-groups-organize-tab-preview'), undefined)
+  assert.equal(byTestId(tree, 'session-groups-organize-panel-preview').props.hidden, false)
+  assert.equal(byTestId(tree, 'session-groups-organize-tab-output').props['aria-expanded'], 'false')
   assert.equal(byTestId(tree, 'session-groups-organize-panel-output').props.hidden, true)
+  assert.equal(byTestId(tree, 'session-groups-organize-group-tools').props.hidden, true)
   const output = byTestId(tree, 'session-groups-organize-output')
   assert.ok(flatten(output).some((node) => node.props?.children === 'New One'))
   assert.ok(flatten(output).some((node) => node.props?.children === '1'))
+
+  // Expanding run details keeps preview panel visible and shows details drawer.
+  byTestId(tree, 'session-groups-organize-tab-output').props.onClick()
+  const withDetails = update(ready)
+  assert.equal(byTestId(withDetails, 'session-groups-organize-tab-output').props['aria-expanded'], 'true')
+  assert.equal(byTestId(withDetails, 'session-groups-organize-panel-output').props.hidden, false)
+  assert.equal(byTestId(withDetails, 'session-groups-organize-panel-preview').props.hidden, false)
+
+  // Clicking group edit expands the mounted group tools without unmounting.
+  byTestId(withDetails, 'session-groups-organize-group-edit').props.onClick()
+  const editing = update(ready)
+  assert.equal(byTestId(editing, 'session-groups-organize-group-edit').props['aria-expanded'], 'true')
+  assert.equal(byTestId(editing, 'session-groups-organize-group-tools').props.hidden, false)
 })
 
 test('OrganizeDialog shows the deep/over-limit confirmation and dispatches confirm/cancel', async () => {

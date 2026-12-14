@@ -11,8 +11,18 @@
 import { createElement, useCallback } from 'react'
 import { effectiveArchived } from '../shared/archive.js'
 import { groupPath } from '../core/tree.js'
+import { renderGlyph } from './icons.js'
 
 const h = createElement
+
+const pathForGroup = (doc, groupId) => {
+  if (!doc || !Array.isArray(doc.groups) || typeof groupId !== 'string' || groupId === '') return null
+  return groupPath(doc, groupId) || doc.groups.find((group) => group?.id === groupId)?.name || groupId
+}
+
+const itemNeedsReview = (item) =>
+  item.confidence === 'low' || item.pending === true || item.changed === true || item.blocked === true ||
+  (Array.isArray(item.warnings) && item.warnings.length > 0)
 
 const CONFIDENCE_KEYS = Object.freeze({
   high: 'organize.preview.confidence.high',
@@ -102,9 +112,11 @@ const ItemWarnings = ({ item, t, handlers }) => {
   return nodes.length === 0 ? null : h('span', { class: 'dsg-organize-item-warnings' }, ...nodes)
 }
 
-const PreviewItem = ({ item, singleSession, targets, t, handlers }) => {
+const PreviewItem = ({ item, singleSession, targets, doc, t, handlers }) => {
   const selectOptions = targets ?? []
   const currentValue = targetValue(item.target)
+  const selectedLabel = selectOptions.find((option) => option.value === currentValue)?.label ?? ''
+  const sourcePath = pathForGroup(doc, item.sourceGroupId)
   return h(
     'div',
     {
@@ -140,6 +152,19 @@ const PreviewItem = ({ item, singleSession, targets, t, handlers }) => {
       h(
         'span',
         { class: 'dsg-organize-item-meta' },
+        sourcePath
+          ? h(
+              'span',
+              {
+                class: 'dsg-organize-source-group',
+                'data-testid': 'session-groups-organize-source-group',
+                title: sourcePath,
+              },
+              t('organize.preview.sourceGroup', { path: sourcePath }),
+              ' ',
+              h('span', { class: 'dsg-organize-flow-arrow', 'aria-hidden': 'true' }, '→'),
+            )
+          : null,
         h('span', { class: 'dsg-organize-confidence', 'data-confidence': item.confidence }, t(CONFIDENCE_KEYS[item.confidence] ?? CONFIDENCE_KEYS.low)),
         h(ItemBadges, { item, t }),
         item.reason ? h('span', { class: 'dsg-organize-reason', title: item.reason }, item.reason) : null,
@@ -155,6 +180,7 @@ const PreviewItem = ({ item, singleSession, targets, t, handlers }) => {
           class: 'dsg-organize-target',
           'aria-label': t('organize.preview.changeTarget'),
           'data-testid': 'session-groups-organize-target',
+          title: selectedLabel || undefined,
           value: currentValue,
           onChange: (event) => handlers?.setTarget?.(item.sessionId, decodeTarget(event.target.value)),
         },
@@ -176,7 +202,20 @@ const PreviewItem = ({ item, singleSession, targets, t, handlers }) => {
   )
 }
 
-const GroupSection = ({ group, kind, targets, parentOptions, mergeOptions, t, handlers }) => {
+const GroupSection = ({
+  group,
+  kind,
+  targets,
+  parentOptions,
+  mergeOptions,
+  doc,
+  t,
+  handlers,
+  collapsed = false,
+  onToggleCollapse,
+  editing = false,
+  onToggleEditGroup,
+}) => {
   // Keep uncommitted typing across other renders. A changed snapshot name
   // can come from a confirmed rename or a restored saved version.
   const syncRenameInput = useCallback((input) => {
@@ -186,6 +225,7 @@ const GroupSection = ({ group, kind, targets, parentOptions, mergeOptions, t, ha
   const selectableItems = group.items.filter((item) => item.selectable === true)
   const allSelected = selectableItems.length > 0 && selectableItems.every((item) => item.selected === true)
   const partiallySelected = !allSelected && selectableItems.some((item) => item.selected === true)
+  const parentPath = kind === 'new' && group.parentId ? pathForGroup(doc, group.parentId) : null
   return h(
     'section',
     {
@@ -196,10 +236,23 @@ const GroupSection = ({ group, kind, targets, parentOptions, mergeOptions, t, ha
       'data-selected': allSelected ? 'true' : 'false',
       'data-partial': partiallySelected ? 'true' : 'false',
       'data-single-session': group.singleSession ? 'true' : 'false',
+      'data-collapsed': collapsed ? 'true' : 'false',
     },
     h(
       'header',
       { class: 'dsg-organize-group-head' },
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'dsg-organize-group-collapse',
+          'data-testid': 'session-groups-organize-group-collapse',
+          'aria-expanded': collapsed ? 'false' : 'true',
+          'aria-label': group.name,
+          onClick: () => onToggleCollapse?.(toggleKey),
+        },
+        renderGlyph(h, collapsed ? 'chevronRight' : 'chevronDown', 12),
+      ),
       h(
         'label',
         { class: 'dsg-organize-check' },
@@ -219,62 +272,93 @@ const GroupSection = ({ group, kind, targets, parentOptions, mergeOptions, t, ha
         { class: 'dsg-organize-group-kind' },
         t(kind === 'new' ? 'organize.preview.newGroup' : 'organize.preview.existingGroup'),
       ),
-      group.singleSession ? h('span', { class: 'dsg-organize-group-single' }, t('organize.preview.singleSession')) : null,
-    ),
-    kind === 'new'
+      parentPath
         ? h(
-            'div',
-            { class: 'dsg-organize-group-tools' },
-            h('label', null, t('organize.preview.rename'), h('input', {
-              class: 'dsg-organize-rename',
-              defaultValue: group.name,
-              ref: syncRenameInput,
-              'aria-label': t('organize.preview.rename'),
-              placeholder: t('organize.preview.rename'),
-              'data-testid': 'session-groups-organize-rename',
-              onBlur: (event) => handlers?.renameGroup?.(group.ref, event.target.value),
-              onKeyDown: (event) => {
-                if (event.key !== 'Enter') return
-                handlers?.renameGroup?.(group.ref, event.target.value)
-              },
-            })),
-            h('label', null, t('organize.preview.parent'), h(
-              'select',
-              {
-                class: 'dsg-organize-parent',
-                'data-testid': 'session-groups-organize-parent',
-                value: group.parentId ?? '',
-                onChange: (event) => handlers?.setParent?.(group.ref, event.target.value === '' ? null : event.target.value),
-              },
-              h('option', { value: '' }, t('dialog.rootDestination')),
-              ...(parentOptions ?? []).map((option) => h('option', { key: option.value, value: option.value }, option.label)),
-            )),
-            h('label', null, t('organize.preview.merge'), h(
-              'select',
-              {
-                class: 'dsg-organize-merge',
-                'data-testid': 'session-groups-organize-merge',
-                value: '',
-                onChange: (event) => {
-                  const target = decodeTarget(event.target.value)
-                  if (target) handlers?.mergeGroup?.(group.ref, target)
-                },
-              },
-              h('option', { value: '' }, '—'),
-              ...(mergeOptions ?? []).map((option) => h('option', { key: option.value, value: option.value }, option.label)),
-            )),
+            'span',
+            {
+              class: 'dsg-organize-group-parent-badge',
+              'data-testid': 'session-groups-organize-group-parent-badge',
+              title: parentPath,
+            },
+            parentPath,
           )
         : null,
-    ...group.items.map((item) =>
-      h(PreviewItem, {
-        key: item.sessionId,
-        item,
-        singleSession: group.singleSession === true,
-        targets,
-        t,
-        handlers,
-      }),
+      group.singleSession ? h('span', { class: 'dsg-organize-group-single' }, t('organize.preview.singleSession')) : null,
+      kind === 'new'
+        ? h(
+            'button',
+            {
+              type: 'button',
+              class: 'dsg-organize-link dsg-organize-group-edit',
+              'data-testid': 'session-groups-organize-group-edit',
+              'aria-expanded': editing ? 'true' : 'false',
+              onClick: () => onToggleEditGroup?.(group.ref),
+            },
+            t(editing ? 'organize.preview.doneEditGroup' : 'organize.preview.editGroup'),
+          )
+        : null,
     ),
+    kind === 'new'
+      ? h(
+          'div',
+          {
+            class: 'dsg-organize-group-tools',
+            'data-testid': 'session-groups-organize-group-tools',
+            hidden: !editing || collapsed,
+          },
+          h('label', null, t('organize.preview.rename'), h('input', {
+            class: 'dsg-organize-rename',
+            defaultValue: group.name,
+            ref: syncRenameInput,
+            'aria-label': t('organize.preview.rename'),
+            placeholder: t('organize.preview.rename'),
+            'data-testid': 'session-groups-organize-rename',
+            onBlur: (event) => handlers?.renameGroup?.(group.ref, event.target.value),
+            onKeyDown: (event) => {
+              if (event.key !== 'Enter') return
+              handlers?.renameGroup?.(group.ref, event.target.value)
+            },
+          })),
+          h('label', null, t('organize.preview.parent'), h(
+            'select',
+            {
+              class: 'dsg-organize-parent',
+              'data-testid': 'session-groups-organize-parent',
+              value: group.parentId ?? '',
+              onChange: (event) => handlers?.setParent?.(group.ref, event.target.value === '' ? null : event.target.value),
+            },
+            h('option', { value: '' }, t('dialog.rootDestination')),
+            ...(parentOptions ?? []).map((option) => h('option', { key: option.value, value: option.value }, option.label)),
+          )),
+          h('label', null, t('organize.preview.merge'), h(
+            'select',
+            {
+              class: 'dsg-organize-merge',
+              'data-testid': 'session-groups-organize-merge',
+              value: '',
+              onChange: (event) => {
+                const target = decodeTarget(event.target.value)
+                if (target) handlers?.mergeGroup?.(group.ref, target)
+              },
+            },
+            h('option', { value: '' }, '—'),
+            ...(mergeOptions ?? []).map((option) => h('option', { key: option.value, value: option.value }, option.label)),
+          )),
+        )
+      : null,
+    ...(collapsed
+      ? []
+      : group.items.map((item) =>
+          h(PreviewItem, {
+            key: item.sessionId,
+            item,
+            singleSession: group.singleSession === true,
+            targets,
+            doc,
+            t,
+            handlers,
+          }),
+        )),
   )
 }
 
@@ -283,20 +367,43 @@ const GroupSection = ({ group, kind, targets, parentOptions, mergeOptions, t, ha
  * carries the editing callbacks (`toggleItem`, `toggleGroup`, `setTarget`,
  * `renameGroup`, `setParent`, `mergeGroup`, `skipItem`, `allowChanged`).
  */
-const OrganizePreview = ({ store, t, snapshot, handlers }) => {
-  const preview = snapshot?.preview ?? { groups: [], existing: [], pending: [], warnings: [], empty: false }
+const OrganizePreview = ({
+  store,
+  t,
+  snapshot,
+  handlers,
+  filter = 'all',
+  collapsedGroups = {},
+  onToggleCollapse,
+  editingGroups = {},
+  onToggleEditGroup,
+  unchangedOpen = false,
+  onToggleUnchanged,
+}) => {
+  const preview = snapshot?.preview ?? { groups: [], existing: [], pending: [], unchanged: [], skipped: [], warnings: [], empty: false }
+  const doc = store?.doc
+  const previewGroups = Array.isArray(preview.groups) ? preview.groups : []
+  const previewExisting = Array.isArray(preview.existing) ? preview.existing : []
+  const previewPending = Array.isArray(preview.pending) ? preview.pending : []
+  const previewUnchanged = Array.isArray(preview.unchanged) ? preview.unchanged : []
+  const previewSkipped = Array.isArray(preview.skipped) ? preview.skipped : []
+  const previewWarnings = Array.isArray(preview.warnings) ? preview.warnings : []
   const targets = targetOptions(store, preview, t)
   const existingGroups = (() => {
-    const doc = store?.doc
     if (!doc || !Array.isArray(doc.groups)) return []
     return doc.groups
       .filter((group) => group && typeof group.id === 'string' && !effectiveArchived(doc, group.id))
       .map((group) => ({ value: group.id, label: groupPath(doc, group.id) || group.name }))
   })()
   const mergeOptions = [
-    ...preview.groups.map((group) => ({ value: `new:${group.ref}`, label: group.name })),
+    ...previewGroups.map((group) => ({ value: `new:${group.ref}`, label: group.name })),
     ...targets.filter((option) => option.value.startsWith('existing:')),
   ]
+  const filterItems = (list) => {
+    if (filter === 'changes') return list.filter((item) => item.selected === true)
+    if (filter === 'needs-review') return list.filter(itemNeedsReview)
+    return list
+  }
   const nodes = []
   if (preview.empty) {
     nodes.push(
@@ -307,53 +414,103 @@ const OrganizePreview = ({ store, t, snapshot, handlers }) => {
       ),
     )
   }
-  for (const group of preview.groups) {
+  for (const group of previewGroups) {
+    const visibleItems = filter === 'all' ? group.items : filterItems(group.items)
+    if (filter !== 'all' && visibleItems.length === 0) continue
+    const sectionKey = `new:${group.ref}`
     nodes.push(
       h(GroupSection, {
         key: `new-${group.ref}`,
-        group,
+        group: visibleItems === group.items ? group : { ...group, items: visibleItems },
         kind: 'new',
         targets,
         parentOptions: existingGroups,
         mergeOptions,
+        doc,
         t,
         handlers,
+        collapsed: collapsedGroups[sectionKey] === true,
+        onToggleCollapse,
+        editing: editingGroups[group.ref] === true,
+        onToggleEditGroup,
       }),
     )
   }
-  for (const group of preview.existing) {
+  for (const group of previewExisting) {
+    const visibleItems = filter === 'all' ? group.items : filterItems(group.items)
+    if (filter !== 'all' && visibleItems.length === 0) continue
+    const sectionKey = `existing:${group.id}`
     nodes.push(
       h(GroupSection, {
         key: `existing-${group.id}`,
-        group,
+        group: visibleItems === group.items ? group : { ...group, items: visibleItems },
         kind: 'existing',
         targets,
+        doc,
         t,
         handlers,
+        collapsed: collapsedGroups[sectionKey] === true,
+        onToggleCollapse,
       }),
     )
   }
-  if (preview.pending.length > 0) {
+  if ((filter === 'all' || filter === 'needs-review') && previewPending.length > 0) {
     nodes.push(
       h(
         'section',
         {
+          key: 'pending',
           class: 'dsg-organize-pending',
           'data-testid': 'session-groups-organize-pending',
         },
         h('header', { class: 'dsg-organize-group-head' }, h('span', { class: 'dsg-organize-group-name' }, t('organize.preview.pending'))),
-        ...preview.pending.map((item) =>
-          h(PreviewItem, { key: `pending-${item.sessionId}`, item, singleSession: false, targets, t, handlers }),
+        ...previewPending.map((item) =>
+          h(PreviewItem, { key: `pending-${item.sessionId}`, item, singleSession: false, targets, doc, t, handlers }),
         ),
       ),
     )
   }
-  if (preview.skipped?.length > 0) {
+  if (filter === 'all' && previewUnchanged.length > 0) {
+    nodes.push(
+      h(
+        'section',
+        {
+          key: 'unchanged',
+          class: 'dsg-organize-group dsg-organize-unchanged',
+          'data-testid': 'session-groups-organize-unchanged',
+          'data-expanded': unchangedOpen ? 'true' : 'false',
+        },
+        h(
+          'header',
+          { class: 'dsg-organize-group-head' },
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'dsg-organize-unchanged-toggle',
+              'data-testid': 'session-groups-organize-unchanged-toggle',
+              'aria-expanded': unchangedOpen ? 'true' : 'false',
+              onClick: () => onToggleUnchanged?.(),
+            },
+            renderGlyph(h, unchangedOpen ? 'chevronDown' : 'chevronRight', 12),
+            h('span', { class: 'dsg-organize-group-name' }, t('organize.preview.unchanged')),
+            h('span', { class: 'dsg-organize-tree-badge' }, String(previewUnchanged.length)),
+          ),
+        ),
+        ...(unchangedOpen
+          ? previewUnchanged.map((item) =>
+              h(PreviewItem, { key: `unchanged-${item.sessionId}`, item, singleSession: false, targets, doc, t, handlers }),
+            )
+          : []),
+      ),
+    )
+  }
+  if (filter === 'all' && previewSkipped.length > 0) {
     nodes.push(
       h('section', { key: 'skipped', class: 'dsg-organize-group', 'data-testid': 'session-groups-organize-skipped' },
         h('header', { class: 'dsg-organize-group-head' },
           h('span', { class: 'dsg-organize-group-name' }, t('organize.preview.skipped'))),
-        ...preview.skipped.map((item) => h('div', {
+        ...previewSkipped.map((item) => h('div', {
           key: item.sessionId, class: 'dsg-organize-item', 'data-session-id': item.sessionId,
         },
           h('span', { class: 'dsg-organize-item-text', dir: 'auto' }, item.title || item.sessionId),
@@ -365,7 +522,7 @@ const OrganizePreview = ({ store, t, snapshot, handlers }) => {
       ),
     )
   }
-  const warnings = preview.warnings.filter(({ key }) => key !== 'organize.warning.revision')
+  const warnings = previewWarnings.filter(({ key }) => key !== 'organize.warning.revision')
   if (warnings.length > 0) {
     nodes.push(
       h('div', { key: 'warnings', class: 'dsg-organize-warnings', role: 'note', 'data-testid': 'session-groups-organize-warnings' },

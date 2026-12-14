@@ -634,8 +634,18 @@ test('mode and logic are editable only before a run and logic is remembered per 
   assert.deepEqual(second.run.getSnapshot().logic, { preset: '', text: '' })
 
   assert.equal(await harness.run.start(), true)
-  assert.equal(harness.run.setMode('quick'), false)
-  assert.equal(harness.run.setLogic({ preset: '', text: '' }), false)
+  assert.equal(harness.run.getSnapshot().state, 'confirming')
+  const releasesBefore = harness.lock.calls.releases
+  assert.equal(harness.run.setMode('quick'), true)
+  assert.equal(harness.run.getSnapshot().state, 'idle')
+  assert.equal(harness.run.getSnapshot().confirm, null)
+  assert.equal(harness.run.getSnapshot().mode, 'quick')
+  assert.equal(harness.lock.calls.releases, releasesBefore + 1)
+  assert.equal(harness.run.setLogic({ preset: '', text: '' }), true)
+  assert.equal(await harness.run.start(), true)
+  assert.equal(await harness.run.confirm(), true)
+  assert.equal(harness.run.setMode('deep'), false)
+  assert.equal(harness.run.setLogic({ preset: 'topic', text: 'late' }), false)
 })
 
 // ---------------------------------------------------------------------------
@@ -737,10 +747,17 @@ test('organize pins the selected model and effort through estimate and confirmat
   const selected = { provider: 'other', model: 'planner', reasoningEffort: 'max' }
   assert.equal(await estimateForConfirmation(harness), true)
   assert.deepEqual(harness.api.calls.find((call) => call.name === 'estimate').payload.modelSelection, selected)
-  assert.equal(harness.run.setModel('first', 'basic'), false)
+  const releasesBefore = harness.lock.calls.releases
+  assert.equal(harness.run.setModel('first', 'basic'), true)
+  assert.equal(harness.run.getSnapshot().state, 'idle')
+  assert.equal(harness.run.getSnapshot().confirm, null)
+  assert.equal(harness.lock.calls.releases, releasesBefore + 1)
+  assert.equal(harness.run.setModel('other', 'planner'), true)
+  assert.equal(harness.run.setReasoningEffort('max'), true)
+  assert.equal(await estimateForConfirmation(harness), true)
   await harness.run.confirm()
   const payload = harness.api.calls.find((call) => call.name === 'start').payload
-  assert.deepEqual(payload, { profileId: 'default', runId: 'orgRun-1', hostEpoch: 'host-fixture', ticket: 'admission-secret', confirmDeep: true, allowOverLimit: false })
+  assert.deepEqual(payload, { profileId: 'default', runId: 'orgRun-2', hostEpoch: 'host-fixture', ticket: 'admission-secret', confirmDeep: true, allowOverLimit: false })
   assert.deepEqual(harness.run.getSnapshot().model, selected)
 })
 

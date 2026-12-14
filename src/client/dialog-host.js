@@ -32,7 +32,7 @@ import {
 
 const h = createElement
 const dispatch = (action, payload) => rt()?.store.dispatch(action, payload)
-const ORGANIZE_DEFAULT_SIZE = Object.freeze({ width: 560, height: 600 })
+const ORGANIZE_DEFAULT_SIZE = Object.freeze({ width: 920, height: 700 })
 const dialogViewport = () => [globalThis.innerWidth, globalThis.innerHeight]
 const focusableSelector =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'

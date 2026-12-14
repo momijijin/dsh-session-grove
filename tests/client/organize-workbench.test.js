@@ -1,0 +1,770 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { register } from 'node:module'
+import { createApi, ORGANIZE_PROTOCOL } from '../../src/client/api.js'
+import { CSS } from '../../src/client/css.js'
+import { restoreDraft } from '../../src/client/organize-draft.js'
+import { createOrganizeRun } from '../../src/client/organize-run.js'
+import { UNGROUPED_NODE_KEY } from '../../src/core/organize-tree.js'
+
+register(new URL('../support/react-loader.mjs', import.meta.url))
+
+const NOW = new Date(2026, 11, 14, 12, 0, 0).getTime()
+
+const memoryStorage = () => {
+  const map = new Map()
+  return {
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => { map.set(key, String(value)) },
+    removeItem: (key) => { map.delete(key) },
+  }
+}
+
+const flatten = (node, out = []) => {
+  if (Array.isArray(node)) {
+    for (const child of node) flatten(child, out)
+  } else if (node && typeof node === 'object') {
+    if (node.type) out.push(node)
+    if (node.props && 'children' in node.props) flatten(node.props.children, out)
+  }
+  return out
+}
+
+const expand = (node) => {
+  if (Array.isArray(node)) return node.map(expand)
+  if (!node || typeof node !== 'object') return node
+  if (typeof node.type === 'function') return expand(node.type(node.props))
+  if (!node.type) return node
+  return { ...node, props: { ...node.props, children: expand(node.props?.children) } }
+}
+
+const byTestId = (tree, id) => flatten(tree).find((node) => node.props?.['data-testid'] === id)
+const allByTestId = (tree, id) => flatten(tree).filter((node) => node.props?.['data-testid'] === id)
+const textOf = (node) => {
+  if (node == null || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  if (typeof node === 'object') return textOf(node.props?.children)
+  return ''
+}
+
+const makeWorkbenchHarness = ({
+  previewItems,
+  previewGroups,
+  docGroups,
+} = {}) => {
+  const storage = memoryStorage()
+  storage.setItem('dsh-session-grove.organize.onboarded.v1.default', '1')
+  const groups = docGroups ?? [
+    { id: 'g-work', name: 'Work', parentId: null, sessionIds: [] },
+    { id: 'g-fe', name: 'Frontend', parentId: 'g-work', sessionIds: ['s-fe1'] },
+    { id: 'g-be', name: 'Backend', parentId: 'g-work', sessionIds: ['s-be1', 's-be2'] },
+  ]
+  const doc = { version: 1, revision: 5, groups, ungrouped: ['s-u1', 's-u2'] }
+  const store = {
+    getSnapshot: () => ({ doc, revision: 5, docState: 'ready', profileId: 'default', profileEpoch: 0, optimistic: false }),
+    subscribe: () => () => {},
+    dispatch: () => {},
+  }
+  const calls = []
+  let activeRun = null
+  let previewPayload = null
+  const lockState = { held: true, mine: true, other: false, releases: 0 }
+  const lock = {
+    getSnapshot: () => ({ held: lockState.held, mine: lockState.mine, other: lockState.other }),
+    ownsEditor: () => lockState.mine,
+    acquire: async () => { lockState.held = true; lockState.mine = true; return true },
+    release: () => { lockState.releases += 1; lockState.held = false; lockState.mine = false },
+    setPhase: () => {},
+    subscribe: () => () => {},
+    dispose: () => {},
+  }
+  const api = {
+    async organizeStatus() {
+      return {
+        ok: true,
+        enabled: true,
+        available: true,
+        reason: null,
+        model: { provider: 'prov', model: 'model' },
+        counts: { eligibleTotal: 5, candidates: 5, empty: 0, unverified: 0, groups: 3, running: 0 },
+      }
+    },
+    async organizeModels() {
+      return {
+        ok: true,
+        catalog: {
+          groups: [{
+            id: 'prov',
+            name: 'Prov',
+            models: [
+              { id: 'model', name: 'Model', reasoning: { defaultEffort: 'low', efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] } },
+              { id: 'alt', name: 'Alt' },
+            ],
+          }],
+        },
+        selection: { provider: 'prov', model: 'model', reasoningEffort: 'low' },
+      }
+    },
+    async organizeCandidates(profileId, options) {
+      calls.push({ name: 'candidates', profileId, options })
+      return {
+        ok: true,
+        profileId,
+        candidates: [
+          { id: 's-u1', title: 'Ungrouped Alpha', cwd: '/w/u1', groupId: null },
+          { id: 's-u2', title: 'Ungrouped Beta', cwd: '/w/u2', groupId: null },
+          { id: 's-fe1', title: 'UI Button', cwd: '/w/fe', groupId: 'g-fe' },
+          { id: 's-be1', title: 'Auth API', cwd: '/w/be', groupId: 'g-be' },
+          { id: 's-be2', title: 'Queue Worker', cwd: '/w/be', groupId: 'g-be' },
+        ],
+        groups: [
+          { id: 'g-work', name: 'Work', parentId: null },
+          { id: 'g-fe', name: 'Frontend', parentId: 'g-work' },
+          { id: 'g-be', name: 'Backend', parentId: 'g-work' },
+        ],
+      }
+    },
+    async organizeEstimate(payload) {
+      calls.push({ name: 'estimate', payload })
+      return {
+        ok: true,
+        protocol: ORGANIZE_PROTOCOL,
+        estimate: { calls: 1, inputTokens: 300, outputTokens: 120, totalTokens: 420, timeMs: 4000 },
+        counts: { eligibleTotal: 5, candidates: payload.selectedIds?.length ?? 5, empty: 0, unverified: 0, groups: 3 },
+        admission: { token: `tok-${payload.runId}`, hostEpoch: 'ep-1', expiresAt: NOW + 60_000 },
+      }
+    },
+    async organizeStart(payload) {
+      calls.push({ name: 'start', payload })
+      const baseItems = previewItems ?? [
+        { sessionId: 's-u1', title: 'Ungrouped Alpha', updatedAt: NOW - 1000, current: false, running: false, confidence: 'high', selected: true, pending: false, target: { kind: 'new', ref: 'n1' }, warnings: [] },
+        { sessionId: 's-fe1', title: 'UI Button', updatedAt: NOW - 2000, current: false, running: false, confidence: 'high', selected: true, pending: false, target: { kind: 'existing', id: 'g-be' }, sourceGroupId: 'g-fe', warnings: [] },
+        { sessionId: 's-be1', title: 'Auth API', updatedAt: NOW - 3000, current: false, running: false, confidence: 'high', selected: false, pending: false, target: { kind: 'existing', id: 'g-be' }, sourceGroupId: 'g-be', warnings: [] },
+        { sessionId: 's-be2', title: 'Queue Worker', updatedAt: NOW - 4000, current: false, running: false, confidence: 'medium', selected: false, pending: false, target: { kind: 'existing', id: 'g-be' }, sourceGroupId: 'g-be', warnings: [] },
+      ]
+      const baseGroups = previewGroups ?? [{ ref: 'n1', name: 'Docs', parentId: 'g-work' }]
+      activeRun = {
+        profileId: payload.profileId,
+        runId: payload.runId,
+        hostEpoch: 'ep-1',
+        planId: 'plan-1',
+        seq: 2,
+        state: 'ready',
+        stage: 'preview',
+        updatedAt: NOW,
+        expiresAt: null,
+        draftRevision: 0,
+        applyRevision: 0,
+        progress: { total: 4, processed: 4, succeeded: 4, skipped: 0, retrying: 0, counts: { candidates: 4 } },
+        usage: { calls: 1, inputTokens: 300, outputTokens: 120, totalTokens: 420, completeness: 'reported' },
+        error: null,
+      }
+      previewPayload = {
+        ok: true,
+        status: 200,
+        protocol: ORGANIZE_PROTOCOL,
+        runId: payload.runId,
+        run: activeRun,
+        planId: 'plan-1',
+        snapshot: { profileId: payload.profileId, docRevision: 5, capturedAt: NOW, mode: 'quick', logic: { preset: '', custom: false } },
+        items: baseItems,
+        groups: baseGroups,
+        estimate: { calls: 1, inputTokens: 300, outputTokens: 120, totalTokens: 420, timeMs: 4000 },
+        usage: activeRun.usage,
+        warnings: [],
+        draftRevision: 0,
+        applyRevision: 0,
+        edits: { groups: null, items: [] },
+        editable: true,
+      }
+      return {
+        ok: true,
+        status: 202,
+        protocol: ORGANIZE_PROTOCOL,
+        run: {
+          profileId: payload.profileId,
+          runId: payload.runId,
+          hostEpoch: 'ep-1',
+          seq: 1,
+          state: 'running',
+          stage: 'quick',
+          updatedAt: NOW,
+          expiresAt: null,
+          progress: { total: 4, processed: 0, succeeded: 0, skipped: 0, retrying: 0, counts: { candidates: 4 } },
+          usage: null,
+          error: null,
+        },
+      }
+    },
+    async organizeRunStatus() {
+      return { ok: true, status: 200, protocol: ORGANIZE_PROTOCOL, run: activeRun }
+    },
+    async organizeRunResult() {
+      if (!previewPayload) return { ok: false, code: 'organize-run-not-found', status: 404 }
+      return previewPayload
+    },
+    async organizeDraft({ draftRevision, edits }) {
+      calls.push({ name: 'draft', draftRevision, edits })
+      return { ok: true, status: 200, draftRevision: draftRevision + 1, edits }
+    },
+    async organizeStop({ action }) {
+      calls.push({ name: 'stop', action })
+      const closed = { ...activeRun, seq: activeRun.seq + 1, state: 'closed', error: null }
+      activeRun = closed
+      return { ok: true, status: 200, protocol: ORGANIZE_PROTOCOL, run: closed }
+    },
+  }
+  const run = createOrganizeRun({
+    api,
+    store,
+    storage,
+    lock,
+    now: () => NOW,
+    flush: async () => {},
+    getSessions: () => ({
+      byId: {
+        's-u1': { updatedAt: NOW - 1000, blank: false },
+        's-u2': { updatedAt: NOW - 1000, blank: false },
+        's-fe1': { updatedAt: NOW - 2000, blank: false },
+        's-be1': { updatedAt: NOW - 3000, blank: false },
+        's-be2': { updatedAt: NOW - 4000, blank: false },
+      },
+    }),
+    autoProbe: false,
+  })
+  return { run, store, calls, lockState, setActiveRun: (r) => { activeRun = r } }
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 25))
+
+test('api.organizeCandidates, organizeEstimate and validPreviewItem support includeGrouped, groups and sourceGroupId', async () => {
+  const requests = []
+  const api = createApi({
+    baseURI: 'http://localhost/',
+    fetchImpl: async (url, init) => {
+      requests.push({ url, body: init?.body ? JSON.parse(init.body) : null })
+      const parsed = new URL(url)
+      if (parsed.pathname.endsWith('/organize/status')) {
+        if (parsed.searchParams.get('includeGrouped') === '1') {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            json: async () => ({
+              ok: true,
+              profileId: 'default',
+              candidates: [{ id: 's-1', title: 'A', cwd: '/w', groupId: 'g-1' }],
+              groups: [{ id: 'g-1', name: 'Work', parentId: null }],
+            }),
+          }
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            ok: true,
+            profileId: 'default',
+            candidates: [{ id: 's-0', title: 'U', cwd: null }],
+          }),
+        }
+      }
+      if (parsed.pathname.endsWith('/organize/estimate')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            ok: true,
+            protocol: ORGANIZE_PROTOCOL,
+            admission: { token: 't1', hostEpoch: 'e1', expiresAt: NOW + 1000 },
+            estimate: { calls: 1, inputTokens: 10, outputTokens: 5, totalTokens: 15, timeMs: 1000 },
+            counts: { eligibleTotal: 1, candidates: 1, empty: 0, unverified: 0, groups: 1 },
+          }),
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({
+          ok: true,
+          protocol: ORGANIZE_PROTOCOL,
+          runId: 'r1',
+          planId: 'p1',
+          run: {
+            profileId: 'default', runId: 'r1', hostEpoch: 'e1', planId: 'p1', seq: 1,
+            state: 'ready', stage: 'preview', updatedAt: NOW, expiresAt: null,
+            draftRevision: 0, applyRevision: 0,
+            progress: { total: 1, processed: 1, succeeded: 1, skipped: 0, retrying: 0, counts: {} },
+            usage: null, error: null,
+          },
+          snapshot: { profileId: 'default', docRevision: 1, capturedAt: NOW, mode: 'quick', logic: { preset: '', custom: false } },
+          items: [{
+            sessionId: 's-1', title: 'A', updatedAt: NOW, current: false, running: false,
+            confidence: 'high', selected: false, pending: false, target: { kind: 'existing', id: 'g-1' },
+            sourceGroupId: 'g-1', warnings: [],
+          }],
+          groups: [],
+          estimate: { calls: 1, inputTokens: 10, outputTokens: 5, totalTokens: 15, timeMs: 1000 },
+          usage: null,
+          warnings: [],
+          draftRevision: 0,
+          applyRevision: 0,
+          edits: { groups: null, items: [] },
+          editable: true,
+        }),
+      }
+    },
+  })
+
+  const plain = await api.organizeCandidates('default')
+  assert.equal(plain.ok, true)
+  assert.equal(requests[0].url.includes('includeGrouped'), false)
+
+  const grouped = await api.organizeCandidates('default', { includeGrouped: true })
+  assert.equal(grouped.ok, true)
+  assert.equal(requests[1].url.includes('includeGrouped=1'), true)
+  assert.equal(grouped.groups.length, 1)
+  assert.equal(grouped.candidates[0].groupId, 'g-1')
+
+  await api.organizeEstimate({
+    profileId: 'default', mode: 'quick', logic: { preset: '', text: '' }, runId: 'r1',
+    modelSelection: { provider: 'p', model: 'm' },
+  })
+  await api.organizeEstimate({
+    profileId: 'default', mode: 'quick', logic: { preset: '', text: '' }, runId: 'r2',
+    modelSelection: { provider: 'p', model: 'm' }, includeGrouped: true,
+  })
+  assert.equal(Object.hasOwn(requests[2].body, 'includeGrouped'), false)
+  assert.equal(requests[3].body.includeGrouped, true)
+
+  const result = await api.organizeRunResult({ profileId: 'default', runId: 'r1' })
+  assert.equal(result.ok, true)
+  assert.equal(result.items[0].sourceGroupId, 'g-1')
+})
+
+test('restoreDraft keeps unchanged items non-selectable and non-pending while preserving legacy drafts', () => {
+  const original = {
+    groups: [{ ref: 'n1', name: 'New', parentId: null }],
+    items: [
+      {
+        sessionId: 's-keep', title: 'Stay', confidence: 'high', selected: false, pending: false,
+        skipped: false, wasSelected: false, allowed: false, blocked: false, changed: false,
+        selectable: false, target: { kind: 'existing', id: 'g-1' }, sourceGroupId: 'g-1',
+      },
+      {
+        sessionId: 's-legacy', title: 'Legacy', confidence: 'low', selected: false, pending: true,
+        skipped: false, wasSelected: false, allowed: false, blocked: false, changed: false,
+        selectable: true, target: { kind: 'new', ref: 'n1' },
+      },
+    ],
+  }
+  const restored = restoreDraft(original, {
+    groups: null,
+    items: [
+      { sessionId: 's-keep', target: { kind: 'existing', id: 'g-1' }, selected: false, skipped: false, wasSelected: false, allowed: false },
+      { sessionId: 's-legacy', target: { kind: 'new', ref: 'n1' }, selected: true, skipped: false, wasSelected: false, allowed: false },
+    ],
+  })
+  assert.equal(restored.items[0].selectable, false)
+  assert.equal(restored.items[0].selected, false)
+  assert.equal(restored.items[0].pending, false, 'unchanged item must never be coerced into pending=true')
+  assert.equal(restored.items[1].selectable, true)
+  assert.equal(restored.items[1].selected, true)
+  assert.equal(restored.items[1].pending, false)
+})
+
+test('controller cascading tree, unified group-name search, includeGrouped flag and inline confirm auto-invalidation', async (t) => {
+  const { run, calls, lockState } = makeWorkbenchHarness()
+  t.after(() => run.dispose())
+
+  await run.refreshStatus()
+  assert.equal(run.open(), true)
+  await settle()
+  if (run.getSnapshot().firstUse) assert.equal(run.ackFirstUse(), true)
+
+  const candCall = calls.find((c) => c.name === 'candidates')
+  assert.deepEqual(candCall.options, { includeGrouped: true })
+  let snap = run.getSnapshot()
+  assert.equal(snap.candidatePicker.selectedCount, 0)
+  assert.equal(snap.candidatePicker.groups.length, 3)
+  assert.equal(snap.candidatePicker.ungroupedCount, 2)
+  assert.equal(snap.candidatePicker.ungroupedSelectedCount, 0)
+  assert.equal(snap.candidatePicker.groupedSelectedCount, 0)
+
+  // Cascading select on parent group g-work selects all 3 descendants
+  assert.equal(run.toggleCandidateGroup('g-work'), true)
+  snap = run.getSnapshot()
+  assert.deepEqual(snap.candidatePicker.selectedIds.sort(), ['s-be1', 's-be2', 's-fe1'])
+  assert.equal(snap.candidatePicker.groupedSelectedCount, 3)
+  assert.equal(snap.candidatePicker.ungroupedSelectedCount, 0)
+
+  // Uncheck single leaf s-fe1 -> partial, then toggle g-work again -> all 3 selected
+  assert.equal(run.toggleCandidate('s-fe1', false), true)
+  assert.deepEqual(run.getSnapshot().candidatePicker.selectedIds.sort(), ['s-be1', 's-be2'])
+  assert.equal(run.toggleCandidateGroup('g-work'), true)
+  assert.deepEqual(run.getSnapshot().candidatePicker.selectedIds.sort(), ['s-be1', 's-be2', 's-fe1'])
+
+  // Unified search by group name "Backend" -> visibleItems, matchCount & selectCandidates(true) agree
+  assert.equal(run.selectCandidates(false), true)
+  assert.equal(run.setCandidateQuery('Backend'), true)
+  snap = run.getSnapshot()
+  assert.equal(snap.candidatePicker.matchCount, 2)
+  assert.deepEqual(snap.candidatePicker.visibleItems.map((i) => i.id).sort(), ['s-be1', 's-be2'])
+  assert.equal(run.selectCandidates(true), true)
+  assert.deepEqual(run.getSnapshot().candidatePicker.selectedIds.sort(), ['s-be1', 's-be2'])
+
+  // Clear search, select only ungrouped -> estimate omits includeGrouped
+  assert.equal(run.setCandidateQuery(''), true)
+  assert.equal(run.selectUngrouped(), true)
+  assert.deepEqual(run.getSnapshot().candidatePicker.selectedIds.sort(), ['s-u1', 's-u2'])
+  assert.equal(await run.start(), true)
+  assert.equal(run.getSnapshot().state, 'confirming')
+  const firstEst = calls.filter((c) => c.name === 'estimate').at(-1)
+  assert.equal(Object.hasOwn(firstEst.payload, 'includeGrouped'), false)
+
+  // Query filter during confirming does NOT invalidate confirm or release lock
+  const releasesAtConfirm = lockState.releases
+  assert.equal(run.setCandidateQuery('UI'), true)
+  assert.equal(run.getSnapshot().state, 'confirming')
+  assert.equal(lockState.releases, releasesAtConfirm)
+
+  // No-op setter during confirming does NOT invalidate
+  assert.equal(run.setMode('quick'), true)
+  assert.equal(run.getSnapshot().state, 'confirming')
+  assert.equal(lockState.releases, releasesAtConfirm)
+
+  // Foreign lock blocks setup changes during confirming
+  lockState.other = true
+  assert.equal(run.setMode('deep'), false)
+  assert.equal(run.getSnapshot().state, 'confirming')
+  lockState.other = false
+
+  // Toggling grouped candidate during confirming invalidates, releases lock, returns to idle, and blocks stale confirm
+  assert.equal(run.setCandidateQuery(''), true)
+  assert.equal(run.toggleCandidateGroup('g-fe'), true)
+  assert.equal(run.getSnapshot().state, 'idle')
+  assert.equal(run.getSnapshot().confirm, null)
+  assert.equal(lockState.releases, releasesAtConfirm + 1)
+  assert.equal(await run.confirm(), false)
+
+  // Re-estimate with grouped selection -> sends includeGrouped: true and records runConcurrency
+  assert.equal(run.setConcurrency(4), true)
+  assert.equal(await run.start(), true)
+  const secondEst = calls.filter((c) => c.name === 'estimate').at(-1)
+  assert.equal(secondEst.payload.includeGrouped, true)
+  assert.equal(secondEst.payload.concurrency, 4)
+  assert.equal(run.getSnapshot().runConcurrency, 4)
+})
+
+test('controller enforces all four isUnchangedItem guards, preview.summary and reconfigure flow', async (t) => {
+  const { run } = makeWorkbenchHarness()
+  t.after(() => run.dispose())
+
+  await run.refreshStatus()
+  assert.equal(run.open(), true)
+  await settle()
+  if (run.getSnapshot().firstUse) assert.equal(run.ackFirstUse(), true)
+  assert.equal(run.selectCandidates(true), true)
+  assert.equal(run.setLogic({ preset: 'topic', text: 'Keep setup' }), true)
+  assert.equal(await run.start(), true)
+  assert.equal(await run.confirm(), true)
+  await settle()
+
+  let snap = run.getSnapshot()
+  assert.equal(snap.state, 'ready')
+  assert.equal(snap.canReconfigure, true)
+
+  // Guard 4: s-be1 and s-be2 target their own sourceGroupId g-be while s-fe1 moves INTO g-be.
+  // s-be1 and s-be2 MUST appear ONLY in preview.unchanged, NEVER duplicated in preview.existing[g-be] or preview.pending.
+  assert.deepEqual(snap.preview.existing.map((g) => g.id), ['g-be'])
+  assert.deepEqual(snap.preview.existing[0].items.map((i) => i.sessionId), ['s-fe1'])
+  assert.deepEqual(snap.preview.unchanged.map((i) => i.sessionId).sort(), ['s-be1', 's-be2'])
+  assert.deepEqual(snap.preview.pending, [])
+  assert.deepEqual(snap.preview.summary, {
+    newGroups: 1,
+    moveCount: 2,
+    fromUngrouped: 1,
+    fromGrouped: 1,
+    unchangedCount: 2,
+    pendingCount: 0,
+    skippedCount: 0,
+  })
+  assert.equal(snap.preview.existing[0].items[0].sourceGroupId, 'g-fe')
+
+  // Guard 2a: moving an unchanged normal item (s-be1) to g-fe selects it and moves it to active existing
+  assert.equal(run.setTarget('s-be1', { kind: 'existing', id: 'g-fe' }), true)
+  snap = run.getSnapshot()
+  assert.deepEqual(snap.preview.unchanged.map((i) => i.sessionId), ['s-be2'])
+  assert.ok(snap.preview.existing.some((g) => g.id === 'g-fe' && g.items.some((i) => i.sessionId === 's-be1' && i.selected)))
+
+  // Guard 2b: moving s-be1 back to its own sourceGroupId g-be resets selected/pending/selectable
+  assert.equal(run.setTarget('s-be1', { kind: 'existing', id: 'g-be' }), true)
+  snap = run.getSnapshot()
+  const restoredUnchanged = snap.preview.unchanged.find((i) => i.sessionId === 's-be1')
+  assert.equal(restoredUnchanged.selected, false)
+  assert.equal(restoredUnchanged.pending, false)
+  assert.equal(restoredUnchanged.selectable, false)
+
+  // Guard 3: skipping and restoring an unchanged item keeps pending=false, selected=false
+  assert.equal(run.skipItem('s-be1'), true)
+  assert.equal(run.getSnapshot().preview.skipped.some((i) => i.sessionId === 's-be1'), true)
+  assert.equal(run.skipItem('s-be1'), true)
+  const unskipped = run.getSnapshot().preview.unchanged.find((i) => i.sessionId === 's-be1')
+  assert.equal(unskipped.selected, false)
+  assert.equal(unskipped.pending, false)
+
+  // Guard 2c: mergeGroup into a session's own sourceGroupId clears selected/pending
+  assert.equal(run.setTarget('s-be1', { kind: 'new', ref: 'n1' }), true)
+  assert.equal(run.mergeGroup('n1', { kind: 'existing', id: 'g-be' }), true)
+  const mergedBack = run.getSnapshot().preview.unchanged.find((i) => i.sessionId === 's-be1')
+  assert.equal(mergedBack.selected, false)
+  assert.equal(mergedBack.pending, false)
+  assert.equal(mergedBack.selectable, false)
+
+  // Reconfigure uses release flow and preserves previous setup (logic & selectedIds)
+  assert.equal(run.reconfigure(), true)
+  snap = run.getSnapshot()
+  assert.equal(snap.cancelPrompt, 'release')
+  assert.equal(await run.confirmCancel(snap.cancelPromptToken), true)
+  snap = run.getSnapshot()
+  assert.equal(snap.state, 'idle')
+  assert.deepEqual(snap.logic, { preset: 'topic', text: 'Keep setup' })
+  assert.equal(snap.candidatePicker.selectedCount, 5)
+})
+
+test('restoreDraft respects changed lock when reassigning an unchanged item away from its sourceGroupId', () => {
+  const original = {
+    groups: [],
+    items: [
+      {
+        sessionId: 's-changed', title: 'Changed', confidence: 'medium', selected: false, pending: false,
+        skipped: false, wasSelected: false, allowed: false, blocked: false, changed: true,
+        selectable: false, target: { kind: 'existing', id: 'g-be' }, sourceGroupId: 'g-be',
+      },
+    ],
+  }
+  // Moved to g-fe while still unallowed -> stays non-selectable, selected=false, pending=true
+  const movedLocked = restoreDraft(original, {
+    groups: null,
+    items: [{ sessionId: 's-changed', target: { kind: 'existing', id: 'g-fe' }, selected: false, skipped: false, wasSelected: false, allowed: false }],
+  })
+  assert.equal(movedLocked.items[0].selectable, false)
+  assert.equal(movedLocked.items[0].selected, false)
+  assert.equal(movedLocked.items[0].pending, true)
+
+  // Allowed while still unchanged -> still non-selectable, selected=false, pending=false
+  const allowedUnchanged = restoreDraft(original, {
+    groups: null,
+    items: [{ sessionId: 's-changed', target: { kind: 'existing', id: 'g-be' }, selected: false, skipped: false, wasSelected: false, allowed: true }],
+  })
+  assert.equal(allowedUnchanged.items[0].selectable, false)
+  assert.equal(allowedUnchanged.items[0].selected, false)
+  assert.equal(allowedUnchanged.items[0].pending, false)
+})
+
+test('OrganizeDialog renders cascading tree, inline confirm, determinate progress, explicit stop, preview filters, unchanged section, reconfigure and done StageBar', async () => {
+  const { OrganizeDialog } = await import('../../src/client/organize-dialog.js')
+  const { OrganizePreview } = await import('../../src/client/organize-preview.js')
+  const t = (key, params) => params ? `T:${key}:${JSON.stringify(params)}` : `T:${key}`
+  const calls = []
+  const makeController = (snapshot) => ({
+    subscribe: () => () => {},
+    getSnapshot: () => snapshot,
+    selectUngrouped: () => calls.push('selectUngrouped'),
+    toggleCandidateGroup: (key) => calls.push(['toggleGroup', key]),
+    requestDismiss: () => calls.push('requestDismiss'),
+    reconfigure: () => calls.push('reconfigure'),
+  })
+
+  const baseSnapshot = {
+    state: 'idle',
+    open: true,
+    firstUse: false,
+    editable: true,
+    mode: 'quick',
+    logic: { preset: '', text: '' },
+    entry: { disabled: false, key: null, params: null },
+    model: { provider: 'prov', model: 'model' },
+    modelSelection: { provider: 'prov', model: 'model' },
+    modelPicker: { state: 'ready', groups: [{ id: 'prov', name: 'Prov', models: [{ id: 'model', name: 'Model' }] }] },
+    candidatePicker: {
+      state: 'ready',
+      items: [
+        { id: 's-u1', title: 'Loose', cwd: '/u', groupId: null },
+        { id: 's-g1', title: 'Task 1', cwd: '/g', groupId: 'g-1' },
+        { id: 's-g2', title: 'Task 2', cwd: '/g', groupId: 'g-1' },
+      ],
+      groups: [{ id: 'g-1', name: 'Project', parentId: null }],
+      query: '',
+      visibleItems: [
+        { id: 's-u1', title: 'Loose', cwd: '/u', groupId: null },
+        { id: 's-g1', title: 'Task 1', cwd: '/g', groupId: 'g-1' },
+        { id: 's-g2', title: 'Task 2', cwd: '/g', groupId: 'g-1' },
+      ],
+      matchCount: 3,
+      selectedCount: 1,
+      selectedIds: ['s-g1'],
+      ungroupedCount: 1,
+      ungroupedSelectedCount: 0,
+      groupedSelectedCount: 1,
+      missing: false,
+      batchSize: 16,
+      concurrency: 3,
+    },
+    counts: null,
+    estimate: null,
+    usage: null,
+    overLimit: false,
+    confirm: null,
+    plan: null,
+    preview: { groups: [], existing: [], pending: [], unchanged: [], skipped: [], warnings: [], empty: false, logicUsed: '', limitHint: false },
+    applied: [],
+    skipped: [],
+    error: null,
+    undo: { available: false, reason: null },
+    cancelPrompt: false,
+    cancelPromptToken: null,
+    canCloseAndKeepRun: false,
+    canReconfigure: false,
+    runConcurrency: null,
+    canApply: false,
+    canStart: true,
+    canDismiss: true,
+    selectedCount: 0,
+  }
+
+  // Stage 1: Workbench with tri-state tree & 3-row textarea
+  const idleTree = expand(OrganizeDialog({ controller: makeController(baseSnapshot), t }))
+  assert.ok(byTestId(idleTree, 'session-groups-organize-workbench'))
+  assert.equal(byTestId(idleTree, 'session-groups-organize-logic-text').type, 'textarea')
+  assert.equal(byTestId(idleTree, 'session-groups-organize-logic-text').props.rows, 3)
+  assert.ok(textOf(byTestId(idleTree, 'session-groups-organize-candidates-count')).includes('organize.candidates.breakdown'))
+  const groupChecks = allByTestId(idleTree, 'session-groups-organize-tree-group-check')
+  const ungroupedCheck = groupChecks.find((c) => c.props['data-group-key'] === UNGROUPED_NODE_KEY)
+  const projectCheck = groupChecks.find((c) => c.props['data-group-key'] === 'g-1')
+  assert.equal(ungroupedCheck.props['aria-checked'], 'false')
+  assert.equal(projectCheck.props['aria-checked'], 'mixed')
+  projectCheck.props.onChange()
+  byTestId(idleTree, 'session-groups-organize-candidates-ungrouped').props.onClick()
+  assert.deepEqual(calls, [['toggleGroup', 'g-1'], 'selectUngrouped'])
+
+  // Stage 1 estimating: workbench fieldset disabled + inline progress card with scan stage
+  const estTree = expand(OrganizeDialog({ controller: makeController({ ...baseSnapshot, state: 'estimating', startedAt: NOW - 1000 }), t }))
+  assert.equal(byTestId(estTree, 'session-groups-organize-setup').props.disabled, true)
+  assert.equal(byTestId(estTree, 'session-groups-organize-progress').props['data-stage'], 'scan')
+
+  // Stage 1 confirming: inline confirm bar + enabled workbench + no start button
+  const confTree = expand(OrganizeDialog({
+    controller: makeController({
+      ...baseSnapshot,
+      state: 'confirming',
+      canConfirm: true,
+      confirm: { deep: false, overLimit: false, selectedCount: 1, candidateCount: 1 },
+      estimate: { calls: 1, inputTokens: 100, outputTokens: 50, totalTokens: 150, timeMs: 2000 },
+    }),
+    t,
+  }))
+  assert.equal(byTestId(confTree, 'session-groups-organize-setup').props.disabled, false)
+  assert.ok(byTestId(confTree, 'session-groups-organize-confirm-bar'))
+  assert.equal(byTestId(confTree, 'session-groups-organize-start'), undefined)
+
+  // Stage 2 running: determinate progressbar + run pills + explicit Stop organizing button
+  calls.length = 0
+  const runTree = expand(OrganizeDialog({
+    controller: makeController({
+      ...baseSnapshot,
+      state: 'running',
+      connection: 'connected',
+      stopAction: 'cancel',
+      runConcurrency: 4,
+      run: {
+        state: 'running',
+        stage: 'quick',
+        progress: { total: 4, processed: 2, succeeded: 2, skipped: 0, retrying: 0, counts: {} },
+      },
+    }),
+    t,
+  }))
+  const bar = byTestId(runTree, 'session-groups-organize-progressbar')
+  assert.equal(bar.props.role, 'progressbar')
+  assert.equal(bar.props['data-percent'], 50)
+  assert.ok(textOf(byTestId(runTree, 'session-groups-organize-run-pills')).includes('organize.run.concurrency:{"n":4}'))
+  const stopBtn = byTestId(runTree, 'session-groups-organize-stop')
+  assert.ok(stopBtn)
+  stopBtn.props.onClick()
+  assert.deepEqual(calls, ['requestDismiss'])
+
+  // Stage 3 ready: Reconfigure button shown when canReconfigure && !canRegenerate
+  calls.length = 0
+  const readyTree = expand(OrganizeDialog({
+    controller: makeController({
+      ...baseSnapshot,
+      state: 'ready',
+      canReconfigure: true,
+      canRegenerate: false,
+      canApply: true,
+      canDeferPreview: true,
+    }),
+    t,
+  }))
+  const reconfBtn = byTestId(readyTree, 'session-groups-organize-reconfigure')
+  assert.ok(reconfBtn)
+  reconfBtn.props.onClick()
+  assert.deepEqual(calls, ['reconfigure'])
+  assert.equal(byTestId(readyTree, 'session-groups-organize-tab-preview'), undefined)
+  assert.ok(byTestId(readyTree, 'session-groups-organize-preview-toolbar'))
+
+  // Stage 3 preview component: source group path, parent badge, filter, and collapsible unchanged section
+  const doc = {
+    groups: [
+      { id: 'g-work', name: 'Work', parentId: null, sessionIds: [] },
+      { id: 'g-fe', name: 'Frontend', parentId: 'g-work', sessionIds: ['s-fe1'] },
+      { id: 'g-be', name: 'Backend', parentId: 'g-work', sessionIds: ['s-be1'] },
+    ],
+  }
+  const previewSnap = {
+    preview: {
+      groups: [{
+        ref: 'n1', name: 'New Docs', parentId: 'g-work', singleSession: false, selectedCount: 1,
+        items: [{ sessionId: 's-fe1', title: 'UI', confidence: 'high', selected: true, pending: false, selectable: true, target: { kind: 'new', ref: 'n1' }, sourceGroupId: 'g-fe', warnings: [] }],
+      }],
+      existing: [],
+      pending: [{ sessionId: 's-low', title: 'Uncertain', confidence: 'low', selected: false, pending: true, selectable: true, target: null, sourceGroupId: null, warnings: [] }],
+      unchanged: [{ sessionId: 's-be1', title: 'Stay API', confidence: 'high', selected: false, pending: false, selectable: false, target: { kind: 'existing', id: 'g-be' }, sourceGroupId: 'g-be', warnings: [] }],
+      skipped: [],
+      warnings: [],
+      empty: false,
+    },
+  }
+  const prevCollapsed = expand(OrganizePreview({ store: { doc }, t, snapshot: previewSnap, handlers: {}, unchangedOpen: false }))
+  assert.equal(textOf(byTestId(prevCollapsed, 'session-groups-organize-group-parent-badge')), 'Work')
+  assert.ok(textOf(byTestId(prevCollapsed, 'session-groups-organize-source-group')).includes('Work / Frontend'))
+  assert.equal(byTestId(prevCollapsed, 'session-groups-organize-unchanged').props['data-expanded'], 'false')
+  assert.equal(allByTestId(prevCollapsed, 'session-groups-organize-item').some((n) => n.props['data-session-id'] === 's-be1'), false)
+
+  const prevExpanded = expand(OrganizePreview({ store: { doc }, t, snapshot: previewSnap, handlers: {}, unchangedOpen: true }))
+  assert.equal(allByTestId(prevExpanded, 'session-groups-organize-item').some((n) => n.props['data-session-id'] === 's-be1'), true)
+
+  const prevChanges = expand(OrganizePreview({ store: { doc }, t, snapshot: previewSnap, handlers: {}, filter: 'changes' }))
+  assert.equal(byTestId(prevChanges, 'session-groups-organize-pending'), undefined)
+  assert.equal(byTestId(prevChanges, 'session-groups-organize-unchanged'), undefined)
+
+  // Stage 4 done: StageBar marks all 4 steps done
+  const doneTree = expand(OrganizeDialog({
+    controller: makeController({ ...baseSnapshot, state: 'done', applied: [{ sessionId: 's-1', groupId: 'g-1', title: 'T' }] }),
+    t,
+  }))
+  assert.equal(byTestId(doneTree, 'session-groups-organize-stages').props['data-stage'], 'done')
+  for (const step of ['scan', 'model', 'preview', 'apply']) {
+    assert.equal(byTestId(doneTree, `session-groups-organize-stage-${step}`).props['data-state'], 'done', step)
+  }
+
+  // CSS contracts for workbench, hidden tools, thin scrollbars, and RTL arrows
+  assert.match(CSS, /@container \(min-width: 680px\)/)
+  assert.match(CSS, /\.dsg-organize-group-tools\[hidden\] \{ display: none; \}/)
+  assert.match(CSS, /\.dsg-organize-dialog \.dsg-organize-content,/)
+  assert.match(CSS, /\.dsg-organize-backdrop\[dir="rtl"\] \.dsg-organize-flow-arrow/)
+})

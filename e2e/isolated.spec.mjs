@@ -2433,7 +2433,7 @@ try {
       if (!hit) throw new Error('organizer control failed hit testing: ' + await locator.getAttribute('data-testid'))
     }
     const initial = await dialog.boundingBox()
-    if (initial.width !== 560 || initial.height !== 600) throw new Error('unexpected organizer first rect ' + JSON.stringify(initial))
+    if (initial.width !== 920 || initial.height !== 700) throw new Error('unexpected organizer first rect ' + JSON.stringify(initial))
     const drag = async (locator, dx, dy) => {
       const box = await locator.boundingBox()
       const x = box.x + box.width / 2

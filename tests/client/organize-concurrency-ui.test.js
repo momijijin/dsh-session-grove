@@ -82,11 +82,12 @@ const makeRunHarness = () => {
       return { ok: false, code: 'organize-run-not-found', status: 404 }
     },
   }
+  let lockReleases = 0
   const lock = {
     getSnapshot: () => ({ held: true, mine: true, other: false }),
     ownsEditor: () => true,
     acquire: async () => true,
-    release: () => {},
+    release: () => { lockReleases += 1 },
     setPhase: () => {},
     subscribe: () => () => {},
     dispose: () => {},
@@ -101,7 +102,7 @@ const makeRunHarness = () => {
     getSessions: () => ({ byId: { 's-1': { updatedAt: NOW - 1000, blank: false }, 's-2': { updatedAt: NOW - 2000, blank: false } } }),
     autoProbe: false,
   })
-  return { run, store, calls }
+  return { run, store, calls, getLockReleases: () => lockReleases }
 }
 
 const flatten = (node, out = []) => {
@@ -123,7 +124,7 @@ const expand = (node) => {
 }
 
 test('organize-run defaults concurrency to 3, validates setConcurrency, forwards to estimate, preserves on adjust, resets on epoch', async (t) => {
-  const { run, calls } = makeRunHarness()
+  const { run, calls, getLockReleases } = makeRunHarness()
   t.after(() => run.dispose())
 
   await run.refreshStatus()
@@ -156,14 +157,21 @@ test('organize-run defaults concurrency to 3, validates setConcurrency, forwards
   assert.equal(estimateCall.payload.concurrency, 5)
   assert.deepEqual(estimateCall.payload.selectedIds, ['s-1', 's-2'])
 
-  // Non-editable confirming state rejects setConcurrency.
-  assert.equal(run.setConcurrency(7), false)
-  assert.equal(run.getSnapshot().candidatePicker.concurrency, 5)
+  // Confirming state accepts setConcurrency, invalidates the old estimate, releases the lock, and returns to idle.
+  const releasesBefore = getLockReleases()
+  assert.equal(run.setConcurrency(7), true)
+  assert.equal(run.getSnapshot().state, 'idle')
+  assert.equal(run.getSnapshot().confirm, null)
+  assert.equal(run.getSnapshot().candidatePicker.concurrency, 7)
+  assert.equal(getLockReleases(), releasesBefore + 1)
 
-  // adjust() keeps concurrency=5.
+  // Re-estimate with concurrency=7 and verify adjust() preserves it.
+  assert.equal(await run.start(), true)
+  assert.equal(run.getSnapshot().state, 'confirming')
+  assert.equal(calls.filter((entry) => entry.name === 'estimate').at(-1).payload.concurrency, 7)
   assert.equal(run.adjust(), true)
   assert.equal(run.getSnapshot().state, 'idle')
-  assert.equal(run.getSnapshot().candidatePicker.concurrency, 5)
+  assert.equal(run.getSnapshot().candidatePicker.concurrency, 7)
 
   // applyEpoch() calls resetCandidates() and resets concurrency to 3.
   run.applyEpoch()
