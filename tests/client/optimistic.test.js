@@ -316,28 +316,65 @@ test('optimistic: failure rolls back to the last confirmed doc/revision and repo
   assert.deepEqual(toasts, [{ kind: 'error', message: 'toast.dropFailed' }])
 })
 
-test('optimistic: conflict also rolls back to the last confirmed state with the conflict toast', async () => {
+test('optimistic: 409 conflict with server doc adopts confirmed doc/revision and raises conflict toast', async () => {
   const base = seedDoc()
   const store = makeStore(base, 5)
   const commit = controlledCommit()
   const toasts = []
+  const errors = []
   const queue = createOptimisticQueue({
     store,
     commit: commit.commit,
     notify: (toast) => toasts.push(toast),
     t: (key) => key,
+    onError: (error, result) => errors.push({ error, result }),
   })
   const next = assignSession(base, 's3', base.groups[0].id, 0)
   const task = queue.commitOptimistic(next)
   await waitFor(() => commit.calls.length === 1, 'optimistic request')
 
   const serverDoc = seedDoc()
-  commit.calls[0].resolve({ ok: false, code: 'conflict', doc: serverDoc, revision: 12 })
+  const reply = { ok: false, code: 'conflict', doc: serverDoc, revision: 12 }
+  commit.calls[0].resolve(reply)
   await assert.rejects(task, (error) => error.reported === true && error.code === 'conflict')
-  assert.equal(store.getSnapshot().doc, base, 'conflict reverts to the last confirmed doc')
-  assert.equal(store.getSnapshot().revision, 5)
+  assert.equal(store.getSnapshot().doc, serverDoc, 'conflict adopts server-confirmed doc')
+  assert.equal(store.getSnapshot().lastConfirmed, serverDoc, 'lastConfirmed advances to server doc')
+  assert.equal(store.getSnapshot().revision, 12, 'revision advances to server revision')
+  assert.equal(store.getSnapshot().optimistic, false)
   assert.equal(store.getSnapshot().banner.code, 'conflict')
   assert.deepEqual(toasts, [{ kind: 'error', message: 'banner.conflict' }])
+  assert.equal(errors.length, 1)
+  assert.equal(errors[0].result, reply)
+})
+
+test('optimistic: 409 conflict without server doc rolls back to last confirmed state and fires onError', async () => {
+  const base = seedDoc()
+  const store = makeStore(base, 5)
+  const commit = controlledCommit()
+  const toasts = []
+  const errors = []
+  const queue = createOptimisticQueue({
+    store,
+    commit: commit.commit,
+    notify: (toast) => toasts.push(toast),
+    t: (key) => key,
+    onError: (error, result) => errors.push({ error, result }),
+  })
+  const next = assignSession(base, 's3', base.groups[0].id, 0)
+  const task = queue.commitOptimistic(next)
+  await waitFor(() => commit.calls.length === 1, 'optimistic request')
+
+  const reply = { ok: false, code: 'conflict' }
+  commit.calls[0].resolve(reply)
+  await assert.rejects(task, (error) => error.reported === true && error.code === 'conflict')
+  assert.equal(store.getSnapshot().doc, base, 'conflict without doc reverts to last confirmed doc')
+  assert.equal(store.getSnapshot().revision, 5)
+  assert.equal(store.getSnapshot().optimistic, false)
+  assert.equal(store.getSnapshot().banner.code, 'conflict')
+  assert.deepEqual(toasts, [{ kind: 'error', message: 'banner.conflict' }])
+  assert.equal(errors.length, 1)
+  assert.equal(errors[0].error.code, 'conflict')
+  assert.equal(errors[0].result, reply)
 })
 
 test('optimistic: strict commit flushes pending writes and resolves against the latest doc/revision', async () => {

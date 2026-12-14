@@ -7965,3 +7965,62 @@ test('R3 Apply settlement shows a new editor claim error after a previous reject
   assert.deepEqual(h.posts.map(({ path }) => path), [organizePaths.apply])
   assert.equal(h.calls.commit, 0)
 })
+
+test('degraded single-window organize lock under blocked storage completes full organize flow', async () => {
+  const blockedStorage = {
+    getItem: () => { throw new Error('storage-blocked') },
+    setItem: () => { throw new Error('storage-blocked') },
+    removeItem: () => { throw new Error('storage-blocked') },
+  }
+  const lock = createOrganizeLock({
+    storage: blockedStorage,
+    now: () => NOW,
+    wait: async () => {},
+    random: () => 0,
+    uuid: (prefix) => `${prefix}-degraded`,
+    setIntervalImpl: () => ({ unref: () => {} }),
+    clearIntervalImpl: () => {},
+    windowRef: {},
+    documentRef: {},
+  })
+  const harness = createHarness({ storage: blockedStorage, lock })
+  await openAndRefresh(harness)
+  assert.equal(harness.run.getSnapshot().firstUse, true)
+  assert.equal(harness.run.ackFirstUse(), true)
+  assert.equal(await estimateForConfirmation(harness), true)
+  assert.equal(lock.ownsEditor(), true)
+  assert.equal(await harness.run.confirm(), true)
+  await settleRun()
+  assert.equal(harness.run.getSnapshot().state, 'ready')
+  assert.equal(harness.run.getSnapshot().canEdit, true)
+  assert.equal(harness.run.getSnapshot().canApply, true)
+  assert.equal(await harness.run.apply(), true)
+  await settleRun()
+  assert.equal(harness.run.getSnapshot().state, 'done')
+  harness.run.dispose()
+})
+
+test('closed idle organize controller skips unnecessary publish on store changes but reacts to profile epoch changes', async () => {
+  const harness = createHarness()
+  await harness.run.refreshStatus()
+  let publishCount = 0
+  const unsubscribe = harness.run.subscribe(() => {
+    publishCount += 1
+  })
+  assert.equal(harness.run.getSnapshot().open, false)
+  assert.equal(harness.run.getSnapshot().state, 'idle')
+  assert.equal(harness.run.getSnapshot().run, null)
+
+  // Normal document mutations while the organize dialog is closed & idle must not trigger publish().
+  const nextDoc = { ...baseDoc(), revision: 6 }
+  harness.store.dispatch('doc', { doc: nextDoc, revision: 6 })
+  harness.store.dispatch('optimistic-doc', { doc: { ...nextDoc, groups: [] } })
+  harness.store.dispatch('optimistic-rollback', { code: null })
+  assert.equal(publishCount, 0, 'closed idle controller must skip publish on ordinary store changes')
+
+  // Switching profiles changes profileEpoch and MUST still trigger applyEpoch() -> publish().
+  harness.store.dispatch('load-success', { doc: { ...baseDoc(), revision: 1 }, revision: 1, profileId: 'work-2' })
+  assert.ok(publishCount >= 1, 'profile epoch change still triggers applyEpoch and publish')
+  unsubscribe()
+  harness.run.dispose()
+})

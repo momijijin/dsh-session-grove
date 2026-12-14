@@ -28,6 +28,16 @@ const useViewStore = () => {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
+const useLocaleRevision = () => {
+  const store = rt()?.store
+  const subscribe = useCallback(
+    (listener) => (typeof store?.subscribe === 'function' ? store.subscribe(listener) : () => {}),
+    [store],
+  )
+  const getSnapshot = useCallback(() => store?.getSnapshot?.()?.localeRevision ?? 0, [store])
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
 const classNames = (...values) => values.filter(Boolean).join(' ')
 
 /**
@@ -294,7 +304,7 @@ const EmptyDropBox = ({ label, active = false, testId = 'session-groups-empty', 
 // ---------------------------------------------------------------------------
 
 export {
-  useViewStore, classNames, usePerfCommit, dispatch, toast, GROUP_DROP_NOOP, IconButton, TextButton,
+  useViewStore, useLocaleRevision, classNames, usePerfCommit, dispatch, toast, GROUP_DROP_NOOP, IconButton, TextButton,
   StatusSpinner, StatusDot, SessionStatusCell, sessionTime, menuKeyHandler,
   DropPlaceholder, EmptyDropBox, SESSION_PLACEHOLDER_HEIGHT, GROUP_PLACEHOLDER_HEIGHT,
 }

@@ -99,6 +99,8 @@ const initialSnapshot = (storage) => ({
   saving: false,
 })
 
+const MAX_SUBSCRIBER_ERROR_WARNINGS = 3
+
 /**
  * Create the view store.
  * @param {{ storage?: Storage | null }} [options]
@@ -111,6 +113,7 @@ const initialSnapshot = (storage) => ({
  */
 export const createStore = ({ storage = safeStorage() } = {}) => {
   let snapshot = initialSnapshot(storage)
+  let subscriberErrorWarnings = 0
   const listeners = new Set()
 
   const getSnapshot = () => snapshot
@@ -135,8 +138,16 @@ export const createStore = ({ storage = safeStorage() } = {}) => {
     for (const listener of [...listeners]) {
       try {
         listener()
-      } catch {
+      } catch (error) {
         /* a broken subscriber must not take down the view */
+        if (subscriberErrorWarnings < MAX_SUBSCRIBER_ERROR_WARNINGS) {
+          subscriberErrorWarnings += 1
+          try {
+            globalThis.console?.warn?.('[dsh-session-grove] store subscriber error', error)
+          } catch {
+            /* console unavailable */
+          }
+        }
       }
     }
     return snapshot

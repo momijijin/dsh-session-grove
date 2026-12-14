@@ -235,3 +235,87 @@ test('a dismissed hint installs no dot and no bubble', () => {
   assert.ok(byTestId(doc, 'session-groups-workspace-toggle'))
   controller.dispose()
 })
+
+test('workspace toggle rebinds ResizeObserver when official header mounts late or is replaced', () => {
+  const observed = []
+  const unobserved = []
+  class FakeResizeObserver {
+    constructor(callback) {
+      this.callback = callback
+    }
+    observe(target) {
+      observed.push(target)
+    }
+    unobserve(target) {
+      unobserved.push(target)
+    }
+    disconnect() {}
+  }
+
+  const { doc } = makeDocument()
+  // Start with no header mounted yet.
+  doc.body.children = []
+  doc.defaultView.ResizeObserver = FakeResizeObserver
+
+  const controller = installWorkspaceToggle({ doc, label: 'Switch to groups', hint: null })
+  assert.equal(observed.length, 0)
+  const button = byTestId(doc, 'session-groups-workspace-toggle')
+  assert.equal(button.getAttribute('data-visible'), 'false')
+
+  // Header mounts late.
+  const header1 = doc.createElement('div')
+  header1.className = 'sectionHeader'
+  const actions1 = doc.createElement('div')
+  actions1.className = 'headerActions'
+  actions1.rect = { left: 400, top: 20, right: 428, bottom: 48, width: 28, height: 28 }
+  header1.appendChild(actions1)
+  doc.body.appendChild(header1)
+  controller.update()
+  assert.deepEqual(observed, [header1])
+  assert.equal(button.getAttribute('data-visible'), 'true')
+
+  // Header is replaced with a new DOM element.
+  header1.remove()
+  const header2 = doc.createElement('div')
+  header2.className = 'sectionHeader'
+  const actions2 = doc.createElement('div')
+  actions2.className = 'headerActions'
+  actions2.rect = { left: 320, top: 20, right: 348, bottom: 48, width: 28, height: 28 }
+  header2.appendChild(actions2)
+  doc.body.appendChild(header2)
+  controller.update()
+  assert.deepEqual(unobserved, [header1])
+  assert.deepEqual(observed, [header1, header2])
+  controller.dispose()
+})
+
+test('workspace toggle positions at rect.right + 4 in RTL, sets hint dir/max-width, and uses currentHint on click', () => {
+  const { doc } = makeDocument()
+  const root = doc.createElement('html')
+  root.setAttribute('dir', 'rtl')
+  doc.documentElement = root
+
+  const dismissed = []
+  const controller = installWorkspaceToggle({
+    doc,
+    label: 'Switch to groups',
+    hint,
+    onToggle: () => {},
+    onHintDismiss: () => dismissed.push('dismiss'),
+  })
+
+  const button = byTestId(doc, 'session-groups-workspace-toggle')
+  // actions.rect.right is 428 -> RTL positions toggle at 428 + 4 = 432px.
+  assert.equal(button.style.left, '432px')
+
+  const hintEl = byTestId(doc, 'session-groups-workspace-entry-hint')
+  assert.equal(hintEl.getAttribute('dir'), 'rtl')
+  const styleEl = doc.querySelector('style[data-dsg-workspace-toggle-style]')
+  assert.match(styleEl.textContent, /max-width:calc\(100vw - 16px\)/)
+
+  // Updating currentHint to null via setCopy means clicking the button no longer fires onHintDismiss.
+  controller.setCopy({ hint: null })
+  button.click()
+  assert.deepEqual(dismissed, [])
+  controller.dispose()
+})

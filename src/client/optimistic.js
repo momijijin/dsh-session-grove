@@ -146,9 +146,15 @@ export const createOptimisticQueue = ({ store, commit, notify = () => {}, t = (k
     const code = result?.code ?? error?.code ?? 'commit-failed'
     const failure = withResultDetail(asReported(error, code), result)
     trace('queue.rollback', { code, conflict: code === 'conflict' || code === 'profile-changed' })
-    // Restore the last confirmed doc/revision: optimistic dispatches never
-    // changed the revision, so the confirmed revision is still in the store.
-    store.dispatch('optimistic-rollback', { code })
+    if (code === 'conflict' && result?.doc != null && typeof result?.revision === 'number') {
+      // Adopt the server-confirmed doc and revision so the view catches up
+      // identically to `commitStrict` instead of sticking on a stale base.
+      store.dispatch('commit-conflict', { doc: result.doc, revision: result.revision })
+    } else {
+      // Restore the last confirmed doc/revision: optimistic dispatches never
+      // changed the revision, so the confirmed revision is still in the store.
+      store.dispatch('optimistic-rollback', { code })
+    }
     if (code === 'archive-frozen') {
       // 0.4.0-beta.62 §6.4: never generalize a frozen-subtree rejection to
       // `toast.dropFailed`; the host reason picks the precise copy. The write is
@@ -157,7 +163,7 @@ export const createOptimisticQueue = ({ store, commit, notify = () => {}, t = (k
       notify({ kind: 'error', message: t(key) })
     } else if (code === 'conflict' || code === 'profile-changed') notify({ kind: 'error', message: t('banner.conflict') })
     else notify({ kind: 'error', message: t('toast.dropFailed') })
-    onError?.(failure)
+    onError?.(failure, result)
     return failure
   }
 

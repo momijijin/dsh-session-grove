@@ -1,4 +1,4 @@
-import { createElement, useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { createElement, useEffect, useState } from 'react'
 import {
   Button,
   IconInfoOutlineRegular,
@@ -6,6 +6,7 @@ import {
   Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { clientRuntime } from '../adapters/client-runtime.js'
+import { useLocaleRevision } from './components-primitives.js'
 import { DocsCard } from './docs-card.js'
 
 const h = createElement
@@ -25,16 +26,6 @@ const readFormValue = (form) => {
   } catch {
     return {}
   }
-}
-
-const useLocaleRevision = () => {
-  const store = clientRuntime()?.store
-  const subscribe = useCallback(
-    (listener) => (typeof store?.subscribe === 'function' ? store.subscribe(listener) : () => {}),
-    [store],
-  )
-  const getSnapshot = useCallback(() => store?.getSnapshot?.()?.localeRevision ?? 0, [store])
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
 /**

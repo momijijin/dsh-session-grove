@@ -294,7 +294,7 @@ test('a delayed heartbeat and phase change never overwrite a replacement editor'
   assert.equal(h.lock.getSnapshot().mine, false)
 })
 
-test('a blocked storage degrades to a single-window lock', async () => {
+test('a blocked storage degrades to a single-window lock and ownsEditor stays true', async () => {
   const lock = createOrganizeLock({
     storage: {
       getItem: () => {
@@ -313,9 +313,32 @@ test('a blocked storage degrades to a single-window lock', async () => {
     windowRef: fakeEvents(),
     documentRef: { visibilityState: 'visible', ...fakeEvents() },
   })
+  assert.equal(lock.ownsEditor(), false)
   assert.equal(await lock.acquire('default'), true)
+  assert.equal(lock.ownsEditor(), true, 'degraded single-window lock must report ownsEditor() === true')
   assert.equal(lock.getSnapshot().mine, true)
+  assert.equal(lock.setPhase('running'), true)
+  assert.equal(lock.getSnapshot().phase, 'running')
+  assert.equal(lock.release(), true)
+  assert.equal(lock.ownsEditor(), false)
   lock.dispose()
+})
+
+test('expired background-tab lease agrees between getSnapshot().mine and ownsEditor()', async () => {
+  const harness = createHarness()
+  assert.equal(await harness.lock.acquire('default'), true)
+  assert.equal(harness.lock.ownsEditor(), true)
+  assert.equal(harness.lock.getSnapshot().mine, true)
+
+  // Advance past LOCK_TTL_MS without firing a heartbeat (throttled background tab).
+  harness.advance(LOCK_TTL_MS + 1)
+  assert.equal(harness.lock.ownsEditor(), false)
+  const snapshot = harness.lock.getSnapshot()
+  assert.equal(snapshot.mine, false)
+  assert.equal(snapshot.held, false)
+  assert.equal(snapshot.other, false)
+  assert.equal(snapshot.phase, null)
+  harness.lock.dispose()
 })
 
 test('no /organize/signal route or polling loop exists in the client lock', () => {

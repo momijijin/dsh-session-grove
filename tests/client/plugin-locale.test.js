@@ -507,6 +507,72 @@ test('ctx.inject(["locale"]) handles delayed readiness, hot reload, and deduplic
   disposeAttach()
 })
 
+test('locale plugin hot-unload triggers onDetach, cleans handles, and falls back to <html lang>', () => {
+  const hostLocale = makeStrictLocaleRuntime({ initialLocale: 'ar-EG' })
+  const documentElement = { lang: 'ja-JP' }
+  const store = createStore({ storage: null })
+  const revisions = []
+  store.subscribe(() => revisions.push(store.getSnapshot().localeRevision ?? 0))
+
+  let injectCb = null
+  const effectCleanups = []
+  const ctx = {
+    get: () => undefined,
+    inject(_deps, fn) {
+      injectCb = fn
+      return () => {}
+    },
+  }
+
+  withGlobals({ document: { documentElement } }, () => {
+    const runtime = createLocaleRuntime({ ctx, store })
+    assert.equal(runtime.localeId(), 'ja-JP')
+    assert.equal(runtime.t('view.title'), ja['view.title'])
+
+    // Attach host locale service with Cordis-style `localeCtx.effect`.
+    injectCb({
+      get: (name) => (name === 'locale' ? hostLocale.service : undefined),
+      effect: (setup) => {
+        const cleanup = setup()
+        if (typeof cleanup === 'function') effectCleanups.push(cleanup)
+      },
+    })
+    assert.equal(runtime.localeId(), 'ar-EG')
+    assert.equal(runtime.direction(), 'rtl')
+    assert.equal(hostLocale.store.size, 19)
+    assert.equal(effectCleanups.length, 1)
+    const revisionsBeforeUnload = revisions.length
+
+    // Simulate host hot-unloading the `locale` plugin.
+    effectCleanups[0]()
+    assert.equal(hostLocale.stats().unsubscribeCalls, 1)
+    assert.equal(hostLocale.store.size, 0)
+    assert.equal(runtime.getLocaleSnapshot(), null)
+    assert.equal(runtime.localeId(), 'ja-JP')
+    assert.equal(runtime.direction(), 'ltr')
+    assert.equal(runtime.t('view.title'), ja['view.title'])
+    assert.equal(revisions.length, revisionsBeforeUnload + 1)
+
+    // Subsequent notifications from the unloaded service are ignored.
+    hostLocale.setLocale('ru-RU')
+    assert.equal(runtime.localeId(), 'ja-JP')
+    assert.equal(revisions.length, revisionsBeforeUnload + 1)
+
+    // Re-mounting the locale plugin later cleanly re-attaches.
+    const hostReloaded = makeStrictLocaleRuntime({ initialLocale: 'ru-RU' })
+    injectCb({
+      get: (name) => (name === 'locale' ? hostReloaded.service : undefined),
+      effect: (setup) => {
+        const cleanup = setup()
+        if (typeof cleanup === 'function') effectCleanups.push(cleanup)
+      },
+    })
+    assert.equal(runtime.localeId(), 'ru-RU')
+    assert.equal(runtime.t('view.title'), ru['view.title'])
+    runtime.dispose()
+  })
+})
+
 test('<html lang> MutationObserver dispatches locale-changed with deduplication and stops after dispose', () => {
   const observers = []
   class FakeMutationObserver {

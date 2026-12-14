@@ -82,7 +82,14 @@ export const createLocaleRuntime = ({ ctx, store }) => {
     dispatchLocaleChanged(false)
   }
 
-  injectDisposer = attachLocaleService(ctx, attachService)
+  const handleDetach = (service) => {
+    if (disposed || activeService === null) return
+    if (service !== undefined && service !== activeService) return
+    detachService()
+    dispatchLocaleChanged(true)
+  }
+
+  injectDisposer = attachLocaleService(ctx, attachService, handleDetach)
 
   // Observe `<html lang>` changes as a fallback for hosts that update the
   // document language before or without emitting a locale-service subscription.

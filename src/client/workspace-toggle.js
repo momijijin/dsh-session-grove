@@ -35,7 +35,7 @@ const STYLES = [
   `.dsg-workspace-toggle:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12));color:var(--dsw-alias-label-primary,CanvasText)}`,
   `.dsg-workspace-toggle:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,CanvasText);outline-offset:-2px}`,
   `.dsg-workspace-toggle-dot{position:absolute;top:4px;inset-inline-end:4px;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-business-primary,#4d6bfe);pointer-events:none}`,
-  `.dsg-entry-hint{position:fixed;z-index:71;display:none;box-sizing:border-box;width:${HINT_WIDTH}px;padding:10px 12px;border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-layer-1,Canvas);color:var(--dsw-alias-label-primary,CanvasText);border:0.5px solid var(--dsw-alias-border-l3,color-mix(in srgb,CanvasText 20%,transparent));box-shadow:var(--dsw-elevation-prominent,0 8px 24px rgba(0,0,0,.18))}`,
+  `.dsg-entry-hint{position:fixed;z-index:71;display:none;box-sizing:border-box;width:${HINT_WIDTH}px;max-width:calc(100vw - 16px);padding:10px 12px;border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-layer-1,Canvas);color:var(--dsw-alias-label-primary,CanvasText);border:0.5px solid var(--dsw-alias-border-l3,color-mix(in srgb,CanvasText 20%,transparent));box-shadow:var(--dsw-elevation-prominent,0 8px 24px rgba(0,0,0,.18))}`,
   `.dsg-entry-hint[data-visible="true"]{display:block}`,
   `.dsg-entry-hint-title{font-size:var(--dsg-font-13,13px);line-height:18px;font-weight:600}`,
   `.dsg-entry-hint-body{margin-top:3px;font-size:var(--dsg-font-12,12px);line-height:17px;color:var(--dsw-alias-label-secondary,CanvasText)}`,
@@ -95,7 +95,21 @@ export const installWorkspaceToggle = ({ doc = globalThis.document, label = '', 
   let disposed = false
   let frame = null
   let observer = null
+  let observedHeader = null
   let mutation = null
+
+  const getDirection = () => {
+    const root = doc?.documentElement
+    const dirAttr = root?.getAttribute?.('dir') ?? root?.dir ?? doc?.body?.getAttribute?.('dir') ?? doc?.body?.dir
+    if (dirAttr === 'rtl' || dirAttr === 'ltr') return dirAttr
+    try {
+      const computed = doc?.defaultView?.getComputedStyle?.(root ?? doc?.body)?.direction
+      if (computed === 'rtl') return 'rtl'
+    } catch {
+      /* ignore fake document */
+    }
+    return 'ltr'
+  }
 
   // --- one-time entry hint ---------------------------------------------------
   let currentHint = hint
@@ -123,6 +137,7 @@ export const installWorkspaceToggle = ({ doc = globalThis.document, label = '', 
     hintEl = doc.createElement('div')
     hintEl.className = 'dsg-entry-hint'
     hintEl.setAttribute('role', 'note')
+    hintEl.setAttribute('dir', getDirection())
     hintEl.setAttribute('data-testid', HINT_TEST_ID)
 
     hintTitleEl = doc.createElement('div')
@@ -207,10 +222,14 @@ export const installWorkspaceToggle = ({ doc = globalThis.document, label = '', 
     if (!hintEl || hintDismissed) return
     const rect = button.getBoundingClientRect?.()
     if (!rect || !(rect.width > 0)) return
+    const direction = getDirection()
+    hintEl.setAttribute('dir', direction)
     const viewportWidth = doc.defaultView?.innerWidth ?? globalThis.innerWidth ?? 0
     const viewportHeight = doc.defaultView?.innerHeight ?? globalThis.innerHeight ?? 0
-    const maxLeft = viewportWidth > 0 ? Math.max(8, viewportWidth - HINT_WIDTH - 8) : rect.left
-    const left = Math.min(Math.max(8, rect.left), maxLeft)
+    const effectiveWidth = viewportWidth > 0 ? Math.min(HINT_WIDTH, Math.max(0, viewportWidth - 16)) : HINT_WIDTH
+    const maxLeft = viewportWidth > 0 ? Math.max(8, viewportWidth - effectiveWidth - 8) : rect.left
+    const preferredLeft = direction === 'rtl' ? rect.right - effectiveWidth : rect.left
+    const left = Math.min(Math.max(8, preferredLeft), maxLeft)
     const hintHeight = hintEl.offsetHeight > 0 ? hintEl.offsetHeight : 132
     let top = rect.bottom + 6
     if (viewportHeight > 0 && top + hintHeight > viewportHeight - 8) {
@@ -245,6 +264,14 @@ export const installWorkspaceToggle = ({ doc = globalThis.document, label = '', 
       perfCount('toggle:update')
       if (disposed) return
       const header = findOfficialHeader(doc)
+      if (observer && header !== observedHeader) {
+        if (observedHeader) {
+          if (typeof observer.unobserve === 'function') observer.unobserve(observedHeader)
+          else observer.disconnect?.()
+        }
+        observedHeader = header
+        if (header) observer.observe?.(header)
+      }
       const anchor = header ? findOfficialHeaderAnchor(header) : null
       if (!anchor?.getBoundingClientRect) {
         button.setAttribute('data-visible', 'false')
@@ -257,7 +284,11 @@ export const installWorkspaceToggle = ({ doc = globalThis.document, label = '', 
         if (hintShown) hintEl?.setAttribute('data-visible', 'false')
         return
       }
-      const left = Math.max(4, rect.left - 4 - 28)
+      const isRtl = getDirection() === 'rtl'
+      const viewportWidth = doc.defaultView?.innerWidth ?? globalThis.innerWidth ?? 0
+      const rawLeft = isRtl ? rect.right + 4 : rect.left - 4 - 28
+      const maxLeft = viewportWidth > 0 ? Math.max(4, viewportWidth - 28 - 4) : rawLeft
+      const left = Math.min(Math.max(4, rawLeft), maxLeft)
       const top = rect.top + (rect.height - 28) / 2
       button.style.left = `${Math.round(left)}px`
       button.style.top = `${Math.round(top)}px`
@@ -286,8 +317,6 @@ export const installWorkspaceToggle = ({ doc = globalThis.document, label = '', 
   const ResizeObserverCtor = doc.defaultView?.ResizeObserver ?? globalThis.ResizeObserver
   if (typeof ResizeObserverCtor === 'function') {
     observer = new ResizeObserverCtor(schedule)
-    const header = findOfficialHeader(doc)
-    if (header) observer.observe(header)
   }
 
   // The workspace header mounts one React commit after the mode switch; align
@@ -320,7 +349,7 @@ export const installWorkspaceToggle = ({ doc = globalThis.document, label = '', 
   const onClick = (event) => {
     event.stopPropagation()
     // Entering the view proves the entry was discovered; never re-show the hint.
-    if (hint && !hintDismissed) dismissHint()
+    if (currentHint && !hintDismissed) dismissHint()
     onToggle?.()
     schedule()
   }
@@ -340,6 +369,7 @@ export const installWorkspaceToggle = ({ doc = globalThis.document, label = '', 
       doc.defaultView?.removeEventListener?.('resize', schedule, true)
       doc.removeEventListener?.('scroll', schedule, true)
       observer?.disconnect?.()
+      observedHeader = null
       mutation?.disconnect?.()
       const raf = doc.defaultView?.cancelAnimationFrame ?? globalThis.cancelAnimationFrame
       if (frame !== null && typeof raf === 'function') raf(frame)

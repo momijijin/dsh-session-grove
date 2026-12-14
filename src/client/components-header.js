@@ -6,7 +6,7 @@
  * `usePanelInfo`, `…`) plus the slot owner share. Everything host-derived is read
  * from those hooks; the only local state is this plugin's view store.
  */
-import { Component, createElement, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { Component, createElement, useEffect, useRef, useState } from 'react'
 import { clientRuntime as rt } from '../adapters/client-runtime.js'
 import { PLUGIN_VERSION } from '../shared/constants.js'
 import { workspaceLabel } from './actions.js'
@@ -17,7 +17,7 @@ import { perfRender } from './perf.js'
 import { useFloatingPanel } from './floating-panel.js'
 
 import { SearchBox } from './components-search-box.js'
-import { dispatch, IconButton, SessionStatusCell, TextButton } from './components-primitives.js'
+import { dispatch, IconButton, SessionStatusCell, TextButton, useLocaleRevision } from './components-primitives.js'
 import { ProfileMenu, ProfileRecovery } from './profile-switcher.js'
 
 const h = createElement
@@ -579,16 +579,6 @@ const Rail = ({ props }) => {
 // ---------------------------------------------------------------------------
 // Flat fallback / error boundary
 // ---------------------------------------------------------------------------
-const useLocaleRevision = () => {
-  const store = rt()?.store
-  const subscribe = useCallback(
-    (listener) => (typeof store?.subscribe === 'function' ? store.subscribe(listener) : () => {}),
-    [store],
-  )
-  const getSnapshot = useCallback(() => store?.getSnapshot?.()?.localeRevision ?? 0, [store])
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-}
-
 const FlatFallback = ({ props, store, reason }) => {
   useLocaleRevision()
   const t = rt()?.t ?? ((key) => key)

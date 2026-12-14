@@ -59,13 +59,15 @@ export const readLocaleSnapshot = (localeService) => {
  * When `ctx.inject` is available, listens for late-bound or reloaded `locale`
  * services while also checking for an already-mounted synchronous instance.
  * Deduplicates by service object identity so the same instance is never
- * attached twice.
+ * attached twice. When the host hot-unloads the injected `locale` service,
+ * `localeCtx.effect` triggers `onDetach` for that specific instance.
  *
  * @param {object | null | undefined} ctx
  * @param {(service: object) => void} onAttach
+ * @param {(service: object) => void} [onDetach]
  * @returns {() => void} idempotent disposer for the inject fork
  */
-export const attachLocaleService = (ctx, onAttach) => {
+export const attachLocaleService = (ctx, onAttach, onDetach) => {
   if (typeof onAttach !== 'function') return () => {}
   let disposed = false
   let lastService = null
@@ -79,7 +81,21 @@ export const attachLocaleService = (ctx, onAttach) => {
   if (typeof ctx?.inject === 'function') {
     try {
       injectHandle = ctx.inject(['locale'], (localeCtx) => {
-        notify(resolveLocaleService(localeCtx) ?? resolveLocaleService(ctx))
+        const service = resolveLocaleService(localeCtx) ?? resolveLocaleService(ctx)
+        notify(service)
+        if (service !== null && typeof localeCtx?.effect === 'function') {
+          try {
+            localeCtx.effect(() => () => {
+              if (disposed) return
+              if (lastService === service) {
+                lastService = null
+                onDetach?.(service)
+              }
+            })
+          } catch {
+            /* effect hook unavailable */
+          }
+        }
       })
     } catch {
       /* fallback to synchronous lookup */
