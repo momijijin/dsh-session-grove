@@ -6,23 +6,39 @@
  * assembly in their own modules.
  */
 import { FALLBACK_LANGUAGE, dictionaries } from './resources.js'
-import { detectEnvironmentLocale, localeCandidates, resolveLocaleId } from './locale-id.js'
+import { detectEnvironmentLocale, localeCandidates, normalizeLocaleId, resolveLocaleId } from './locale-id.js'
 import { formatMessage } from './message-format.js'
 
+const DICTIONARY_CACHE_MAX = 32
 const registryByLowerId = new Map(Object.entries(dictionaries).filter(([, dictionary]) => dictionary != null).map(([id, dictionary]) => [id.toLowerCase(), dictionary]))
+const dictionaryCache = new Map()
 
 /** Register a dictionary loaded at runtime (lazy client chunks). */
 export const registerRuntimeDictionary = (language, dictionary) => {
-  if (typeof language === 'string' && language !== '' && dictionary != null) registryByLowerId.set(language.toLowerCase(), dictionary)
+  if (typeof language === 'string' && language !== '' && dictionary != null) {
+    registryByLowerId.set(language.toLowerCase(), dictionary)
+    dictionaryCache.clear()
+  }
 }
 
 /** Pick a dictionary for a locale id, falling back to English. */
 export const dictionaryFor = (localeId) => {
-  for (const candidate of localeCandidates(localeId)) {
+  const key = normalizeLocaleId(localeId)
+  if (dictionaryCache.has(key)) return dictionaryCache.get(key)
+  let resolved = registryByLowerId.get(FALLBACK_LANGUAGE) ?? null
+  for (const candidate of localeCandidates(key)) {
     const dictionary = registryByLowerId.get(candidate)
-    if (dictionary !== undefined) return dictionary
+    if (dictionary !== undefined) {
+      resolved = dictionary
+      break
+    }
   }
-  return registryByLowerId.get(FALLBACK_LANGUAGE) ?? null
+  if (dictionaryCache.size >= DICTIONARY_CACHE_MAX) {
+    const oldest = dictionaryCache.keys().next().value
+    if (oldest !== undefined) dictionaryCache.delete(oldest)
+  }
+  dictionaryCache.set(key, resolved)
+  return resolved
 }
 
 /**

@@ -5,7 +5,7 @@
  * and creates a new file, which a diagnostic must never do. This module only
  * reads the record, its `.bak`, and the quarantine family.
  */
-import { readFile, readdir } from 'node:fs/promises'
+import { readFile, readdir, stat } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 
 import { DOC_VERSION } from '../shared/constants.js'
@@ -16,6 +16,7 @@ import {
   RECORD_FILE_NAME,
   REGISTRY_FILE_NAME,
 } from './constants.js'
+import { classifyOrganizeRecoveryText } from './organize-run-recovery.js'
 import { classifyRegistryText, isProfileId } from './profile-registry.js'
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -300,6 +301,62 @@ const inspectProfileStorage = async (options = {}) => {
     if (id !== DEFAULT_PROFILE_ID && !known.has(id)) await add(id, { id, name: null, archivedAt: null }, true)
   }
   return { registry, profiles }
+}
+
+const ORGANIZE_RECOVERY_FILE_NAME = 'organize-run-recovery.json'
+const ORGANIZE_RECOVERY_MAX_BYTES = 16 * 1024 * 1024
+
+/**
+ * Inspect `organize-run-recovery.json` and its quarantine family read-only.
+ * Standalone helper so `inspectStorageHealth(filePath)` preserves its frozen
+ * 8-key contract.
+ *
+ * @param {string} storageDir
+ * @returns {Promise<{ status: string, error: string|null, quarantined: number }>}
+ */
+export const inspectOrganizeRecoveryHealth = async (storageDir) => {
+  if (typeof storageDir !== 'string' || storageDir.length === 0) {
+    throw new Error('inspectOrganizeRecoveryHealth: storageDir is required')
+  }
+  const root = resolve(storageDir)
+  const markerPath = join(root, ORGANIZE_RECOVERY_FILE_NAME)
+  let quarantined = 0
+  try {
+    const prefix = `${basename(ORGANIZE_RECOVERY_FILE_NAME, '.json')}.corrupt-`
+    const entries = await readdir(root)
+    quarantined = entries.filter((name) => name.startsWith(prefix) && name.endsWith('.json')).length
+  } catch {
+    quarantined = 0
+  }
+  let info
+  try {
+    info = await stat(markerPath)
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      return { status: 'missing', error: null, quarantined }
+    }
+    return { status: 'unreadable', error: errorText(error), quarantined }
+  }
+  if (!info.isFile()) {
+    return { status: 'unreadable', error: 'recovery marker is not a file', quarantined }
+  }
+  if (info.size > ORGANIZE_RECOVERY_MAX_BYTES) {
+    return { status: 'invalid', error: 'recovery marker exceeds size limit', quarantined }
+  }
+  try {
+    const bytes = await readFile(markerPath)
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    const verdict = classifyOrganizeRecoveryText(text, bytes.length)
+    return { status: verdict.status, error: verdict.error, quarantined }
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      return { status: 'missing', error: null, quarantined }
+    }
+    if (error instanceof TypeError) {
+      return { status: 'corrupt', error: errorText(error), quarantined }
+    }
+    return { status: 'unreadable', error: errorText(error), quarantined }
+  }
 }
 
 export { inspectProfileRegistry, inspectProfileStorage }

@@ -6,6 +6,7 @@ import {
   Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { clientRuntime } from '../adapters/client-runtime.js'
+import { useLocaleRevision } from './components-primitives.js'
 import { DocsCard } from './docs-card.js'
 
 const h = createElement
@@ -32,11 +33,13 @@ const readFormValue = (form) => {
  * managed skill repair action.
  */
 export const SkillRepairCard = ({ form }) => {
+  useLocaleRevision()
   const t = clientRuntime()?.t ?? ((key) => key)
   const direction = clientRuntime()?.direction === 'rtl' ? 'rtl' : 'ltr'
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState(null)
   const [pending, setPending] = useState({})
+  const [saveError, setSaveError] = useState(false)
   const [destructivePrompt, setDestructivePrompt] = useState(false)
   const [formValue, setFormValue] = useState(() => readFormValue(form))
 
@@ -54,6 +57,7 @@ export const SkillRepairCard = ({ form }) => {
 
   const setField = async (field, value) => {
     if (form === undefined || form === null) return
+    setSaveError(false)
     setPending((current) => ({ ...current, [field]: value }))
     try {
       let accepted
@@ -62,10 +66,21 @@ export const SkillRepairCard = ({ form }) => {
         const revision = form.state?.revision ?? form.getSnapshot?.()?.revision
         accepted = await form.mutate([{ op: 'set', path: [field], value }], revision)
       } else accepted = false
-      if (accepted === false) setPending((current) => ({ ...current, [field]: !value }))
-      else clientRuntime()?.refreshRuntimeConfig?.()
+      if (accepted === false) {
+        setSaveError(true)
+      } else {
+        setFormValue(readFormValue(form))
+        clientRuntime()?.refreshRuntimeConfig?.()
+      }
     } catch {
-      setPending((current) => ({ ...current, [field]: !value }))
+      setSaveError(true)
+    } finally {
+      setPending((current) => {
+        if (!Object.hasOwn(current, field)) return current
+        const next = { ...current }
+        delete next[field]
+        return next
+      })
     }
   }
 
@@ -127,21 +142,23 @@ export const SkillRepairCard = ({ form }) => {
         h(
           Button,
           {
-            variant: 'primary',
+            variant: 'ghost',
             size: 'sm',
-            class: 'dsg-config-danger',
-            onClick: confirmDestructive,
+            'data-testid': 'session-groups-config-destructive-cancel',
+            onClick: () => setDestructivePrompt(false),
           },
-          t('config.destructiveConfirmEnable'),
+          t('config.destructiveConfirmCancel'),
         ),
         h(
           Button,
           {
-            variant: 'ghost',
+            variant: 'outline',
             size: 'sm',
-            onClick: () => setDestructivePrompt(false),
+            class: 'dsg-config-danger',
+            'data-testid': 'session-groups-config-destructive-enable',
+            onClick: confirmDestructive,
           },
-          t('config.destructiveConfirmCancel'),
+          t('config.destructiveConfirmEnable'),
         ),
       ),
     )
@@ -158,6 +175,17 @@ export const SkillRepairCard = ({ form }) => {
           { class: 'dsg-config-list', 'data-testid': 'session-groups-config-list' },
           h('div', { class: 'dsg-config-title' }, t('config.title')),
           h('div', { class: 'dsg-config-hint' }, t('config.hint')),
+          saveError
+            ? h(
+                'div',
+                {
+                  class: 'dsg-config-save-error',
+                  role: 'alert',
+                  'data-testid': 'session-groups-config-save-error',
+                },
+                t('skillRepair.saveFailed'),
+              )
+            : null,
           ...CONFIG_FIELDS.map(([field, labelKey, hintKey, detailKey]) => {
             const dependencyBlocked = field === 'controlSessions' && config.controlApi !== true
             return h(
@@ -180,7 +208,7 @@ export const SkillRepairCard = ({ form }) => {
                   { class: 'dsg-config-control' },
                   h(Tooltip, {
                     label: t(detailKey),
-                    side: 'left',
+                    side: direction === 'rtl' ? 'right' : 'left',
                     portal: true,
                     openOnClick: true,
                     delayMs: 250,

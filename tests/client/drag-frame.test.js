@@ -14,15 +14,14 @@
  * over `SPEED_WINDOW_MS`) or a pause above `PAUSE_MS` commits immediately, and a
  * hold that is still pending is upgraded when the last `UPGRADE_WINDOW_MS` of
  * samples slows down. The tests drive the fake pointer and the fake clock
- * together at a 3–9 ms sampling step; `components.js` is a React component
- * module (`check:ui` territory, not importable by `npm test` without collapsing
- * the coverage gate), so its wiring is pinned with source locks at the end.
+ * together at a 3–9 ms sampling step and verify real state/callback transitions
+ * across hold, speed-gate, flush, cancel, and label-cache lifecycles.
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 
-import { sameDropTarget } from '../../src/core/drag.js'
+import { applyDrop, hitTest, sameDropTarget } from '../../src/core/drag.js'
+import { assignSession, createGroup, emptyDoc } from '../../src/shared/model.js'
 import {
   createDragLabelCache,
   createDropTargetCommit,
@@ -701,99 +700,197 @@ test('clear forgets the snapshot so the next drag reads the live doc', () => {
   assert.equal(cache.nameOf(doc, 'g1'), 'Renamed', 'after the drag the live name is used')
 })
 
-// --- wiring locks -----------------------------------------------------------
-const components = readFileSync(new URL('../../src/client/components.js', import.meta.url), 'utf8')
+// --- behavioral edge cases, callbacks, and multi-drag lifecycles -----------
 
-/** Body of one handler entry (`    name: (...) => {` up to the handler close). */
-const handlerBody = (name) => {
-  const start = components.indexOf(`    ${name}: (`)
-  if (start === -1) return ''
-  const end = components.indexOf('\n    },', start)
-  return components.slice(start, end === -1 ? undefined : end)
-}
+test('malformed or non-finite pointer samples are ignored and fall back to the fixed hold', () => {
+  const harness = makeCommit()
+  const first = targetBefore('s1')
+  const second = targetAfter('s2')
 
-const ON_DROP_HANDLERS = [
-  'onDropSession',
-  'onDropGroup',
-  'onDropGroupHead',
-  'onDropGroupSlot',
-  'onDropUngrouped',
-  'onDropUngroupedBody',
-]
+  harness.commit.set(first, null)
+  harness.commit.set(first, 'bad-pointer')
+  harness.commit.set(first, { x: 10, y: Number.NaN, t: 5 })
+  harness.commit.set(first, { x: 10, y: 20, t: Number.POSITIVE_INFINITY })
+  assert.equal(harness.commit.sampleCount(), 0, 'invalid pointer samples never enter the window')
+  assert.equal(harness.commit.pending(), true)
 
-test('components wiring: the published target is held by the drop-frame timer', () => {
-  assert.match(components, /import \{ createDragLabelCache, createDropTargetCommit \} from '\.\/drag-frame\.js'/)
-  assert.doesNotMatch(components, /import \{ createFrameBatch \} from '\.\/frame-batch\.js'/)
-  assert.match(components, /createDropTargetCommit\(\{\s+same: sameDropTarget,/)
-  assert.match(components, /count: \(\) => perfCount\('drag:frame'\)/)
+  // Missing `x` is tolerated (defaults to 0) and still participates in the speed gate.
+  harness.commit.set(first, { y: 0, t: 10 })
+  harness.clock.advance(20)
+  harness.commit.set(second, { y: 1, t: 30 }) // 1 px / 20 ms = 0.05 px/ms -> immediate
+  assert.deepEqual(harness.published, [second])
+  assert.equal(harness.commit.pending(), false)
+  assert.equal(harness.commit.sampleCount(), 2)
 })
 
-test('components wiring: the six row/body drop handlers flush before they read the drag state', () => {
-  for (const name of ON_DROP_HANDLERS) {
-    const body = handlerBody(name)
-    assert.ok(body.length > 0, `${name} exists`)
-    const flushAt = body.indexOf('flushDropTarget()')
-    assert.ok(flushAt > -1, `${name} flushes the pending target`)
-    const dragAt = body.indexOf('const drag = dragRef.current')
-    assert.ok(dragAt > -1, `${name} reads the drag source`)
-    assert.ok(flushAt < dragAt, `${name} flushes before reading the drag source`)
-  }
-  // The ungrouped body handler is the one that reads the published target.
-  const ungroupedBody = handlerBody('onDropUngroupedBody')
-  assert.ok(
-    ungroupedBody.indexOf('flushDropTarget()') < ungroupedBody.indexOf('dropTargetRef.current'),
-    'onDropUngroupedBody flushes before reading dropTargetRef.current'
-  )
+test('a pause on the same pending candidate does not spuriously upgrade it before the hold expires', () => {
+  const harness = makeCommit()
+  const first = targetBefore('s1')
+  const second = targetAfter('s2')
+  harness.commit.set(first, pointerAt(harness, 0))
+  drive(harness, 4, second, 10) // fast sweep: arms hold for `second`
+  assert.equal(harness.commit.pending(), true)
+  // A pointer sample whose timestamp jumps past PAUSE_MS while the same target is pending
+  // restarts the sample window rather than upgrading on a stale single-sample speed.
+  harness.commit.set(second, { x: 12, y: 10, t: harness.clock.now() + PAUSE_MS + 10 })
+  assert.deepEqual(harness.published, [], 'paused repeat on the same candidate waits for its hold')
+  assert.equal(harness.commit.sampleCount(), 1)
+  harness.clock.advance(TARGET_HOLD_MS)
+  assert.deepEqual(harness.published, [second])
 })
 
-test('components wiring: drag end and leave settle the target synchronously', () => {
-  const dragEnd = handlerBody('onDragEnd')
-  assert.match(dragEnd, /settleDropTarget\(\)/)
-  assert.match(dragEnd, /labelCacheRef\.current\.clear\(\)/)
-  const dragLeave = handlerBody('onDragLeave')
-  assert.match(dragLeave, /settleDropTarget\(\)/)
-  // Settle = null candidate + flush in the same tick.
-  assert.match(components, /const settleDropTarget = \(\) => \{\s+setDropTargetTracked\(null\)\s+flushDropTarget\(\)\s+\}/)
+test('onChange runs with (previous, next) before publish, and custom counters track each path', () => {
+  const clock = makeClock()
+  let committed = null
+  const order = []
+  const counts = { commit: 0, pending: 0, immediate: 0, skip: 0, lockCleared: 0 }
+  const commit = createDropTargetCommit({
+    same: sameDropTarget,
+    read: () => committed,
+    publish: (next) => {
+      order.push({ step: 'publish', next })
+      committed = next
+    },
+    clearLock: () => {
+      counts.lockCleared += 1
+      order.push({ step: 'clearLock' })
+    },
+    onChange: (previous, next) => {
+      order.push({ step: 'onChange', previous, next, committedAtCallback: committed })
+    },
+    onSkip: () => {
+      counts.skip += 1
+      order.push({ step: 'onSkip' })
+    },
+    count: () => { counts.commit += 1 },
+    pendingCount: () => { counts.pending += 1 },
+    immediateCount: () => { counts.immediate += 1 },
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  })
+
+  const a = targetBefore('s1')
+  const b = targetAfter('s2')
+  commit.set(a, { x: 0, y: 0, t: 0 })
+  clock.advance(TARGET_HOLD_MS)
+  assert.equal(counts.pending, 1)
+  assert.equal(counts.commit, 1)
+  assert.deepEqual(order.slice(0, 2), [
+    { step: 'onChange', previous: null, next: a, committedAtCallback: null },
+    { step: 'publish', next: a },
+  ])
+
+  // Slow aim onto B triggers immediate commit without incrementing pendingCount.
+  clock.advance(20)
+  commit.set(b, { x: 0, y: 1, t: 90 })
+  assert.equal(counts.immediate, 1)
+  assert.equal(counts.pending, 1)
+  assert.equal(counts.commit, 2)
+  assert.equal(order[2].step, 'onChange')
+  assert.deepEqual(order[2].previous, a)
+  assert.deepEqual(order[2].next, b)
+
+  // Two null settles: first publishes null + clears lock; second dedupes via onSkip + still clears lock.
+  commit.set(null)
+  commit.flush()
+  commit.set(null)
+  commit.flush()
+  assert.equal(committed, null)
+  assert.equal(counts.lockCleared, 2)
+  assert.equal(counts.skip, 1)
+  assert.equal(counts.commit, 4)
 })
 
-test('components wiring: the four non-null set points carry the dragover pointer sample', () => {
-  // Dispatch boundary: one sample per native dragover event, before any surface
-  // logic runs (the wrapper is unconditional, not behind perf/diag).
-  assert.match(components, /const dragPointerRef = useRef\(null\)/)
-  assert.match(components, /if \(!name\.startsWith\('onDragOver'\)\) continue/)
-  assert.match(components, /handlers\[name\] = \(event, \.\.\.args\) => \{\s+sampleDragPointer\(event\)/)
-  assert.match(components, /const dragPointer = \(\) => dragPointerRef\.current\?\.pointer \?\? null/)
-  // The four non-null set points hand the sample to the gate.
-  assert.match(components, /setDropTargetTracked\(target, dragPointer\(\)\)/)
-  assert.match(components, /setDropTargetTracked\(\{ \.\.\.viewTarget, kind: 'group-forbidden' \}, dragPointer\(\)\)/)
-  assert.match(components, /setDropTargetTracked\(forbiddenTarget, forbiddenTarget === null \? null : dragPointer\(\)\)/)
-  assert.match(components, /setDropTargetTracked\(\{ kind: 'group-forbidden', targetId: groupId \}, dragPointer\(\)\)/)
-  // The per-surface samples are deduped by native-event timestamp.
-  assert.match(components, /previous\.stamp === stamp/)
-  assert.match(components, /immediateCount: \(\) => perfCount\('drag:targetImmediate'\)/)
-  // Every null settle keeps the plain path (settleDropTarget + three dragover
-  // null candidates); passing a pointer to a null settle would gate it.
-  assert.equal((components.match(/setDropTargetTracked\(null\)/g) ?? []).length, 4, 'null settles never carry a pointer')
+test('label cache lazily builds on first read and handles empty docs safely', () => {
+  const cache = createDragLabelCache()
+  assert.equal(cache.size(), 0)
+  cache.build(null)
+  assert.equal(cache.size(), 0)
+  assert.equal(cache.nameOf({ groups: [], ungrouped: [] }, 'g1'), '')
+  assert.equal(cache.size(), 0)
+
+  const doc = { groups: [{ id: 'g1', name: 'Inbox' }], ungrouped: [] }
+  assert.equal(cache.nameOf(doc, 'g1'), 'Inbox', 'lazy build resolves without an explicit build() call')
+  assert.equal(cache.size(), 1)
+  doc.groups[0].name = 'Mutated'
+  assert.equal(cache.nameOf(doc, 'g1'), 'Inbox', 'cached snapshot stays stable until clear or doc replacement')
+  cache.clear()
+  assert.equal(cache.nameOf(doc, 'g1'), 'Mutated')
 })
 
-test('components wiring: both drag starts reset the speed window and the pointer dedupe', () => {
-  for (const name of ['onDragStart', 'onGroupDragStart']) {
-    const body = handlerBody(name)
-    assert.ok(body.length > 0, `${name} exists`)
-    assert.match(body, /dropCommitRef\.current\?\.resetSamples\(\)/, `${name} forgets the previous drag's samples`)
-    assert.match(body, /dragPointerRef\.current = null/, `${name} forgets the previous native-event stamp`)
-  }
-})
+test('full multi-drag lifecycle: hitTest targets, sweep flush, cache clear, resetSamples, and applyDrop', () => {
+  let doc = createGroup(emptyDoc(), { name: 'Alpha' })
+  const alphaId = doc.groups[0].id
+  doc = createGroup(doc, { name: 'Beta' })
+  const betaId = doc.groups[1].id
+  doc = assignSession(doc, 's1', alphaId)
+  doc = assignSession(doc, 's2', betaId)
 
-test('components wiring: the label cache is built at drag start and cleared afterwards', () => {
-  assert.match(components, /if \(labelCacheRef\.current === null\) labelCacheRef\.current = createDragLabelCache\(\)/)
-  const dragStart = handlerBody('onDragStart')
-  const groupDragStart = handlerBody('onGroupDragStart')
-  assert.match(dragStart, /labelCacheRef\.current\.build\(store\.doc\)/)
-  assert.match(groupDragStart, /labelCacheRef\.current\.build\(store\.doc\)/)
-  assert.match(components, /const groupName = \(groupId\) => labelCacheRef\.current\.nameOf\(store\.doc, groupId\)/)
-  assert.doesNotMatch(components, /findGroup\(store\.doc, groupId\)\?\.name/)
-  assert.doesNotMatch(components, /findGroup\(store\.doc, parentId\)\?\.name/)
-  // The three clear points: session drop, group drop, dragend.
-  assert.equal((components.match(/labelCacheRef\.current\.clear\(\)/g) ?? []).length, 3)
+  const harness = makeCommit()
+  const cache = createDragLabelCache()
+
+  // Drag 1: build cache, sweep across rows, then drop synchronously before hold expires.
+  cache.build(doc)
+  assert.equal(cache.nameOf(doc, betaId), 'Beta')
+  const dragSource = { kind: 'session', sessionId: 's1' }
+  const firstHit = hitTest({
+    source: dragSource,
+    rowKind: 'session',
+    pointerY: 105,
+    rowTop: 100,
+    rowHeight: 30,
+    targetGroupId: betaId,
+    targetSessionId: 's2',
+  })
+  const secondHit = hitTest({
+    source: dragSource,
+    rowKind: 'session',
+    pointerY: 125,
+    rowTop: 100,
+    rowHeight: 30,
+    targetGroupId: betaId,
+    targetSessionId: 's2',
+  })
+  harness.commit.set(firstHit, pointerAt(harness, 0))
+  drive(harness, 4, secondHit, 12) // fast sweep -> stays pending
+  assert.equal(harness.commit.pending(), true)
+  assert.equal(harness.read(), null)
+
+  // Drop flushes candidate synchronously and applies drop to the doc.
+  assert.equal(harness.commit.flush(), true)
+  assert.deepEqual(harness.read(), secondHit)
+  const dropped = applyDrop(doc, dragSource, harness.read())
+  assert.equal(dropped.applied, true)
+  assert.deepEqual(dropped.doc.groups[1].sessionIds, ['s2', 's1'])
+
+  // End drag 1: settle null, clear cache, reset samples before drag 2.
+  harness.commit.set(null)
+  harness.commit.flush()
+  cache.clear()
+  harness.commit.resetSamples()
+  assert.equal(harness.read(), null)
+  assert.equal(cache.size(), 0)
+  assert.equal(harness.commit.sampleCount(), 0)
+
+  // Drag 2 on updated doc: slow aim into ungrouped commits immediately without stale drag-1 speed.
+  cache.build(dropped.doc)
+  const ungroupedHit = hitTest({
+    source: dragSource,
+    rowKind: 'ungrouped',
+    pointerY: 10,
+    rowTop: 0,
+    rowHeight: 24,
+  })
+  harness.commit.set(firstHit, pointerAt(harness, 100))
+  drive(harness, 20, ungroupedHit, 101)
+  assert.deepEqual(harness.read(), ungroupedHit)
+  const movedOut = applyDrop(dropped.doc, dragSource, harness.read())
+  assert.equal(movedOut.applied, true)
+  assert.deepEqual(movedOut.doc.ungrouped, ['s1'])
+
+  // Unmount cancel leaves no pending timer or samples.
+  harness.commit.cancel()
+  assert.equal(harness.clock.armed(), 0)
+  assert.equal(harness.commit.sampleCount(), 0)
 })

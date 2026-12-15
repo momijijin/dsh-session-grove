@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import fs, { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -169,6 +170,108 @@ test('release never deletes a lock whose token changed under it', async () => {
 
     assert.equal(existsSync(lockPath), true)
     assert.equal(await readFile(lockPath, 'utf8'), foreign)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a freshly created 0-byte lock is protected for up to 250ms while non-empty corrupt JSON is reclaimed immediately', async () => {
+  const dir = await makeTempDir()
+  try {
+    const filePath = join(dir, 'record.json')
+    const lockPath = `${filePath}.lock`
+
+    // Fresh 0-byte lock (mid-open/write window) must NOT be reclaimed within 250ms.
+    await writeFile(lockPath, '', 'utf8')
+    const shortWait = createFileLock({
+      filePath,
+      busyMessage: 'group store is busy',
+      lockWaitMs: 60,
+      lockStaleMs: 30_000,
+      lockRetryMs: 10,
+    })
+    await assert.rejects(
+      () => shortWait.withLock(async () => 'never'),
+      (error) => error?.code === 'store-busy',
+    )
+    assert.equal(existsSync(lockPath), true)
+    assert.equal(await readFile(lockPath, 'utf8'), '')
+
+    // Once the 0-byte lock ages past 250ms, it becomes reclaimable.
+    const aged = new Date(Date.now() - 400)
+    await utimes(lockPath, aged, aged)
+    const afterGrace = createFileLock({
+      filePath,
+      busyMessage: 'group store is busy',
+      lockWaitMs: 500,
+      lockStaleMs: 30_000,
+      lockRetryMs: 10,
+    })
+    assert.equal(await afterGrace.withLock(async () => 'reclaimed'), 'reclaimed')
+    assert.equal(existsSync(lockPath), false)
+
+    // Non-empty malformed JSON lock is reclaimed immediately without waiting 250ms.
+    await writeFile(lockPath, '{not-json', 'utf8')
+    const started = Date.now()
+    assert.equal(await afterGrace.withLock(async () => 'instant'), 'instant')
+    assert.ok(Date.now() - started < 200, 'non-empty corrupt lock should be reclaimed immediately')
+    assert.equal(existsSync(lockPath), false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('acquireLock retries transient Windows EPERM/EACCES on open until deadline', async (t) => {
+  const dir = await makeTempDir()
+  try {
+    const filePath = join(dir, 'record.json')
+    const lockPath = `${filePath}.lock`
+    const originalOpen = fs.open
+    const injectedCodes = ['EPERM', 'EACCES']
+    let attempts = 0
+    t.mock.method(fs, 'open', async (target, flags, mode) => {
+      if (target === lockPath && flags === 'wx' && attempts < injectedCodes.length) {
+        const code = injectedCodes[attempts]
+        attempts += 1
+        throw Object.assign(new Error(`simulated ${code}`), { code })
+      }
+      return originalOpen(target, flags, mode)
+    })
+    syncBuiltinESMExports()
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+    })
+
+    const lock = createFileLock({
+      filePath,
+      busyMessage: 'group store is busy',
+      lockWaitMs: 500,
+      lockRetryMs: 5,
+    })
+    assert.equal(await lock.withLock(async () => 'ok'), 'ok')
+    assert.equal(attempts, 2)
+    assert.equal(existsSync(lockPath), false)
+
+    // Persistent EPERM past deadline fails with store-busy.
+    t.mock.restoreAll()
+    t.mock.method(fs, 'open', async (target, flags, mode) => {
+      if (target === lockPath && flags === 'wx') {
+        throw Object.assign(new Error('persistent EPERM'), { code: 'EPERM' })
+      }
+      return originalOpen(target, flags, mode)
+    })
+    syncBuiltinESMExports()
+    const shortLock = createFileLock({
+      filePath,
+      busyMessage: 'group store is busy',
+      lockWaitMs: 40,
+      lockRetryMs: 5,
+    })
+    await assert.rejects(
+      () => shortLock.withLock(async () => 'never'),
+      (error) => error?.code === 'store-busy' && error?.message === 'group store is busy',
+    )
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

@@ -13,6 +13,7 @@
  * instead of an empty candidate list (never "0 candidates").
  */
 
+import { serviceOf as resolveService } from '../adapters/dsh-capabilities.js'
 import {
   probeProjectionHost,
   readColdPredecessorTitle,
@@ -31,20 +32,16 @@ import {
   summarizeCounts,
 } from '../core/organize-candidates.js'
 import { fingerprintOf } from '../core/organize-reconcile.js'
-import { effectiveArchived } from '../shared/archive.js'
+import { effectiveArchivedSet } from '../shared/archive.js'
 import { emptyDoc } from '../shared/model.js'
 import { probeLlm } from './organize-llm.js'
+import { runConcurrentPool } from './organize-pool.js'
 
 /** Projection units read per session; never includes `titleInput` (no wire). */
 const PROJECTION_KEYS = Object.freeze(['title', 'turnOutline', 'sessionStats', 'sessionListMetadata'])
+const COLD_STAT_CONCURRENCY = 16
 
-const serviceOf = (getService, name) => {
-  try {
-    return getService(name) ?? null
-  } catch {
-    return null
-  }
-}
+const serviceOf = (getService, name) => resolveService(getService, name) ?? null
 
 /**
  * Full capability probe: the four LLM layers plus every host service the
@@ -211,10 +208,13 @@ export const createOrganizeEnumerator = ({ profileManager, getService, readProfi
         if (!assigned.has(sessionId)) assigned.set(sessionId, group.id)
       }
     }
+    const archivedGroups = effectiveArchivedSet(doc)
     const archived = new Set(archivedIds.filter((id) => typeof id === 'string' && id !== ''))
     const rows = []
     const candidates = []
     const all = new Map()
+    const eligible = []
+    const coldJobs = []
     let running = 0
     let excluded = 0
     for (const record of records) {
@@ -225,7 +225,7 @@ export const createOrganizeEnumerator = ({ profileManager, getService, readProfi
       if (deduplicate && (!isOrganizeSessionId(id) || all.has(id))) continue
       const live = record.live === true
       const groupId = assigned.get(id) ?? null
-      const sourceGroupArchived = groupId !== null && effectiveArchived(doc, groupId)
+      const sourceGroupArchived = groupId !== null && archivedGroups.has(groupId)
       const archivedFlag = archived.has(id)
       if (!isEligibleCandidate({
         origin: header.origin,
@@ -251,8 +251,46 @@ export const createOrganizeEnumerator = ({ profileManager, getService, readProfi
       const isLive = live && liveSession !== null
       const projection = isLive ? liveProjectionOf(liveSession) : coldProjectionOf(header)
       const liveSnapshotFailed = isLive && projection === undefined
-      const stat = isLive ? undefined : await coldStatOf(id, signal)
-      signal?.throwIfAborted()
+      const eligibleIndex = eligible.length
+      eligible.push({
+        id,
+        header,
+        groupId,
+        sourceGroupArchived,
+        archivedFlag,
+        liveSession,
+        isLive,
+        projection,
+        liveSnapshotFailed,
+        stat: undefined,
+      })
+      all.set(id, null)
+      if (!isLive) coldJobs.push({ eligibleIndex, id })
+    }
+    if (coldJobs.length > 0) {
+      const stats = await runConcurrentPool(
+        coldJobs,
+        { concurrency: COLD_STAT_CONCURRENCY, signal },
+        (job, { signal: workerSignal }) => coldStatOf(job.id, workerSignal),
+      )
+      for (let index = 0; index < coldJobs.length; index += 1) {
+        eligible[coldJobs[index].eligibleIndex].stat = stats[index]
+      }
+    }
+    signal?.throwIfAborted()
+    for (const item of eligible) {
+      const {
+        id,
+        header,
+        groupId,
+        sourceGroupArchived,
+        archivedFlag,
+        liveSession,
+        isLive,
+        projection,
+        liveSnapshotFailed,
+        stat,
+      } = item
       const title = isLive
         ? titleOf(liveSession, projection)
         : titleOf(null, projection) ?? predecessorTitleOf(header)

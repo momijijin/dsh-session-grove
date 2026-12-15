@@ -525,3 +525,13 @@ test('applyControlOperations validates the final document even when the operatio
   assert.equal(result.code, 'invalid-result')
   assert.match(result.message, /group-name:g-invalid/)
 })
+
+test('applyControlOperations rejects prototype property names as unknown-operation', () => {
+  const doc = emptyDoc()
+  for (const op of ['toString', 'constructor', 'hasOwnProperty', '__proto__']) {
+    const result = applyControlOperations(doc, [{ op }])
+    assert.equal(result.ok, false, `op=${op} must fail`)
+    assert.equal(result.code, 'unknown-operation', `op=${op} must report unknown-operation`)
+    assert.equal(result.operationIndex, 0)
+  }
+})

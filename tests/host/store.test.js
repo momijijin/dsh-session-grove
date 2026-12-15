@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import fs, { mkdir, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { emptyDoc } from '../../src/shared/model.js'
@@ -681,4 +682,72 @@ test('0.4.0-beta.62: save() does not run the archive transition guard', async (t
   assert.equal(saved.groups[0].archived, false)
   assert.equal(saved.groups[0].name, 'Renamed')
   assert.equal((await temp.store.load()).doc.groups[0].name, 'Renamed')
+})
+
+test('copy-first .bak recovery failure keeps corrupt live file intact and never overwrites .bak', async (t) => {
+  const temp = await makeTempStore()
+  t.after(temp.cleanup)
+  await temp.store.commit(0, sampleDoc())
+  await temp.store.commit(1, { ...sampleDoc(), ungrouped: ['s-9'] })
+  const validBackupText = await readFile(`${temp.filePath}.bak`, 'utf8')
+  const garbage = '{"version":1,"revision":2,"groups":['
+  await writeFile(temp.filePath, garbage, 'utf8')
+
+  const originalRename = fs.rename
+  let failRestore = true
+  t.mock.method(fs, 'rename', async (from, to) => {
+    if (failRestore && to === temp.filePath) {
+      throw Object.assign(new Error('disk full on restore'), { code: 'ENOSPC' })
+    }
+    return originalRename(from, to)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  })
+
+  const failed = await temp.store.load()
+  assert.equal(failed.warning, 'corrupt-file')
+  assert.equal(failed.recoveryFailed, true)
+  assert.match(failed.quarantinedTo, /dsh-session-grove\.corrupt-.*\.json$/)
+  assert.equal(await readFile(failed.quarantinedTo, 'utf8'), garbage)
+  // Corrupt live file stays on disk (never ENOENT) and .bak is untouched.
+  assert.equal(await readFile(temp.filePath, 'utf8'), garbage)
+  assert.equal(await readFile(`${temp.filePath}.bak`, 'utf8'), validBackupText)
+
+  // Once IO recovers, the next load succeeds from the preserved .bak without overwriting .bak.
+  failRestore = false
+  const recovered = await temp.store.load()
+  assert.equal(recovered.warning, 'recovered-backup')
+  assert.equal(recovered.revision, 1)
+  assert.equal(JSON.parse(await readFile(temp.filePath, 'utf8')).revision, 1)
+  assert.equal(await readFile(`${temp.filePath}.bak`, 'utf8'), validBackupText)
+})
+
+test('commit() aborts without writing when beforeWrite returns a rejection object', async (t) => {
+  const temp = await makeTempStore()
+  t.after(temp.cleanup)
+  await temp.store.commit(0, sampleDoc())
+  const beforeHash = await sha256(temp.filePath)
+
+  const rejected = await temp.store.commit(
+    1,
+    { ...sampleDoc(), ungrouped: ['should-not-write'] },
+    {
+      beforeWrite: async () => ({
+        kind: 'profile-changed',
+        activeId: 'p-other',
+        revision: 0,
+        registryRevision: 3,
+      }),
+    },
+  )
+  assert.deepEqual(rejected, {
+    kind: 'profile-changed',
+    activeId: 'p-other',
+    revision: 0,
+    registryRevision: 3,
+  })
+  assert.equal(await sha256(temp.filePath), beforeHash)
 })

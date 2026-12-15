@@ -303,7 +303,8 @@
   "config.detailsLabel": "{name} の詳細を表示",
   "meta": {
     "title": "フリーグループ",
-    "description": "DSH Desktop のサイドバーに重ねる自由なグループ分けのレイヤーです。ワークスペースの異なるセッションを、公式のワークスペース所属やログを変えずに同じグループにまとめられます。"
+    "description": "DSH Desktop のサイドバーに重ねる自由なグループ分けのレイヤーです。ワークスペースの異なるセッションを、公式のワークスペース所属やログを変えずに同じグループにまとめられます。",
+    "detail": "docs/readme/README.ja.md"
   },
   "toast.forked": "セッションを分岐し、元のグループに配置しました",
   "toast.forkPlacementFailed": "セッションは分岐しましたが、元のグループに配置できませんでした",
@@ -653,7 +654,7 @@
   "organize.candidates.expandAll": "すべて展開",
   "organize.candidates.onlyUngrouped": "未分類のみ",
   "organize.candidates.ungrouped": "未分類",
-  "organize.confirm.inlineHint": "下の見積もりを確認して開始するか、上の設定を変更して再見積もりできます。",
+  "organize.confirm.inlineHint": "下の「確認」をクリックして開始するか、上の設定を変更して再見積もりできます。",
   "organize.preview.details": "実行詳細",
   "organize.preview.doneEditGroup": "完了",
   "organize.preview.editGroup": "編集",
@@ -672,5 +673,16 @@
   "organize.run.substepSummary": "並列要約",
   "organize.run.substepCluster": "並列分類",
   "organize.run.substepQuick": "並列整理",
-  "organize.run.substepValidate": "統合と検証"
+  "organize.run.substepValidate": "統合と検証",
+  "organize.candidates.refresh": "一覧を更新",
+  "organize.candidates.deselectMatched": "一致項目の選択を解除",
+  "organize.candidates.noMatches": "検索条件に一致するセッションがありません。",
+  "organize.candidates.clearSearch": "検索をクリア",
+  "organize.preview.mergeConfirm": "統合を確定",
+  "organize.preview.emptyFilter": "現在のフィルターに一致する項目はありません。",
+  "organize.entry.checking": "スマート整理の状態を確認しています…",
+  "organize.entry.busy": "保留中のグループ変更が完了するまでお待ちください。",
+  "dialog.sessionNamePlaceholder": "セッション名",
+  "dialog.nameRequired": "名前を入力してください。",
+  "skillRepair.saveFailed": "設定を保存できませんでした。もう一度お試しください。"
 }

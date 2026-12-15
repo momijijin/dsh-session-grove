@@ -7,7 +7,12 @@ import { join } from 'node:path'
 
 import { DEFAULT_PROFILE_ID, PROFILES_DIR_NAME, REGISTRY_FILE_NAME } from '../../src/host/constants.js'
 import { classifyRegistryText } from '../../src/host/profile-registry.js'
-import { inspectProfileRegistry, inspectProfileStorage, inspectStorageHealth } from '../../src/host/storage-health.js'
+import {
+  inspectOrganizeRecoveryHealth,
+  inspectProfileRegistry,
+  inspectProfileStorage,
+  inspectStorageHealth,
+} from '../../src/host/storage-health.js'
 import {
   FIXED_TIMESTAMP,
   PROFILE_ID,
@@ -316,4 +321,57 @@ test('the canonical registry classifier and the health inspector agree on the sa
       assert.equal(Object.hasOwn(health, leaked), false, `${item.name}: report must not leak ${leaked}`)
     }
   }
+})
+
+test('inspectOrganizeRecoveryHealth inspects recovery marker read-only while inspectStorageHealth keeps 8-key shape', async (t) => {
+  const home = await makeTempProfileHome()
+  t.after(home.cleanup)
+
+  const recordHealth = await inspectStorageHealth(home.defaultFilePath)
+  assert.deepEqual(Object.keys(recordHealth).sort(), [
+    'backup',
+    'backupError',
+    'backupRevision',
+    'backupStatus',
+    'error',
+    'quarantined',
+    'revision',
+    'status',
+  ])
+
+  assert.deepEqual(await inspectOrganizeRecoveryHealth(home.storageDir), {
+    status: 'missing',
+    error: null,
+    quarantined: 0,
+  })
+
+  const markerPath = join(home.storageDir, 'organize-run-recovery.json')
+  await writeFile(
+    markerPath,
+    JSON.stringify({ version: 1, active: null, lastReceipt: null }),
+    'utf8',
+  )
+  await writeFile(join(home.storageDir, 'organize-run-recovery.corrupt-2026-01-01.json'), '{broken', 'utf8')
+  const before = await snapshot(home)
+
+  assert.deepEqual(await inspectOrganizeRecoveryHealth(home.storageDir), {
+    status: 'ok',
+    error: null,
+    quarantined: 1,
+  })
+  assert.deepEqual(await snapshot(home), before)
+
+  await writeFile(markerPath, '{corrupt', 'utf8')
+  const corrupt = await inspectOrganizeRecoveryHealth(home.storageDir)
+  assert.equal(corrupt.status, 'corrupt')
+  assert.equal(corrupt.quarantined, 1)
+  assert.equal(typeof corrupt.error, 'string')
+
+  await writeFile(markerPath, JSON.stringify({ version: 2, active: null, lastReceipt: null }), 'utf8')
+  const unsupported = await inspectOrganizeRecoveryHealth(home.storageDir)
+  assert.equal(unsupported.status, 'unsupported-version')
+
+  await writeFile(markerPath, JSON.stringify({ version: 1, active: 'bad', lastReceipt: null }), 'utf8')
+  const invalid = await inspectOrganizeRecoveryHealth(home.storageDir)
+  assert.equal(invalid.status, 'invalid')
 })

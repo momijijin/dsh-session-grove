@@ -303,7 +303,8 @@
   "config.detailsLabel": "Xem chi tiết cho {name}",
   "meta": {
     "title": "Nhóm tự do",
-    "description": "Một lớp phân nhóm tự do cho thanh bên của DSH Desktop: gán phiên từ các không gian làm việc khác nhau vào cùng một nhóm mà không thay đổi không gian làm việc chính thức hay nhật ký của phiên."
+    "description": "Một lớp phân nhóm tự do cho thanh bên của DSH Desktop: gán phiên từ các không gian làm việc khác nhau vào cùng một nhóm mà không thay đổi không gian làm việc chính thức hay nhật ký của phiên.",
+    "detail": "docs/readme/README.vi.md"
   },
   "toast.forked": "Đã tách phiên và đặt vào nhóm nguồn",
   "toast.forkPlacementFailed": "Đã tách phiên nhưng không thể đặt vào nhóm nguồn",
@@ -653,7 +654,7 @@
   "organize.candidates.expandAll": "Mở rộng tất cả",
   "organize.candidates.onlyUngrouped": "Chỉ chưa phân nhóm",
   "organize.candidates.ungrouped": "Chưa phân nhóm",
-  "organize.confirm.inlineHint": "Xác nhận ước tính bên dưới để bắt đầu hoặc chỉnh cài đặt bên trên để ước tính lại.",
+  "organize.confirm.inlineHint": "Nhấp Xác nhận bên dưới để bắt đầu hoặc chỉnh cài đặt bên trên để ước tính lại.",
   "organize.preview.details": "Chi tiết chạy",
   "organize.preview.doneEditGroup": "Xong",
   "organize.preview.editGroup": "Sửa",
@@ -672,5 +673,16 @@
   "organize.run.substepSummary": "Tóm tắt song song",
   "organize.run.substepCluster": "Gom nhóm song song",
   "organize.run.substepQuick": "Sắp xếp song song",
-  "organize.run.substepValidate": "Gộp và xác thực"
+  "organize.run.substepValidate": "Gộp và xác thực",
+  "organize.candidates.refresh": "Làm mới danh sách",
+  "organize.candidates.deselectMatched": "Bỏ chọn kết quả khớp",
+  "organize.candidates.noMatches": "Không có phiên nào khớp với tìm kiếm của bạn.",
+  "organize.candidates.clearSearch": "Xóa tìm kiếm",
+  "organize.preview.mergeConfirm": "Xác nhận gộp",
+  "organize.preview.emptyFilter": "Không có mục nào khớp với bộ lọc hiện tại.",
+  "organize.entry.checking": "Đang kiểm tra trạng thái Sắp xếp thông minh…",
+  "organize.entry.busy": "Hãy chờ các thay đổi nhóm đang xử lý hoàn tất trước khi bắt đầu.",
+  "dialog.sessionNamePlaceholder": "Tên phiên",
+  "dialog.nameRequired": "Vui lòng nhập tên.",
+  "skillRepair.saveFailed": "Không thể lưu cài đặt. Vui lòng thử lại."
 }

@@ -44,6 +44,7 @@ const groupDialogBody = ({
   hexInput,
   onHexInput,
   onClose,
+  onSubmit,
 }) => {
   const bodyNodes = []
   if (dialog.kind === 'delete-group') {
@@ -123,7 +124,9 @@ const groupDialogBody = ({
       options,
       selection,
       onSelect,
-      allowRoot: dialog.kind !== 'move-group',
+      onDoubleClickConfirm: onSubmit,
+      allowRoot: true,
+      ...(dialog.kind === 'move-group' ? { rootLabel: t('dialog.rootDestination') } : {}),
     }))
   }
   if (dialog.kind === 'icon') {
@@ -210,7 +213,7 @@ const groupDialogBody = ({
     const changeHex = (raw) => {
       onHexInput(raw)
       const hex = normalizeColorHex(raw)
-      onSelect(hex ?? undefined)
+      if (hex !== null) onSelect(hex)
     }
     const pickNative = (raw) => {
       const hex = normalizeColorHex(raw)
@@ -291,7 +294,18 @@ const groupDialogBody = ({
           value: hexInput,
           onChange: (event) => changeHex(event.target.value),
           onKeyDown: (event) => {
-            if (event.key === 'Escape') onClose()
+            if (event.key === 'Escape') {
+              onClose()
+              return
+            }
+            if (event.key === 'Enter') {
+              const hex = normalizeColorHex(event.target?.value ?? hexInput)
+              if (hex !== null) {
+                event.preventDefault()
+                onSelect(hex)
+                onSubmit?.(hex)
+              }
+            }
           },
         })
       )

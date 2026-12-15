@@ -207,7 +207,15 @@ export const createHostIntegration = ({ ctx, store, t, documentSync, profiles, n
     styleDisposer = installStyles(globalThis.document)
     configSlotDisposer = installSettingsSlot(ctx, SkillRepairCard)
     if (storeSubscriptionDisposer === null) {
-      storeSubscriptionDisposer = store.subscribe(() => documentSync.onStorePublish())
+      let lastLocaleRevision = store.getSnapshot().localeRevision ?? 0
+      storeSubscriptionDisposer = store.subscribe(() => {
+        documentSync.onStorePublish()
+        const nextLocaleRevision = store.getSnapshot().localeRevision ?? 0
+        if (nextLocaleRevision !== lastLocaleRevision) {
+          lastLocaleRevision = nextLocaleRevision
+          syncWorkspaceChrome()
+        }
+      })
     }
     // Any manual group change that moves the tracked blank closes the pending
     // follow intent; otherwise a later workspace switch could undo the user's move.

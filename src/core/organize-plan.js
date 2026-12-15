@@ -137,6 +137,15 @@ const legalizeParents = (groups, doc) => {
  * after parent legalization. Returns the survivors and the legacy string remap.
  * Apply uses `onRemap` to distinguish persisted IDs from draft ref edges.
  */
+const setRemapEntry = (remap, key, value) => {
+  Object.defineProperty(remap, key, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  })
+}
+
 const mergeDuplicateGroups = (groups, doc, onRemap, sameParentOnly = false) => {
   const source = asDoc(doc)
   const existingGroups = source.groups
@@ -170,7 +179,7 @@ const mergeDuplicateGroups = (groups, doc, onRemap, sameParentOnly = false) => {
     const key = sameParentOnly ? JSON.stringify([name, parentId]) : name
     const firstRef = byTarget.get(key)
     if (firstRef !== undefined) {
-      remap[ref] = firstRef
+      setRemapEntry(remap, ref, firstRef)
       onRemap?.(ref, { kind: 'new', ref: firstRef })
       warnings.push({ code: 'merged-duplicate', ref })
       continue
@@ -182,7 +191,7 @@ const mergeDuplicateGroups = (groups, doc, onRemap, sameParentOnly = false) => {
     if (nonArchived.length > 0) {
       const sameParent = nonArchived.find((group) => (group.parentId ?? null) === parentId)
       const target = sameParent ?? nonArchived[0]
-      remap[ref] = target.id
+      setRemapEntry(remap, ref, target.id)
       onRemap?.(ref, { kind: 'existing', id: target.id })
       warnings.push({ code: 'merged-duplicate', ref })
       continue
@@ -388,7 +397,7 @@ const normalizeOrganizeOutput = (raw, input = {}) => {
   const resolveNewRef = (ref) => {
     let current = ref
     const seen = new Set()
-    while (typeof remap[current] === 'string' && !seen.has(current)) {
+    while (Object.hasOwn(remap, current) && typeof remap[current] === 'string' && !seen.has(current)) {
       seen.add(current)
       current = remap[current]
     }

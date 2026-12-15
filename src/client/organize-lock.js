@@ -109,7 +109,8 @@ const createOrganizeLock = ({
   }
 
   const ownsEditor = () => {
-    if (mine === null || degraded) return false
+    if (mine === null) return false
+    if (degraded) return true
     const current = readRecord()
     return current?.token === mine.token && lockStateAt(current, now()) === 'held'
   }
@@ -178,8 +179,9 @@ const createOrganizeLock = ({
    */
   const getSnapshot = () => {
     const current = readRecord()
-    const mineHeld = mine !== null && (degraded || (current !== null && current.token === mine.token))
-    const otherHeld = !mineHeld && lockStateAt(current, now()) === 'held'
+    const at = now()
+    const mineHeld = mine !== null && (degraded || (current !== null && current.token === mine.token && lockStateAt(current, at) === 'held'))
+    const otherHeld = !mineHeld && lockStateAt(current, at) === 'held'
     return {
       held: mineHeld || otherHeld,
       mine: mineHeld,

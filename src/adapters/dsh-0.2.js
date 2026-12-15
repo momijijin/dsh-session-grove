@@ -13,6 +13,7 @@ import {
   TESTED_DSH_VERSION,
   detectClientCapabilities,
   detectHostCapabilities,
+  readColdStatWith,
   serviceOf,
 } from './dsh-capabilities.js'
 
@@ -114,15 +115,8 @@ const host = Object.freeze({
     }
   },
 
-  async readColdStat(getService, sessionId, signal) {
-    const persistence = serviceOf(getService, 'sessionPersistence')
-    if (typeof persistence?.stat !== 'function') return undefined
-    try {
-      return (await persistence.stat(sessionId)) ?? undefined
-    } catch (error) {
-      if (signal?.aborted) throw error
-      return undefined
-    }
+  readColdStat(getService, sessionId, signal) {
+    return readColdStatWith(getService, sessionId, signal, false)
   },
 })
 

@@ -48,7 +48,10 @@ test('all packaged dictionaries have identical key sets', () => {
 test('locale JSON files mirror the dictionaries', () => {
   for (const [language, dictionary] of Object.entries(dictionaries)) {
     const json = JSON.parse(readFileSync(new URL(`../../locale/${language}.json`, import.meta.url), 'utf8'))
-    assert.deepEqual(json, dictionary)
+    assert.equal(typeof json.meta, 'object', `${language} disk JSON must expose meta`)
+    assert.equal('meta' in dictionary, false, `${language} runtime dictionary must omit meta`)
+    const { meta: _meta, ...uiEntries } = json
+    assert.deepEqual(uiEntries, dictionary)
   }
 })
 

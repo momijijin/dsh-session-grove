@@ -169,7 +169,7 @@ export const createPlugin = () => {
     if (typeof EventSourceImpl !== 'function' || changeSource !== null) return
     const stream = createChangeStream({
       EventSourceImpl,
-      url: '/dsh-session-grove/events',
+      url: api.url('dsh-session-grove/events'),
       onRevision: (event) => {
         try {
           const payload = JSON.parse(event.data)
@@ -182,9 +182,10 @@ export const createPlugin = () => {
           /* ignore malformed invalidation */
         }
       },
-      onOpen: () => {
-        // Reconnect recovery: catch revisions and profile changes made while
-        // the stream was down (SPEC §7.5: /load + /profiles on open).
+      onOpen: (info) => {
+        // Reconnect recovery only: initial cold open already ran mount's
+        // `/load` + `/profiles`, so only re-fetch after a real disconnect.
+        if (info?.isReconnect !== true) return
         profiles.refreshProfiles({ background: true })
         documentSync.refresh({ force: true })
       },
@@ -232,6 +233,8 @@ export const createPlugin = () => {
     getDiagnostics()?.dispose()
     if (toastTimer !== null) clearTimeout(toastTimer)
     toastTimer = null
+    mounted = false
+    ctxRef = null
   }
 
   /**
@@ -246,6 +249,8 @@ export const createPlugin = () => {
     const selectedAdapter = selectDshAdapter(declaredVersion)
     if (declaredVersion !== null && selectedAdapter === null) {
       globalThis.console?.warn?.(`[dsh-session-grove] unsupported DSH runtime version ${declaredVersion}`)
+      mounted = false
+      ctxRef = null
       return
     }
     const clientCapabilities = selectedAdapter === null
@@ -275,6 +280,14 @@ export const createPlugin = () => {
       commit: api.commit,
       notify,
       t: (key, params) => t(key, params),
+      onError: (error, result) => {
+        if (
+          error?.code === 'profile-changed' ||
+          (error?.code === 'conflict' && !(result?.doc != null && typeof result?.revision === 'number'))
+        ) {
+          documentSync?.refresh({ force: true })
+        }
+      },
       trace: (type, detail) => diagTrace(type, detail),
     })
     documentSync = createDocumentSync({

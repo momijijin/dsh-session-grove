@@ -55,6 +55,36 @@ export const serviceOf = (source, name) => {
 /** Required host capabilities. Missing any of these should fail closed/log. */
 export const HOST_REQUIRED = Object.freeze(['webServerRegister'])
 
+/** Host optional services reported by the compatibility doctor. */
+export const HOST_DOCTOR_SERVICES = Object.freeze([
+  'sessions',
+  'workspaces',
+  'workspaceRegistry',
+  'sessionTitle',
+  'tools',
+  'locale',
+  'configForms',
+])
+
+/**
+ * Shared cold persistence stat helper for DSH 0.2 (`passSignal = false`) and
+ * DSH 0.3 (`passSignal = true`). Rethrows when the caller's signal aborted and
+ * degrades to `undefined` on non-abort errors.
+ */
+export const readColdStatWith = async (getService, sessionId, signal, passSignal = false) => {
+  const persistence = serviceOf(getService, 'sessionPersistence')
+  if (typeof persistence?.stat !== 'function') return undefined
+  try {
+    const stat = passSignal
+      ? await persistence.stat(sessionId, signal !== undefined ? { signal } : undefined)
+      : await persistence.stat(sessionId)
+    return stat ?? undefined
+  } catch (error) {
+    if (signal?.aborted) throw error
+    return undefined
+  }
+}
+
 /**
  * Historical DSH 0.2 organize host capabilities (consumed by DSH_0_2_ADAPTER).
  */
@@ -163,7 +193,7 @@ export const detectHostCapabilities = (ctx) => {
     llmStream: has(llm, 'stream'),
     connection: connection !== undefined,
     connectionRequestRejection,
-    requestFenceAvailable: connectionRequestRejection || (webServerAuthorize && connection !== undefined),
+    requestFenceAvailable: connectionRequestRejection || webServerAuthorize,
     configForms: serviceOf(ctx, 'configForms') !== undefined,
   }
 }

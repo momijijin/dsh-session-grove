@@ -62,7 +62,30 @@ export const useLayoutEffect = (effect) => runTestEffect(effect)
 export const useInsertionEffect = () => {}
 export const useImperativeHandle = () => {}
 export const useContext = (context) => context?.defaultValue ?? null
-export const useSyncExternalStore = (_subscribe, getSnapshot) => getSnapshot()
+/**
+ * Opt-in external-store observer: a test may set
+ * `globalThis.__DSG_REACT_TEST_SYNC_STORES__` to an array before calling a
+ * component/hook. Each `useSyncExternalStore(subscribe, getSnapshot)` call
+ * then subscribes a live listener, records `{ getSnapshot, notifications,
+ * unsubscribe }` in that array, and returns `getSnapshot()`. Without the array
+ * the hook stays a zero-overhead `getSnapshot()` call.
+ */
+export const useSyncExternalStore = (subscribe, getSnapshot) => {
+  const stores = globalThis.__DSG_REACT_TEST_SYNC_STORES__
+  if (Array.isArray(stores) && typeof subscribe === 'function') {
+    const record = {
+      getSnapshot,
+      notifications: 0,
+      unsubscribe: () => {},
+    }
+    const unsubscribe = subscribe(() => {
+      record.notifications += 1
+    })
+    if (typeof unsubscribe === 'function') record.unsubscribe = unsubscribe
+    stores.push(record)
+  }
+  return getSnapshot()
+}
 export const useId = () => ':react-test:'
 export const useDebugValue = () => {}
 export const useTransition = () => [false, (callback) => callback()]

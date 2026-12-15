@@ -40,6 +40,7 @@ import {
 import { createOrganizeEnumerator } from './organize-enumerator.js'
 import { SUMMARY_CHAR_LIMIT, createOrganizeLlm, mergeClusterOutputs } from './organize-llm.js'
 import { modelInCatalog, preferredOrganizeModel, readOrganizeModelCatalog } from './organize-models.js'
+import { runConcurrentPool } from './organize-pool.js'
 import { organizeDocDigest } from './organize-profile.js'
 import { assertDraft, assertPreviewCapacity, backgroundProtocol, buildDurablePreview, comparisonHashes, draftItems } from './organize-preview-record.js'
 import { diagnosticField, logOrganizePreflight } from './organize-run-diagnostics.js'
@@ -117,45 +118,34 @@ const checkCallerSignal = (signal, onAbort) => {
   }
 }
 
-const mapQuickBatches = async (items, { signal, assertCurrent, concurrency = QUICK_BATCH_CONCURRENCY }, mapper) => {
-  const siblings = new AbortController()
-  const shared = signal ? AbortSignal.any([signal, siblings.signal]) : siblings.signal
-  const stop = (error) => siblings.abort(error) // first failure owns the reason
-  const check = async (onAbort) => {
-    checkCallerSignal(shared, onAbort)
-    const verify = (assertLive) => {
-      try {
-        checkCallerSignal(shared, onAbort)
-        if (typeof assertLive === 'function') assertLive()
-      } catch (error) {
-        stop(error)
-        throw error
+const mapQuickBatches = (items, { signal, assertCurrent, concurrency = QUICK_BATCH_CONCURRENCY, onActive, onItem }, mapper) => {
+  let check
+  return runConcurrentPool(items, {
+    concurrency,
+    signal,
+    onActive,
+    onResult: (value, { signal: shared }) => {
+      if (!shared.aborted) onItem?.(true)
+      return value
+    },
+  }, (item, { signal: shared, abort: stop, workIndex, workTotal }) => {
+    check ??= async (onAbort) => {
+      checkCallerSignal(shared, onAbort)
+      const verify = (assertLive) => {
+        try {
+          checkCallerSignal(shared, onAbort)
+          if (typeof assertLive === 'function') assertLive()
+        } catch (error) {
+          stop(error)
+          throw error
+        }
       }
+      const assertLive = await assertCurrent(onAbort).catch((error) => { stop(error); throw error })
+      verify(assertLive)
+      return () => verify(assertLive)
     }
-    const assertLive = await assertCurrent(onAbort).catch((error) => { stop(error); throw error })
-    verify(assertLive)
-    return () => verify(assertLive)
-  }
-  const results = new Array(items.length)
-  let cursor = 0
-  const worker = async () => {
-    try {
-      while (!shared.aborted && cursor < items.length) {
-        const index = cursor++
-        results[index] = await mapper(items[index], {
-          signal: shared, assertCurrent: check, onFailure: stop, workIndex: index + 1, workTotal: items.length,
-        })
-      }
-    } catch (error) {
-      stop(error)
-    }
-  }
-  // Workers catch their own failures, so this is a join, not fail-fast.
-  // An adapter ignoring abort still occupies the slot until its stream settles.
-  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker))
-  signal?.throwIfAborted()
-  siblings.signal.throwIfAborted()
-  return results
+    return mapper(item, { signal: shared, assertCurrent: check, onFailure: stop, workIndex, workTotal })
+  })
 }
 
 const llmFailed = (reason, message) => fail(502, 'organize-llm-failed', { reason, message })
@@ -759,11 +749,11 @@ export const createOrganizeService = ({
     let sameParentOnly = false
     if (body.mode === 'quick') {
       const progress = enter('quick', requests.length)
-      const outputs = await mapQuickBatches(requests, { ...control, concurrency: quickConcurrency }, async (request, batchControl) => {
-        let generated
-        try {
-          progress.onActive(1)
-          generated = await llm.generateJson({
+      const outputs = await mapQuickBatches(
+        requests,
+        { ...control, concurrency: quickConcurrency, onActive: progress.onActive, onItem: progress.onItem },
+        async (request, batchControl) => {
+          const generated = await llm.generateJson({
             ...control,
             ...progress,
             ...batchControl,
@@ -773,12 +763,9 @@ export const createOrganizeService = ({
             attempts: 2,
             phase: requests.length > 1 ? 'quick-batch' : 'quick',
           })
-        } finally {
-          progress.onActive(-1)
-        }
-        progress.onItem(true)
-        return generated.value
-      })
+          return generated.value
+        },
+      )
       raw = outputs.length === 1 ? outputs[0] : mergeClusterOutputs(outputs)
       if (outputs.length > 1) extraWarnings = raw.warnings
     } else {

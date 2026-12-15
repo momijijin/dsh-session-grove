@@ -22,6 +22,7 @@ import {
 import { buildControlCatalog } from '../core/catalog.js'
 import { DEFAULT_PROFILE_ID } from './constants.js'
 import { controlPlanHash, resolveControlProfile, withProfileStorage } from './profile-policy.js'
+import { inspectSession, renameSession, setSessionArchived } from './session-control.js'
 
 export const TOOL_NAME = 'session_grove_control'
 
@@ -129,21 +130,6 @@ export const createControlTool = (options) => {
       }
     }
     return { result }
-  }
-
-  const liveSession = (sessionId) => {
-    const sessions = getService('sessions')
-    if (sessions === null || typeof sessions.get !== 'function') return null
-    try {
-      return sessions.get(sessionId) ?? null
-    } catch {
-      return null
-    }
-  }
-
-  const archivedIds = () => {
-    const registry = getService('workspaceRegistry')
-    return registry !== null && Array.isArray(registry.archivedSessionIds) ? registry.archivedSessionIds : null
   }
 
   const execute = async (args) => {
@@ -278,29 +264,7 @@ export const createControlTool = (options) => {
     }
 
     if (action === 'session_inspect') {
-      const live = liveSession(args.sessionId)
-      const archived = archivedIds()
-      if (live === null && archived === null) {
-        return failure('service-unavailable', 'session services are unavailable')
-      }
-      if (live === null && archived.includes(args.sessionId) !== true) {
-        return failure('session-not-found', 'session not found', { sessionId: args.sessionId })
-      }
-      let title = null
-      if (live !== null) {
-        try {
-          title = getService('sessionTitle')?.get?.(live)?.title ?? null
-        } catch {
-          title = null
-        }
-      }
-      return {
-        ok: true,
-        sessionId: args.sessionId,
-        live: live !== null,
-        archived: archived?.includes(args.sessionId) === true,
-        title,
-      }
+      return inspectSession(getService, args.sessionId, { includeDefaultMessage: true }).body
     }
 
     if (action === 'session_rename') {
@@ -310,28 +274,11 @@ export const createControlTool = (options) => {
       if (args.expectedTitle !== undefined && typeof args.expectedTitle !== 'string') {
         return failure('invalid-title', 'expectedTitle must be a string', { field: 'expectedTitle' })
       }
-      const live = liveSession(args.sessionId)
-      if (live === null) return failure('session-not-live', 'session title can only be changed while live')
-      const titleService = getService('sessionTitle')
-      if (titleService === null || typeof titleService.rename !== 'function') {
-        return failure('service-unavailable', 'session title service is unavailable')
-      }
-      let current = null
-      try {
-        current = titleService.get?.(live)?.title ?? null
-      } catch {
-        current = null
-      }
-      if (args.expectedTitle !== undefined && args.expectedTitle !== current) {
-        return failure('title-changed', 'session title changed', { expectedTitle: args.expectedTitle, title: current })
-      }
-      if (current === args.title) return { ok: true, sessionId: args.sessionId, title: args.title }
-      try {
-        const next = titleService.rename(live, args.title)
-        return { ok: true, sessionId: args.sessionId, title: next?.title ?? args.title }
-      } catch (error) {
-        return failure('session-operation-failed', error instanceof Error ? error.message : String(error))
-      }
+      return renameSession(
+        getService,
+        { sessionId: args.sessionId, title: args.title, expectedTitle: args.expectedTitle },
+        { includeDefaultMessage: true },
+      ).body
     }
 
     if (typeof args.archived !== 'boolean') {
@@ -343,28 +290,18 @@ export const createControlTool = (options) => {
     if (args.stopActivity !== undefined && typeof args.stopActivity !== 'boolean') {
       return failure('invalid-stop-activity', 'stopActivity must be a boolean', { field: 'stopActivity' })
     }
-    const registry = getService('workspaceRegistry')
-    if (registry === null || typeof registry.archiveSession !== 'function' || typeof registry.unarchiveSession !== 'function') {
-      return failure('service-unavailable', 'workspace registry is unavailable')
-    }
-    const current = Array.isArray(registry.archivedSessionIds) && registry.archivedSessionIds.includes(args.sessionId)
-    if (args.expectedArchived !== undefined && args.expectedArchived !== current) {
-      return failure('archive-changed', 'archived state changed', {
-        expectedArchived: args.expectedArchived,
-        archived: current,
-      })
-    }
-    if (current === args.archived) return { ok: true, sessionId: args.sessionId, archived: current }
-    try {
-      if (args.archived) {
-        await registry.archiveSession(args.sessionId, args.stopActivity === true ? { stopActivity: true } : {})
-      } else {
-        await registry.unarchiveSession(args.sessionId)
-      }
-      return { ok: true, sessionId: args.sessionId, archived: args.archived }
-    } catch (error) {
-      return failure('session-operation-failed', error instanceof Error ? error.message : String(error))
-    }
+    return (
+      await setSessionArchived(
+        getService,
+        {
+          sessionId: args.sessionId,
+          archived: args.archived,
+          expectedArchived: args.expectedArchived,
+          stopActivity: args.stopActivity,
+        },
+        { includeDefaultMessage: true },
+      )
+    ).body
   }
 
   return {

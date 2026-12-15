@@ -206,7 +206,10 @@ const validateOperation = (operation, index) => {
   if (!isPlainRecord(operation)) {
     return fail('invalid-operation', 'operation must be an object', index, { expected: 'object' })
   }
-  const schema = OPERATION_SCHEMAS[operation.op]
+  const schema =
+    typeof operation.op === 'string' && Object.hasOwn(OPERATION_SCHEMAS, operation.op)
+      ? OPERATION_SCHEMAS[operation.op]
+      : undefined
   if (schema === undefined) {
     return fail('unknown-operation', `unknown operation ${JSON.stringify(operation.op)}`, index, {
       field: 'op',

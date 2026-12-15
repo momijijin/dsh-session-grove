@@ -413,3 +413,49 @@ test('atomic rename failures reconcile under the current claim and preserve malf
   assert.equal(await readFile(env.markerPath, 'utf8'), malformed)
   await owner.dispose()
 })
+
+test('same-PID claim with different bootToken is reclaimed while same-process bootToken stays mutually exclusive', async (t) => {
+  const env = await fixture(t)
+  const firstBoot = '1111222233334444'
+  const secondBoot = 'aaaabbbbccccdddd'
+
+  const first = await env.open('epoch-1', { pid: process.pid, bootToken: firstBoot })
+  const [firstClaim] = await env.claimNames()
+  assert.match(firstClaim, new RegExp(`^organize-run-claim-${process.pid}-${firstBoot}[a-f0-9]{16}$`))
+
+  // Same PID + same bootToken (in-process double mount) must fail closed even if isAlive returns false.
+  await assert.rejects(
+    env.open('epoch-same-boot', { pid: process.pid, bootToken: firstBoot, isAlive: () => false }),
+    busy,
+  )
+  assert.deepEqual(await env.claimNames(), [firstClaim])
+
+  // Same PID + different bootToken (PID-1 container restart / PID reuse) reclaims stale claim.
+  const restarted = await env.open('epoch-2', { pid: process.pid, bootToken: secondBoot, isAlive: () => true })
+  const claimsAfter = await env.claimNames()
+  assert.equal(claimsAfter.length, 1)
+  assert.notEqual(claimsAfter[0], firstClaim)
+  assert.match(claimsAfter[0], new RegExp(`^organize-run-claim-${process.pid}-${secondBoot}[a-f0-9]{16}$`))
+
+  await restarted.dispose()
+  assert.deepEqual(await env.claimNames(), [])
+  await first.dispose()
+})
+
+test('quarantineCorrupt copies corrupt marker aside and resets to idle v1 while load stays read-only', async (t) => {
+  const env = await fixture(t)
+  const owner = await env.open('first')
+  const corrupt = '{"version":1,"active":broken'
+  await writeFile(env.markerPath, corrupt, 'utf8')
+
+  // load() stays strictly read-only.
+  await assert.rejects(owner.load(), invalid)
+  assert.equal(await readFile(env.markerPath, 'utf8'), corrupt)
+
+  const quarantined = await owner.quarantineCorrupt()
+  assert.match(quarantined.quarantinedTo, /organize-run-recovery\.corrupt-.*\.json$/)
+  assert.equal(await readFile(quarantined.quarantinedTo, 'utf8'), corrupt)
+  assert.deepEqual(quarantined.record, { version: 1, active: null, lastReceipt: null })
+  assert.deepEqual(await owner.load(), { version: 1, active: null, lastReceipt: null })
+  await owner.dispose()
+})

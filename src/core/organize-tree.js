@@ -303,10 +303,32 @@ const filterCandidateTree = (tree, query) => {
   }
 }
 
+/**
+ * Find a tree node by key (either the virtual ungrouped bucket or a nested group).
+ *
+ * @param {{ ungrouped?: object | null, groups?: object[] } | null | undefined} tree
+ * @param {string} groupKey
+ * @returns {object | null}
+ */
+const findNodeInTree = (tree, groupKey) => {
+  if (!tree || typeof groupKey !== 'string' || groupKey === '') return null
+  if (tree.ungrouped?.key === groupKey) return tree.ungrouped
+  const visit = (nodes) => {
+    for (const node of nodes) {
+      if (node.key === groupKey) return node
+      const found = visit(node.children)
+      if (found) return found
+    }
+    return null
+  }
+  return visit(tree.groups ?? [])
+}
+
 export {
   UNGROUPED_NODE_KEY,
   buildCandidateTree,
   groupCheckState,
   toggleGroupSelection,
   filterCandidateTree,
+  findNodeInTree,
 }

@@ -59,6 +59,7 @@ page.on('console', (msg) => {
 })
 
 const dismissOverlays = async () => {
+  let cleanPasses = 0
   for (let attempt = 0; attempt < 12; attempt += 1) {
     const stillBlocked = await page.evaluate(() => {
       const dialogs = Array.from(document.querySelectorAll('[role="dialog"]'))
@@ -69,16 +70,22 @@ const dismissOverlays = async () => {
           continue
         }
         const continueButton = Array.from(dialog.querySelectorAll('button')).find((button) =>
-          /^(Continue|继续|続行|OK|Got it)$/i.test((button.textContent ?? '').trim()),
+          /^(Continue|继续|続行|続ける|OK|Got it)$/i.test((button.textContent ?? '').trim()),
         )
         if (continueButton) continueButton.click()
       }
-      const mask = document.querySelector('[class*="_mask_"]')
+      const mask = document.querySelector('[class*="_mask_"], [class*="_mask"]')
       if (dialogs.length === 0 && mask === null) return false
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       return true
     })
-    if (!stillBlocked) return
+    if (!stillBlocked) {
+      cleanPasses += 1
+      // Official 0.3.0-rc.2 opens "Get started" ~500-800ms after Preview Notice closes.
+      if (cleanPasses >= 3) return
+    } else {
+      cleanPasses = 0
+    }
     await page.waitForTimeout(400)
   }
 }

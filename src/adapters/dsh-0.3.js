@@ -18,6 +18,7 @@ import {
   TESTED_DSH_0_3_VERSION,
   detectClientCapabilities,
   detectHostCapabilities,
+  readColdStatWith,
   serviceOf,
 } from './dsh-capabilities.js'
 
@@ -25,10 +26,7 @@ const host = Object.freeze({
   fenceMode: 'webServerAuthorize',
 
   matchesFence(ctx) {
-    return (
-      typeof serviceOf(ctx, 'webServer')?.authorize === 'function' &&
-      serviceOf(ctx, 'connection') !== undefined
-    )
+    return typeof serviceOf(ctx, 'webServer')?.authorize === 'function'
   },
 
   matchesRouteAuth(ctx) {
@@ -84,19 +82,13 @@ const host = Object.freeze({
   probeProjection(getService) {
     const projections = serviceOf(getService, 'sessionProjections')
     if (typeof projections?.getProjectionsFromCache !== 'function') return 'no-cache'
-    if (typeof projections?.getProjections !== 'function' && typeof projections?.snapshot !== 'function') {
-      return 'no-projections'
-    }
+    if (typeof projections?.getProjections !== 'function') return 'no-projections'
     return null
   },
 
   readLiveProjection(getService, liveSession, keys) {
     try {
-      const projections = serviceOf(getService, 'sessionProjections')
-      const snapshot =
-        typeof projections?.getProjections === 'function'
-          ? projections.getProjections(liveSession, keys)
-          : projections?.snapshot?.(liveSession, keys)
+      const snapshot = serviceOf(getService, 'sessionProjections')?.getProjections?.(liveSession, keys)
       if (snapshot === null || snapshot === undefined) return undefined
       if (typeof snapshot === 'object' && 'error' in snapshot) return undefined
       return snapshot
@@ -105,20 +97,13 @@ const host = Object.freeze({
     }
   },
 
-  readLiveState(getService, liveSession, key) {
+  readLiveState(_getService, liveSession, key) {
     try {
       const readonlyView = liveSession?.readonlyView?.()
-      if (typeof readonlyView?.getState === 'function') {
-        const entry = readonlyView.getState(key)
-        if (entry !== undefined) {
-          return entry?.meta?.error ? undefined : entry?.value
-        }
-      }
-    } catch {
-      /* fall through to sessionProjections.stateOf */
-    }
-    try {
-      return serviceOf(getService, 'sessionProjections')?.stateOf?.(liveSession, key)
+      if (typeof readonlyView?.getState !== 'function') return undefined
+      const entry = readonlyView.getState(key)
+      if (entry === undefined) return undefined
+      return entry?.meta?.error ? undefined : entry?.value
     } catch {
       return undefined
     }
@@ -145,15 +130,8 @@ const host = Object.freeze({
     }
   },
 
-  async readColdStat(getService, sessionId, signal) {
-    const persistence = serviceOf(getService, 'sessionPersistence')
-    if (typeof persistence?.stat !== 'function') return undefined
-    try {
-      return (await persistence.stat(sessionId, signal !== undefined ? { signal } : undefined)) ?? undefined
-    } catch (error) {
-      if (signal?.aborted) throw error
-      return undefined
-    }
+  readColdStat(getService, sessionId, signal) {
+    return readColdStatWith(getService, sessionId, signal, true)
   },
 })
 

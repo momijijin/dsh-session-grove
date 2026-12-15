@@ -76,19 +76,20 @@ export const checkHostFence = (ctx, req, peer) => {
       allowed: false,
       status: 503,
       via: 'fail-closed',
-      reason: 'connection.requestRejection is unavailable',
+      reason: 'no supported host request fence is available',
     }
   }
   return adapter.host.checkRequest(ctx, req, peer)
 }
 
 /**
- * Build host-generation route registration auth fields (empty on DSH 0.2,
- * `auth` policy on DSH 0.3 when `webServer.authorize` is present).
+ * Build host-generation route registration auth fields derived from the same
+ * active fence adapter (`fenceAdapterOf`) so a dual-surface host never mixes
+ * 0.2 `requestRejection` with 0.3 `routeAuth`.
  */
 export const routeAuthFor = (ctx, options) => {
-  const adapter = DSH_ADAPTERS.find((candidate) => candidate.host.matchesRouteAuth(ctx)) ?? null
-  return adapter === null ? {} : adapter.host.routeAuth(options)
+  const adapter = fenceAdapterOf(ctx)
+  return adapter !== null && adapter.host.matchesRouteAuth(ctx) ? adapter.host.routeAuth(options) : {}
 }
 
 /**

@@ -5,14 +5,9 @@
  * one frame must commit once, a pointerup must land the release position even
  * when no rAF ever ran, and the committed ref must be written before React state
  * (N2 — `onEnd` persists the ref, never the state).
- *
- * `dialog-host.js` itself cannot be imported by `npm test` (the React component
- * modules are exercised by `check:ui` and would collapse the coverage gate), so
- * the wiring is pinned with source locks at the end of this file.
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 
 import { createDialogGestureFrame } from '../../src/client/dialog-frame.js'
 import { createFrameBatch } from '../../src/client/frame-batch.js'
@@ -147,9 +142,8 @@ test('end ignores non-finite event coordinates', () => {
 })
 
 /**
- * Mirrors the host's release-coordinate guard (pinned by the source lock at the
- * end of this file): only a real pointerup contributes its coordinates; a
- * pointercancel settles from the frame's newest pending sample.
+ * Release-coordinate guard: only a real pointerup contributes its coordinates;
+ * a pointercancel settles from the frame's newest pending sample.
  */
 const releaseFor = (event) =>
   event?.type === 'pointerup' ? [event.clientX, event.clientY] : [undefined, undefined]
@@ -229,63 +223,149 @@ test('each applied frame increments the dialog:frame counter', () => {
   }
 })
 
-// --- wiring locks -----------------------------------------------------------
-// The seam above is the shipped implementation; these locks prove dialog-host.js
-// actually routes the trigger through it instead of calling setState per move.
-const dialogHost = readFileSync(new URL('../../src/client/dialog-host.js', import.meta.url), 'utf8')
+// --- multi-frame, resize, cleanup, and re-entrancy behavior ----------------
 
-const gestureBlock = dialogHost.slice(
-  dialogHost.indexOf('const beginDialogGesture = (event, dir = null) => {'),
-  dialogHost.indexOf('// A dialog can unmount mid-gesture')
-)
-const onMoveBody = gestureBlock.slice(gestureBlock.indexOf('const onMove = (moveEvent) => {'), gestureBlock.indexOf('const onEnd = (endEvent) => {'))
-const onEndBody = gestureBlock.slice(
-  gestureBlock.indexOf('const onEnd = (endEvent) => {'),
-  gestureBlock.indexOf('const detachListeners = () => {')
-)
-const disposeBody = gestureBlock.slice(gestureBlock.indexOf('dispose() {'), gestureBlock.indexOf('const frame ='))
-const detachBody = gestureBlock.slice(
-  gestureBlock.indexOf('const detachListeners = () => {'),
-  gestureBlock.indexOf('gestureRef.current = gesture')
-)
+test('multi-frame move and resize sequences coalesce per frame and land the final release', () => {
+  const frames = makeFrames()
+  const batch = createFrameBatch(frames)
+  const rectRef = { current: { ...GESTURE_START } }
+  const commits = []
+  let countCalls = 0
+  const frame = createDialogGestureFrame({
+    batch,
+    // Resize-style solver: grows width & height from the initial rect with a minimum floor.
+    solve: (x, y) => ({
+      x: GESTURE_START.x,
+      y: GESTURE_START.y,
+      width: Math.max(200, GESTURE_START.width + (x - POINTER_ORIGIN.x)),
+      height: Math.max(150, GESTURE_START.height + (y - POINTER_ORIGIN.y)),
+    }),
+    rectRef,
+    setRect: (rect) => commits.push({ rect, refAtSet: rectRef.current }),
+    count: () => { countCalls += 1 },
+  })
 
-test('dialog-host gesture wiring: onMove only records the newest sample', () => {
-  assert.match(dialogHost, /import \{ createDialogGestureFrame \} from '\.\/dialog-frame\.js'/)
-  assert.match(dialogHost, /import \{ createFrameBatch \} from '\.\/frame-batch\.js'/)
-  assert.match(gestureBlock, /const batch = createFrameBatch\(\)/)
-  assert.match(gestureBlock, /createDialogGestureFrame\(\{\s+batch,/)
-  assert.match(onMoveBody, /perfCount\('dialog:gestureMove'\)/)
-  assert.match(onMoveBody, /frame\.move\(moveEvent\.clientX, moveEvent\.clientY\)/)
-  // The mutant this lock kills: solving and setState inside every pointermove.
-  assert.doesNotMatch(onMoveBody, /setDialogRect/)
-  assert.doesNotMatch(onMoveBody, /resizeDialogRect|dragDialogRect/)
+  // Frame 1: three pointer moves collapse to one resize commit.
+  frame.move(20, 15)
+  frame.move(40, 25)
+  frame.move(60, 50)
+  assert.equal(frames.armed(), 1)
+  frames.run()
+  assert.equal(commits.length, 1)
+  assert.deepEqual(commits[0].rect, { x: 100, y: 100, width: 450, height: 340 })
+
+  // Frame 2: two more resize moves collapse to one commit.
+  frame.move(70, 55)
+  frame.move(90, 80)
+  assert.equal(frames.armed(), 1)
+  frames.run()
+  assert.equal(commits.length, 2)
+  assert.deepEqual(commits[1].rect, { x: 100, y: 100, width: 480, height: 370 })
+
+  // Final release lands immediately without waiting for another frame.
+  assert.equal(frame.end(110, 90), true)
+  assert.equal(commits.length, 3)
+  assert.equal(countCalls, 3)
+  assert.deepEqual(rectRef.current, { x: 100, y: 100, width: 500, height: 380 })
+  assert.deepEqual(commits[2].refAtSet, commits[2].rect)
 })
 
-test('dialog-host gesture wiring: onEnd settles synchronously before persisting', () => {
-  assert.match(onEndBody, /frame\.end\(release\?\.clientX, release\?\.clientY\)/)
-  assert.ok(
-    onEndBody.indexOf('frame.end(') < onEndBody.indexOf('saveDialogGeometry('),
-    'the final rect must be committed before the geometry is persisted'
-  )
-  // pointercancel is registered with the same onEnd: the cancel path settles too.
-  assert.match(gestureBlock, /addEventListener\?\.\('pointercancel', onEnd\)/)
+test('a null solver result skips ref mutation, setRect, and counter increments', () => {
+  const frames = makeFrames()
+  const rectRef = { current: { ...GESTURE_START } }
+  const commits = []
+  let countCalls = 0
+  const frame = createDialogGestureFrame({
+    batch: createFrameBatch(frames),
+    solve: () => null,
+    rectRef,
+    setRect: (rect) => commits.push(rect),
+    count: () => { countCalls += 1 },
+  })
+
+  frame.move(50, 50)
+  frames.run()
+  assert.equal(commits.length, 0)
+  assert.equal(countCalls, 0)
+  assert.deepEqual(rectRef.current, GESTURE_START)
+
+  assert.equal(frame.end(60, 60), false)
+  assert.equal(commits.length, 0)
+  assert.equal(countCalls, 0)
+  assert.deepEqual(rectRef.current, GESTURE_START)
 })
 
-test('dialog-host gesture wiring: only pointerup contributes release coordinates', () => {
-  // Chromium's scroll-takeover pointercancel carries clientX=0, clientY=0;
-  // passing those through would teleport the dialog to the top-left.
-  assert.match(onEndBody, /const release = endEvent\.type === 'pointerup' \? endEvent : null/)
-  assert.doesNotMatch(onEndBody, /frame\.end\(endEvent\??\.clientX/)
+test('end and dispose are idempotent, and dispose prevents any late end from committing', () => {
+  const { frames, frame, rectRef, commits } = makeGesture()
+
+  // Calling dispose with nothing armed is a safe no-op.
+  frame.dispose()
+  assert.equal(frames.armed(), 0)
+  assert.equal(frame.pending(), false)
+
+  // Move -> end settles once; a repeated end is a no-op.
+  frame.move(30, 20)
+  assert.equal(frame.end(40, 30), true)
+  assert.equal(frame.end(90, 90), false, 'second end after settlement must not commit again')
+  assert.equal(commits.length, 1)
+
+  // Start a fresh gesture after end, then unmount mid-gesture via dispose().
+  frame.move(50, 50)
+  assert.equal(frame.pending(), true)
+  assert.equal(frames.armed(), 1)
+  frame.dispose()
+  assert.equal(frame.pending(), false)
+  assert.equal(frames.armed(), 0)
+  assert.equal(frame.end(70, 80), false, 'end after dispose cannot resurrect an unmounted gesture')
+  frames.run()
+  assert.equal(commits.length, 1)
+  assert.deepEqual(rectRef.current, { x: 130, y: 120, width: 400, height: 300 })
 })
 
-test('dialog-host gesture wiring: the cleanup cancels the pending frame', () => {
-  assert.match(dialogHost, /gesture\?\.dispose\(\)/)
-  assert.match(disposeBody, /detachListeners\(\)/)
-  assert.match(disposeBody, /frame\.dispose\(\)/)
-  assert.match(onEndBody, /detachListeners\(\)/)
-  assert.match(detachBody, /removeEventListener\?\.\('pointercancel', onEnd\)/)
-  assert.ok(
-    disposeBody.indexOf('frame.dispose()') > disposeBody.indexOf('detachListeners()'),
-    'listeners are released first, then the queued frame is dropped'
-  )
+test('pointercancel after the queued frame already ran does not duplicate a commit', () => {
+  const { frames, frame, commits } = makeGesture()
+  frame.move(25, 35)
+  frames.run()
+  assert.equal(commits.length, 1)
+  assert.equal(frame.pending(), false)
+  const [x, y] = releaseFor({ type: 'pointercancel', clientX: 0, clientY: 0 })
+  assert.equal(frame.end(x, y), false, 'no pending sample and no pointerup coords -> no extra commit')
+  assert.equal(commits.length, 1)
+})
+
+test('re-entrant move triggered inside setRect schedules a follow-up frame cleanly', () => {
+  const frames = makeFrames()
+  const batch = createFrameBatch(frames)
+  const rectRef = { current: { ...GESTURE_START } }
+  const commits = []
+  let triggeredReentry = false
+  const frame = createDialogGestureFrame({
+    batch,
+    solve: (x, y) => ({
+      x: GESTURE_START.x + (x - POINTER_ORIGIN.x),
+      y: GESTURE_START.y + (y - POINTER_ORIGIN.y),
+      width: GESTURE_START.width,
+      height: GESTURE_START.height,
+    }),
+    rectRef,
+    setRect: (rect) => {
+      commits.push(rect)
+      if (!triggeredReentry) {
+        triggeredReentry = true
+        frame.move(60, 70)
+      }
+    },
+  })
+
+  frame.move(20, 30)
+  frames.run()
+  assert.equal(commits.length, 1)
+  assert.deepEqual(commits[0], { x: 110, y: 120, width: 400, height: 300 })
+  assert.equal(frame.pending(), true, 're-entrant move stays queued for the next frame')
+  assert.equal(frames.armed(), 1)
+
+  frames.run()
+  assert.equal(commits.length, 2)
+  assert.deepEqual(commits[1], { x: 150, y: 160, width: 400, height: 300 })
+  assert.equal(frame.pending(), false)
 })

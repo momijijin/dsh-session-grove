@@ -303,7 +303,8 @@
   "config.detailsLabel": "ดูรายละเอียดของ {name}",
   "meta": {
     "title": "กลุ่มอิสระ",
-    "description": "ชั้นการจัดกลุ่มแบบอิสระสำหรับแถบด้านข้างของ DSH Desktop: กำหนดเซสชันจากพื้นที่ทำงานที่ต่างกันให้อยู่ในกลุ่มเดียวกันได้ โดยไม่เปลี่ยนสังกัดพื้นที่ทำงานหรือบันทึกเหตุการณ์อย่างเป็นทางการของเซสชัน"
+    "description": "ชั้นการจัดกลุ่มแบบอิสระสำหรับแถบด้านข้างของ DSH Desktop: กำหนดเซสชันจากพื้นที่ทำงานที่ต่างกันให้อยู่ในกลุ่มเดียวกันได้ โดยไม่เปลี่ยนสังกัดพื้นที่ทำงานหรือบันทึกเหตุการณ์อย่างเป็นทางการของเซสชัน",
+    "detail": "docs/readme/README.th.md"
   },
   "toast.forked": "แยกเซสชันแล้วและวางไว้ในกลุ่มต้นทาง",
   "toast.forkPlacementFailed": "แยกเซสชันแล้ว แต่ไม่สามารถวางในกลุ่มต้นทางได้",
@@ -653,7 +654,7 @@
   "organize.candidates.expandAll": "ขยายทั้งหมด",
   "organize.candidates.onlyUngrouped": "เฉพาะยังไม่มีกลุ่ม",
   "organize.candidates.ungrouped": "ยังไม่มีกลุ่ม",
-  "organize.confirm.inlineHint": "ยืนยันการประเมินด้านล่างเพื่อเริ่ม หรือปรับการตั้งค่าด้านบนเพื่อประเมินใหม่",
+  "organize.confirm.inlineHint": "คลิกปุ่มยืนยันด้านล่างเพื่อเริ่ม หรือปรับการตั้งค่าด้านบนเพื่อประเมินใหม่",
   "organize.preview.details": "รายละเอียดการทำงาน",
   "organize.preview.doneEditGroup": "เสร็จสิ้น",
   "organize.preview.editGroup": "แก้ไข",
@@ -672,5 +673,16 @@
   "organize.run.substepSummary": "สรุปแบบขนาน",
   "organize.run.substepCluster": "จัดกลุ่มแบบขนาน",
   "organize.run.substepQuick": "จัดระเบียบแบบขนาน",
-  "organize.run.substepValidate": "รวมและตรวจสอบ"
+  "organize.run.substepValidate": "รวมและตรวจสอบ",
+  "organize.candidates.refresh": "รีเฟรชรายการ",
+  "organize.candidates.deselectMatched": "ยกเลิกการเลือกผลลัพธ์",
+  "organize.candidates.noMatches": "ไม่พบเซสชันที่ตรงกับการค้นหาของคุณ",
+  "organize.candidates.clearSearch": "ล้างการค้นหา",
+  "organize.preview.mergeConfirm": "ยืนยันการรวม",
+  "organize.preview.emptyFilter": "ไม่มีรายการที่ตรงกับตัวกรองปัจจุบัน",
+  "organize.entry.checking": "กำลังตรวจสอบสถานะการจัดระเบียบอัจฉริยะ…",
+  "organize.entry.busy": "โปรดรอให้การเปลี่ยนแปลงกลุ่มที่ค้างอยู่เสร็จสิ้นก่อนเริ่ม",
+  "dialog.sessionNamePlaceholder": "ชื่อเซสชัน",
+  "dialog.nameRequired": "กรุณากรอกชื่อ",
+  "skillRepair.saveFailed": "บันทึกการตั้งค่าไม่สำเร็จ กรุณาลองอีกครั้ง"
 }

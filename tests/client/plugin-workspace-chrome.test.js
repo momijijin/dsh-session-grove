@@ -119,3 +119,64 @@ test('workspace chrome does not retry after unmount', async () => {
   assert.equal(calls.synced, 1)
   chrome.dispose()
 })
+
+test('workspace chrome skips retry timers when viewport width <= 330px', () => {
+  const scheduled = []
+  let syncedCalls = 0
+  const chrome = createWorkspaceChrome({
+    getMode: () => 'workspace',
+    getLabel: () => 'Switch to groups',
+    syncSidebarWidth: () => {
+      syncedCalls += 1
+      return false
+    },
+    isMounted: () => true,
+    installToggle: () => ({ update: () => {}, dispose: () => {} }),
+    getViewportWidth: () => 330,
+    setTimeoutImpl: (fn, ms) => {
+      scheduled.push({ fn, ms })
+      return scheduled.length
+    },
+    clearTimeoutImpl: () => {},
+  })
+  chrome.sync()
+  assert.equal(syncedCalls, 1)
+  assert.equal(scheduled.length, 0, 'narrow viewport <=330px must not schedule retry timers')
+  chrome.dispose()
+})
+
+test('workspace chrome caps sidebar sync retries at 20 with 50ms->200ms backoff', () => {
+  const delays = []
+  let nextTimer = null
+  let syncedCalls = 0
+  const chrome = createWorkspaceChrome({
+    getMode: () => 'workspace',
+    getLabel: () => 'Switch to groups',
+    syncSidebarWidth: () => {
+      syncedCalls += 1
+      return false
+    },
+    isMounted: () => true,
+    installToggle: () => ({ update: () => {}, dispose: () => {} }),
+    getViewportWidth: () => 1280,
+    setTimeoutImpl: (fn, ms) => {
+      delays.push(ms)
+      nextTimer = fn
+      return delays.length
+    },
+    clearTimeoutImpl: () => {
+      nextTimer = null
+    },
+  })
+  chrome.sync()
+  while (nextTimer !== null) {
+    const run = nextTimer
+    nextTimer = null
+    run()
+  }
+  assert.equal(delays.length, 20, 'stops after MAX_SIDEBAR_SYNC_RETRIES = 20 retries')
+  assert.equal(syncedCalls, 21, '1 initial attempt + 20 retries')
+  assert.deepEqual(delays.slice(0, 4), [50, 100, 200, 200])
+  assert.equal(delays.at(-1), 200)
+  chrome.dispose()
+})

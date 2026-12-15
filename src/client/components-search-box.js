@@ -11,7 +11,6 @@ import { clientRuntime as rt } from '../adapters/client-runtime.js'
 import { sessionTitle } from '../core/filter.js'
 import { perfRender } from './perf.js'
 import { buildSearchIndex, matchSessions, splitSearchResultsByVisibility } from '../core/search.js'
-import { groupPath } from '../core/tree.js'
 
 
 const h = createElement
@@ -56,9 +55,11 @@ const SearchBox = ({ store, handlers, sessionsById, workspaces, archivedSessionI
   const boxRef = useRef(null)
   const listboxRef = useRef(null)
 
+  const trimmedQuery = query.trim()
+  const needsIndex = open || trimmedQuery !== ''
   const index = useMemo(
-    () => buildSearchIndex({ doc: store?.doc, sessionsById, workspaces, archivedSessionIds }),
-    [store?.doc, sessionsById, workspaces, archivedSessionIds]
+    () => (needsIndex ? buildSearchIndex({ doc: store?.doc, sessionsById, workspaces, archivedSessionIds }) : []),
+    [needsIndex, store?.doc, sessionsById, workspaces, archivedSessionIds]
   )
   // SPEC §4.5: match the full index, then split by group visibility before the
   // visible rows are capped, so archived-subtree hits are reported instead of
@@ -70,7 +71,7 @@ const SearchBox = ({ store, handlers, sessionsById, workspaces, archivedSessionI
   )
   const results = useMemo(() => split.visible.slice(0, SEARCH_RESULT_LIMIT), [split])
   const hiddenCount = split.hidden.length
-  const visible = open && query.trim() !== ''
+  const visible = open && trimmedQuery !== ''
 
   // Click outside the combobox closes the dropdown (query is kept for editing).
   useEffect(() => {
@@ -90,6 +91,7 @@ const SearchBox = ({ store, handlers, sessionsById, workspaces, archivedSessionI
     const doc = globalThis.document
     const onKeyDown = (event) => {
       if (event.key !== 'Escape') return
+      if (doc?.querySelector?.('.dsg-dialog, .dsg-menu')) return
       if (visible) setOpen(false)
       else onDismiss?.()
     }
@@ -176,7 +178,7 @@ const SearchBox = ({ store, handlers, sessionsById, workspaces, archivedSessionI
     }
     if (event.key === 'Enter' && visible) {
       event.preventDefault()
-      select(activeIndex >= 0 ? results[activeIndex] : undefined)
+      select(activeIndex >= 0 ? results[activeIndex] : results[0])
     }
   }
 

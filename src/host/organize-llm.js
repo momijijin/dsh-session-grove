@@ -17,64 +17,57 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { foldWhitespace } from '../core/organize-candidates.js'
 import {
   deadlineForOutput,
   effectiveBatchSize,
   FIRST_TEXT_LIMIT,
   ORGANIZE_CONCURRENCY,
   ORGANIZE_LIMITS,
-  OUTLINE_PROMPT_LIMIT,
-  OUTLINE_RESPONSE_LIMIT,
   QUICK_BATCH_SIZE,
   QUICK_MAX_TOKENS,
   resolvePhaseOutputCap,
   SUMMARY_MAX_TOKENS,
 } from '../core/organize-limits.js'
-import { normalizeGroupName, promptGroups } from '../core/organize-plan.js'
+import { promptGroups } from '../core/organize-plan.js'
+import {
+  QUICK_SYSTEM_PROMPT,
+  SUMMARY_SYSTEM_PROMPT,
+  buildClusterInput,
+  buildQuickInput,
+  buildSummaryInput,
+  clusterEntryId,
+  logicForBatch,
+  mergeClusterOutputs,
+  nonEmptyGroupId,
+  workspaceBuckets,
+} from '../core/organize-prompt.js'
+import {
+  SUMMARY_CHAR_LIMIT,
+  addUsage,
+  collectUsage,
+  isRetryable,
+  isTerminal,
+  isTokenCount,
+  normalizeSummary,
+  parseReply,
+  reasonOfFailure,
+  repairPrompt,
+  zeroUsage,
+} from '../core/organize-reply.js'
 import { ORGANIZE_QUICK_DEADLINE_MS, ORGANIZE_SUMMARY_DEADLINE_MS } from './constants.js'
 import { budgetExceeded, budgetUnavailable, createOrganizeBudget, isBudgetError } from './organize-budget.js'
+import { runConcurrentPool } from './organize-pool.js'
 import { diagnosticField, emitOrganizeEvent, logOrganizePreflight } from './organize-run-diagnostics.js'
 
-/** Deep summary body cap from spec §3.4.1 (not part of the core limit table). */
-export const SUMMARY_CHAR_LIMIT = 160
-
-/** Secondary summary field cap (project/stage/workItem are display-only hints). */
-const SUMMARY_FIELD_CHAR_LIMIT = 80
-
-/** One topic label cap; at most four topics survive. */
-const SUMMARY_TOPIC_CHAR_LIMIT = 60
-
-/** Maximum new groups carried in the prompt (rule 4 / plan §2.3). */
-const MAX_NEW_GROUPS = ORGANIZE_LIMITS.MAX_NEW_GROUPS
-
-/**
- * Fixed English system prompt (spec §3.5). User-visible copy never comes from
- * here: this text only steers the model.
- */
-export const QUICK_SYSTEM_PROMPT = [
-  'You group AI coding-assistant sessions into folders.',
-  'Rules:',
-  '1. Use ONLY ids from input.groups[].id as parentId. Never invent ids.',
-  "2. New groups are leaves: a new group cannot be another new group's parent.",
-  '3. Prefer the deepest matching existing group. Avoid assigning to a container parent (childCount > 0, sessionCount === 0) or creating siblings beside its child buckets; nest new leaves inside a matching child bucket, or use null only when none fits.',
-  '4. Create at most 8 new groups; fewer is better.',
-  '5. Assign every session exactly once, or put it in unassigned with a short reason.',
-  '6. confidence must be "high", "medium" or "low".',
-  '7. Reply with ONE JSON object, no markdown, no prose.',
-  '8. When logic.preset is "time", group only by the bucket names carried in input.logic.timeBuckets (today, this-week, this-month, older); never invent time labels.',
-  '9. Infer project and stage from sessions[].cwd, title, and summaries. A generic child group name alone is not enough without its path.',
-  '10. assignments[].target and groups[].parentId must be an exact input.groups[].id or one of your declared new refs. A group path or name is context, never a target id.',
-].join('\n')
-
-/** Deep-mode per-session summary prompt (spec §3.4.1 output contract). */
-export const SUMMARY_SYSTEM_PROMPT = [
-  'You summarize one AI coding-assistant session for later folder clustering.',
-  'Reply with ONE JSON object and nothing else:',
-  '{"summary":"<=160 chars","project":"short name","stage":"objective phase: design, in-progress, done, blocked, or empty","topics":["<=4 short labels"],"workItem":"short name"}',
-  'Base the summary only on the provided title, workspace, counts and message excerpts.',
-  'Never invent content that is not in the input; keep it factual and short.',
-].join('\n')
+export {
+  QUICK_SYSTEM_PROMPT,
+  SUMMARY_CHAR_LIMIT,
+  SUMMARY_SYSTEM_PROMPT,
+  buildClusterInput,
+  buildQuickInput,
+  buildSummaryInput,
+  mergeClusterOutputs,
+}
 
 /* --------------------------------------------------------------- helpers */
 
@@ -83,85 +76,10 @@ const coded = (status, code, extra = {}) =>
 
 const asString = (value) => (typeof value === 'string' ? value : '')
 
-const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
-
-const zeroUsage = () => ({ inputTokens: 0, outputTokens: 0, totalTokens: 0 })
-
-const TOKEN_FIELDS = ['inputTokens', 'outputTokens', 'totalTokens']
-const isTokenCount = (value) => Number.isSafeInteger(value) && value >= 0
-
-// The older LLM seam returns numeric counters; the worker receives the
-// nullable, per-dispatch measurements separately and preserves missing fields.
-const addUsage = (left, right) => Object.fromEntries(TOKEN_FIELDS.map((key) => [
-  key, (left?.[key] ?? 0) + (right?.[key] ?? 0),
-]))
-
-const collectUsage = () => {
-  const deltas = {}
-  const final = {}
-  let missingDeltaTotal = false
-  return {
-    record(usage, cumulative = false) {
-      if (!cumulative && !isTokenCount(usage?.totalTokens)
-        && (isTokenCount(usage?.inputTokens) || isTokenCount(usage?.outputTokens))) {
-        missingDeltaTotal = true
-      }
-      for (const key of TOKEN_FIELDS) {
-        const value = usage?.[key]
-        if (!isTokenCount(value)) continue
-        if (cumulative) final[key] = value
-        else deltas[key] = (deltas[key] ?? 0) + value
-      }
-    },
-    report() {
-      const inputTokens = final.inputTokens ?? deltas.inputTokens ?? null
-      const outputTokens = final.outputTokens ?? deltas.outputTokens ?? null
-      const sum = inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : null
-      const deltaTotal = deltas.totalTokens ?? null
-      const correctedComponent = ['inputTokens', 'outputTokens'].some((key) =>
-        deltas[key] !== undefined && final[key] !== undefined && final[key] !== deltas[key])
-      // A cumulative report can fill a missing breakdown without changing the
-      // coverage of a provider total. A correction to an already measured
-      // component or an unpriced delta leaves that earlier total unverified.
-      const totalTokens = final.totalTokens ?? (deltaTotal === null
-        ? sum
-        : missingDeltaTotal || correctedComponent ? null : deltaTotal)
-      return { inputTokens, outputTokens, totalTokens }
-    },
-  }
-}
-
-const TERMINAL_REASONS = new Set(['credential', 'sign-in', 'auth', 'quota', 'model-unavailable', 'invalid-effort'])
 const STREAM_FINISHES = new Set(['stop', 'max-tokens', 'error', 'aborted', 'tool-calls'])
 const stopSource = (error) => error.reason === 'aborted' ? 'abort-signal' : 'deadline'
 
-/** Reasons that are terminal for a whole run (no retry, no per-session skip). */
-const isTerminal = (error) => TERMINAL_REASONS.has(error?.reason)
 const isAuthoritativeFailure = (error) => isTerminal(error) || isBudgetError(error)
-
-/** A provider abort may consume a summary retry; a cancelled signal never may. */
-const isRetryable = (error, signal, phase) =>
-  !signal?.aborted && error?.code === 'organize-llm-failed' && !isTerminal(error)
-  && error.reason !== 'format' && error.reason !== 'truncated'
-  && (error.reason !== 'aborted' || phase === 'summary')
-
-/**
- * Map an upstream failure code onto the pinned reason vocabulary
- * (`credential|sign-in|auth|quota|timeout|aborted|format|empty` plus the
- * generic `error` bucket rendered by `organize.failed.body`).
- */
-const reasonOfFailure = (failure) => {
-  const code = asString(failure?.code).toUpperCase()
-  if (code === 'MISSING_CREDENTIAL') return 'credential'
-  if (code === 'ACCOUNT_SIGN_IN_REQUIRED') return 'sign-in'
-  if (code === 'AUTH' || code === 'AUTHENTICATION' || code === 'UNAUTHORIZED') return 'auth'
-  if (code === 'QUOTA' || code === 'ACCOUNT_QUOTA_EXHAUSTED') return 'quota'
-  if (code === 'UNSUPPORTED_REASONING_EFFORT') return 'invalid-effort'
-  if (code === 'UNKNOWN_MODEL' || code === 'UNKNOWN_PROVIDER') return 'model-unavailable'
-  if (code === 'TIMEOUT' || code === 'ETIMEDOUT') return 'timeout'
-  if (code === 'ABORTED' || code === 'ABORT' || code === 'CANCELLED') return 'aborted'
-  return 'error'
-}
 
 const fail = (reason, message) => coded(502, 'organize-llm-failed', { reason, message })
 
@@ -213,99 +131,6 @@ export const probeLlm = async (getService) => {
   return { available: true, reason: null, model: { provider, model } }
 }
 
-/* ------------------------------------------------------------- prompt inputs */
-
-const REORGANIZE_RULE =
-  'Sessions with currentGroupId are already in that group; keep currentGroupId if it fits well, or assign another group only when it clearly fits better.'
-
-const nonEmptyGroupId = (value) => (typeof value === 'string' && value !== '' ? value : null)
-
-const candidateWire = (candidate) => {
-  const currentGroupId = nonEmptyGroupId(candidate?.groupId)
-  return {
-    id: asString(candidate?.id),
-    title: candidate?.title ?? null,
-    cwd: candidate?.cwd ?? null,
-    updatedAt: Number.isFinite(candidate?.updatedAt) ? candidate.updatedAt : 0,
-    ...(currentGroupId === null ? {} : { currentGroupId }),
-  }
-}
-
-/**
- * Fast-mode input JSON (spec §3.5): non-archived group tree, candidate
- * identities and the logic block (`timeBuckets` passes through verbatim).
- */
-export const buildQuickInput = ({ doc, groups, candidates, logic } = {}) => {
-  const list = Array.isArray(candidates) ? candidates : []
-  const sessions = list.map(candidateWire)
-  const hasGrouped = sessions.some((session) => session.currentGroupId !== undefined)
-  return JSON.stringify({
-    version: 1,
-    logic: logic ?? { preset: '', text: '' },
-    limits: { maxNewGroups: MAX_NEW_GROUPS },
-    ...(hasGrouped ? { reorganizeRule: REORGANIZE_RULE } : {}),
-    groups: groups ?? promptGroups(doc),
-    sessions,
-  })
-}
-
-const excerpt = (value, limit) => [...asString(value)].slice(0, limit).join('')
-
-const turnExcerpt = (turn, limit) => turn == null ? null : {
-  prompt: excerpt(turn.prompt, Math.min(limit, OUTLINE_PROMPT_LIMIT)),
-  response: excerpt(turn.response, Math.min(limit, OUTLINE_RESPONSE_LIMIT)),
-}
-
-/** Render only the projected first/head/tail snippets, never session logs. */
-export const buildSummaryInput = (candidate, limit = FIRST_TEXT_LIMIT) =>
-  JSON.stringify({
-    id: asString(candidate?.id),
-    title: candidate?.title ?? null,
-    cwd: candidate?.cwd ?? null,
-    turns: Number.isFinite(candidate?.turns) ? candidate.turns : 0,
-    steps: Number.isFinite(candidate?.steps) ? candidate.steps : 0,
-    first: excerpt(candidate?.firstText, limit),
-    head: turnExcerpt(candidate?.outlineHead, limit),
-    tail: turnExcerpt(candidate?.outlineTail, limit),
-  })
-
-// Estimate entries carry `id`; the actual summary rows carry `sessionId`.
-const clusterEntryId = (entry) => asString(entry?.id ?? entry?.sessionId)
-
-const clusterEntry = (entry) => {
-  const currentGroupId = nonEmptyGroupId(entry?.groupId)
-  return {
-    id: clusterEntryId(entry),
-    title: entry?.title ?? null,
-    cwd: entry?.cwd ?? null,
-    updatedAt: Number.isFinite(entry?.updatedAt) ? entry.updatedAt : 0,
-    ...(currentGroupId === null ? {} : { currentGroupId }),
-    summary: asString(entry?.summary),
-    project: asString(entry?.project),
-    stage: asString(entry?.stage),
-    topics: Array.isArray(entry?.topics)
-      ? entry.topics.filter((topic) => typeof topic === 'string').slice(0, 4)
-      : [],
-    workItem: asString(entry?.workItem),
-  }
-}
-
-/** Cluster input JSON (same output schema as fast mode, spec §3.4.2). */
-export const buildClusterInput = ({ doc, groups, logic, entries } = {}) => {
-  const list = Array.isArray(entries) ? entries : []
-  const tree = Array.isArray(groups) ? groups : promptGroups(doc)
-  const sessions = list.map(clusterEntry)
-  const hasGrouped = sessions.some((session) => session.currentGroupId !== undefined)
-  return JSON.stringify({
-    version: 1,
-    logic: logic ?? { preset: '', text: '' },
-    limits: { maxNewGroups: MAX_NEW_GROUPS },
-    ...(hasGrouped ? { reorganizeRule: REORGANIZE_RULE } : {}),
-    groups: tree,
-    sessions,
-  })
-}
-
 /* ---------------------------------------------------------- request planning */
 
 // This is the complete public native budget projection. In particular, do
@@ -343,109 +168,6 @@ const planInOrder = (entries, render, maxItems = Infinity) => {
   }
   if (accepted !== null) planned.push(accepted)
   return planned
-}
-
-const workspaceBuckets = (entries) => {
-  const byWorkspace = new Map()
-  for (const entry of entries) {
-    const key = asString(entry?.cwd)
-    const bucket = byWorkspace.get(key) ?? []
-    bucket.push(entry)
-    byWorkspace.set(key, bucket)
-  }
-  return byWorkspace.values()
-}
-
-const logicForBatch = (logic, batch, idOf, scopeTimeBuckets) => {
-  if (!scopeTimeBuckets || logic?.timeBuckets === undefined) return logic
-  const buckets = logic.timeBuckets
-  const ids = batch.map(idOf).filter((id) => Object.hasOwn(buckets, id))
-  return { ...logic, timeBuckets: Object.fromEntries(ids.map((id) => [id, buckets[id]])) }
-}
-
-/* --------------------------------------------------------- output merging */
-
-/**
- * Combine cluster replies. Scoped deep replies can only refer to sessions
- * they were sent. Their names are merged by the normalizer after parent repair.
- * Unscoped callers retain the legacy name/parent merge.
- */
-export const mergeClusterOutputs = (outputs, { sessionIdsByBatch, existingGroups = [] } = {}) => {
-  const scoped = sessionIdsByBatch !== undefined
-  const existingIds = new Set(Array.isArray(existingGroups) ? existingGroups.map((group) => group?.id) : [])
-  const reserved = new Set(existingIds)
-  if (scoped) {
-    // A raw reference which did not resolve within its batch must also stay
-    // clear of every generated ref, including after target trimming.
-    for (const raw of outputs) {
-      for (const group of Array.isArray(raw?.groups) ? raw.groups : []) {
-        reserved.add(asString(group?.parentId).trim())
-      }
-      for (const entry of Array.isArray(raw?.assignments) ? raw.assignments : []) {
-        reserved.add(asString(entry?.target).trim())
-      }
-    }
-  }
-  let nextRef = 0
-  const allocateRef = () => {
-    while (reserved.has(`c${nextRef}`)) nextRef += 1
-    return `c${nextRef++}`
-  }
-  const warnings = []
-  if (outputs.length > 1) warnings.push({ code: 'merged-chunk' })
-  const groups = []
-  const byKey = new Map()
-  const assignments = []
-  const unassigned = []
-  for (const [index, raw] of outputs.entries()) {
-    const firstGroup = groups.length
-    const map = new Map()
-    for (const group of Array.isArray(raw?.groups) ? raw.groups : []) {
-      if (!isObject(group)) continue
-      const ref = scoped ? asString(group.ref).trim() : asString(group.ref)
-      if (ref === '') continue
-      if (scoped && map.has(ref)) {
-        warnings.push({ code: 'merged-duplicate', ref })
-        continue
-      }
-      const parentId = typeof group.parentId === 'string' && group.parentId !== '' ? group.parentId : null
-      const merged = { ref: scoped ? allocateRef() : `c${index}:${ref}`, name: group.name, parentId }
-      if (!scoped) {
-        const name = normalizeGroupName(group.name)
-        const key = `${name}\u0000${parentId ?? ''}`
-        const hit = name === '' ? undefined : byKey.get(key)
-        if (hit !== undefined) {
-          map.set(ref, hit.ref)
-          warnings.push({ code: 'merged-duplicate', ref })
-          continue
-        }
-        if (name !== '') byKey.set(key, merged)
-      }
-      if (typeof group.reason === 'string' && group.reason !== '') merged.reason = group.reason
-      groups.push(merged)
-      map.set(ref, merged.ref)
-    }
-    const localRef = (value) => map.get(scoped ? asString(value).trim() : value)
-    for (const group of groups.slice(firstGroup)) {
-      if (!scoped || !existingIds.has(group.parentId)) {
-        group.parentId = localRef(group.parentId) ?? group.parentId
-      }
-    }
-    const sessionIds = scoped ? new Set(sessionIdsByBatch[index]) : null
-    const belongsToBatch = (entry) => {
-      if (!isObject(entry)) return false
-      if (sessionIds === null || sessionIds.has(entry.sessionId)) return true
-      warnings.push({ code: 'unknown-session', sessionId: entry.sessionId })
-      return false
-    }
-    for (const entry of Array.isArray(raw?.assignments) ? raw.assignments : []) {
-      if (belongsToBatch(entry)) assignments.push({ ...entry, target: localRef(entry.target) ?? entry.target })
-    }
-    for (const entry of Array.isArray(raw?.unassigned) ? raw.unassigned : []) {
-      if (belongsToBatch(entry)) unassigned.push(entry)
-    }
-  }
-  return { groups, assignments, unassigned, warnings }
 }
 
 /* ------------------------------------------------------------ the seam */
@@ -998,14 +720,14 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
    * Wrap `assertCurrent` for a bounded worker pool: preserve caller-signal
    * `onAbort` + exact `signal.reason`, while converting sibling aborts into a
    * fresh zero-counter `fail('aborted')` so `generateJsonAttempts` never
-   * double-counts or mutates `siblings.signal.reason` in place.
+   * double-counts or mutates `siblingSignal.reason` in place.
    */
-  const wrapConcurrentCheck = ({ signal, siblings, assertCurrent }) => async (onAbort) => {
+  const wrapConcurrentCheck = ({ signal, siblingSignal, assertCurrent }) => async (onAbort) => {
     if (signal?.aborted) {
       onAbort?.()
       signal.throwIfAborted()
     }
-    if (siblings.signal.aborted) {
+    if (siblingSignal.aborted) {
       onAbort?.()
       throw fail('aborted', 'the run was cancelled')
     }
@@ -1015,7 +737,7 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
         onAbort?.()
         signal.throwIfAborted()
       }
-      if (siblings.signal.aborted) {
+      if (siblingSignal.aborted) {
         onAbort?.()
         throw fail('aborted', 'the run was cancelled')
       }
@@ -1049,80 +771,17 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
     const planned = requests ?? (list.length === 0 ? [] : planSummaries({
       candidates: list, modelInfo: await preflight(model, signal, runId), reasoningEffort: model?.reasoningEffort,
     }))
-    const results = new Map()
     const failed = []
     const totals = { calls: 0, usage: zeroUsage() }
-    const siblings = new AbortController()
-    const shared = signal ? AbortSignal.any([signal, siblings.signal]) : siblings.signal
-    const checkCurrent = wrapConcurrentCheck({ signal, siblings, assertCurrent })
-    let cursor = 0
-    const worker = async () => {
-      while (!shared.aborted) {
-        const index = cursor
-        if (index >= list.length) return
-        cursor += 1
-        const candidate = list[index]
-        const request = planned[index]
-        const requestDeadline = deadlineMs === ORGANIZE_SUMMARY_DEADLINE_MS
-          ? deadlineForOutput({ phase: 'summary', maxTokens: request.maxTokens, baseDeadlineMs: deadlineMs })
-          : deadlineMs
-        let generated
-        try {
-          try {
-            onActive?.(1)
-            generated = await generateJson({
-              ...request,
-              onDispatch: reserve?.(request),
-              deadlineMs: requestDeadline,
-              signal: shared,
-              model,
-              attempts: 2,
-              phase: 'summary',
-              runId,
-              workIndex: index + 1,
-              workTotal: list.length,
-              candidateCount: 1,
-              assertCurrent: checkCurrent,
-              onAttempt,
-              onRetry,
-            })
-          } finally {
-            onActive?.(-1)
-          }
-        } catch (error) {
-          if (signal?.aborted) return
-          if (siblings.signal.aborted) {
-            if (error?.code === 'organize-llm-failed') {
-              totals.usage = addUsage(totals.usage, error.usage)
-              totals.calls += error.calls ?? 0
-            }
-            return
-          }
-          if (error?.code !== 'organize-llm-failed') {
-            siblings.abort(error)
-            return
-          }
-          totals.usage = addUsage(totals.usage, error.usage)
-          totals.calls += error.calls ?? 0
-          emitLog({
-            phase: 'summary',
-            runId,
-            ...(runId ? { workIndex: index + 1, workTotal: list.length } : {}),
-            event: 'session-failed',
-            reason: diagnosticField(error, 'reason') ?? 'error',
-            elapsedMs: null,
-          })
-          onItem?.(false)
-          if (isTerminal(error)) {
-            siblings.abort(error)
-            return
-          }
-          failed.push(asString(candidate?.id))
-          continue
-        }
+    let checkCurrent
+    const rawResults = await runConcurrentPool(list, {
+      concurrency,
+      signal,
+      onActive,
+      onResult: (generated, { index, item: candidate, signal: shared }) => {
         totals.usage = addUsage(totals.usage, generated.usage)
         totals.calls += generated.calls
-        if (shared.aborted) return
+        if (shared.aborted) return undefined
         const summary = normalizeSummary(generated.value)
         onItem?.(summary !== null)
         if (summary === null) {
@@ -1133,27 +792,75 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
             event: 'session-failed', source: 'summary-validation', reason: 'format',
           })
           failed.push(asString(candidate?.id))
-          continue
+          return undefined
         }
         const groupId = nonEmptyGroupId(candidate?.groupId)
-        results.set(index, {
+        return {
           sessionId: asString(candidate?.id),
           title: candidate?.title ?? null,
           cwd: candidate?.cwd ?? null,
           updatedAt: Number.isFinite(candidate?.updatedAt) ? candidate.updatedAt : 0,
           ...(groupId === null ? {} : { groupId }),
           ...summary,
+        }
+      },
+      onError: (error, { index, item: candidate, siblingSignal, abort }) => {
+        if (signal?.aborted) return
+        if (siblingSignal.aborted) {
+          if (error?.code === 'organize-llm-failed') {
+            totals.usage = addUsage(totals.usage, error.usage)
+            totals.calls += error.calls ?? 0
+          }
+          return
+        }
+        if (error?.code !== 'organize-llm-failed') {
+          abort(error)
+          return
+        }
+        totals.usage = addUsage(totals.usage, error.usage)
+        totals.calls += error.calls ?? 0
+        emitLog({
+          phase: 'summary',
+          runId,
+          ...(runId ? { workIndex: index + 1, workTotal: list.length } : {}),
+          event: 'session-failed',
+          reason: diagnosticField(error, 'reason') ?? 'error',
+          elapsedMs: null,
         })
-      }
-    }
-    const poolSize = Math.max(1, Math.min(Math.floor(concurrency) || 1, list.length || 1))
-    await Promise.all(Array.from({ length: poolSize }, () => worker()))
-    signal?.throwIfAborted()
-    if (siblings.signal.aborted) {
-      const fatal = siblings.signal.reason
-      throw fatal?.code === 'organize-llm-failed' ? withCounters(fatal, totals.usage, totals.calls) : fatal
-    }
-    const summaries = [...results.entries()].sort((left, right) => left[0] - right[0]).map(([, value]) => value)
+        onItem?.(false)
+        if (isTerminal(error)) {
+          abort(error)
+          return
+        }
+        failed.push(asString(candidate?.id))
+        return 'continue'
+      },
+      mapAbortError: (fatal) =>
+        fatal?.code === 'organize-llm-failed' ? withCounters(fatal, totals.usage, totals.calls) : fatal,
+    }, (_candidate, { index, signal: shared, siblingSignal }) => {
+      checkCurrent ??= wrapConcurrentCheck({ signal, siblingSignal, assertCurrent })
+      const request = planned[index]
+      const requestDeadline = deadlineMs === ORGANIZE_SUMMARY_DEADLINE_MS
+        ? deadlineForOutput({ phase: 'summary', maxTokens: request.maxTokens, baseDeadlineMs: deadlineMs })
+        : deadlineMs
+      return generateJson({
+        ...request,
+        onDispatch: reserve?.(request),
+        deadlineMs: requestDeadline,
+        signal: shared,
+        model,
+        attempts: 2,
+        phase: 'summary',
+        runId,
+        workIndex: index + 1,
+        workTotal: list.length,
+        candidateCount: 1,
+        assertCurrent: checkCurrent,
+        onAttempt,
+        onRetry,
+      })
+    })
+    const summaries = rawResults.filter((value) => value !== undefined)
     const rate = list.length === 0 ? 0 : failed.length / list.length
     return {
       summaries,
@@ -1194,68 +901,51 @@ export const createOrganizeLlm = ({ getService, log = () => {} } = {}) => {
       modelInfo: await preflight(model, signal, runId), reasoningEffort: model?.reasoningEffort,
     })
     onTotal?.(planned.length > 1 ? planned.length : null)
-    const outputs = new Array(planned.length)
     const totals = { calls: 0, usage: zeroUsage() }
-    const siblings = new AbortController()
-    const shared = signal ? AbortSignal.any([signal, siblings.signal]) : siblings.signal
-    const checkCurrent = wrapConcurrentCheck({ signal, siblings, assertCurrent })
-    const stop = (error) => siblings.abort(error)
-    let cursor = 0
-    const worker = async () => {
-      while (!shared.aborted) {
-        const index = cursor
-        if (index >= planned.length) return
-        cursor += 1
-        const request = planned[index]
-        const requestDeadline = deadlineMs === ORGANIZE_QUICK_DEADLINE_MS
-          ? deadlineForOutput({ phase: 'cluster', maxTokens: request.maxTokens, baseDeadlineMs: deadlineMs })
-          : deadlineMs
-        let generated
-        try {
-          try {
-            onActive?.(1)
-            generated = await generateJson({
-              ...request,
-              onDispatch: reserve?.(request),
-              deadlineMs: requestDeadline,
-              signal: shared,
-              model,
-              attempts: 2,
-              phase: 'cluster',
-              runId,
-              workIndex: index + 1,
-              workTotal: planned.length,
-              assertCurrent: checkCurrent,
-              onFailure: stop,
-              onAttempt,
-              onRetry,
-            })
-          } finally {
-            onActive?.(-1)
-          }
-        } catch (error) {
-          if (signal?.aborted) return
-          if (error?.code === 'organize-llm-failed') {
-            totals.usage = addUsage(totals.usage, error.usage)
-            totals.calls += error.calls ?? 0
-          }
-          stop(error)
-          return
-        }
+    let checkCurrent
+    const outputs = await runConcurrentPool(planned, {
+      concurrency,
+      signal,
+      onActive,
+      onResult: (generated, { signal: shared }) => {
         totals.usage = addUsage(totals.usage, generated.usage)
         totals.calls += generated.calls
-        if (shared.aborted) return
+        if (shared.aborted) return undefined
         onItem?.(true)
-        outputs[index] = generated.value
-      }
-    }
-    const poolSize = Math.max(1, Math.min(Math.floor(concurrency) || 1, planned.length || 1))
-    await Promise.all(Array.from({ length: poolSize }, () => worker()))
-    signal?.throwIfAborted()
-    if (siblings.signal.aborted) {
-      const fatal = siblings.signal.reason
-      throw fatal?.code === 'organize-llm-failed' ? withCounters(fatal, totals.usage, totals.calls) : fatal
-    }
+        return generated.value
+      },
+      onError: (error, { abort }) => {
+        if (signal?.aborted) return
+        if (error?.code === 'organize-llm-failed') {
+          totals.usage = addUsage(totals.usage, error.usage)
+          totals.calls += error.calls ?? 0
+        }
+        abort(error)
+      },
+      mapAbortError: (fatal) =>
+        fatal?.code === 'organize-llm-failed' ? withCounters(fatal, totals.usage, totals.calls) : fatal,
+    }, (request, { index, signal: shared, siblingSignal, abort }) => {
+      checkCurrent ??= wrapConcurrentCheck({ signal, siblingSignal, assertCurrent })
+      const requestDeadline = deadlineMs === ORGANIZE_QUICK_DEADLINE_MS
+        ? deadlineForOutput({ phase: 'cluster', maxTokens: request.maxTokens, baseDeadlineMs: deadlineMs })
+        : deadlineMs
+      return generateJson({
+        ...request,
+        onDispatch: reserve?.(request),
+        deadlineMs: requestDeadline,
+        signal: shared,
+        model,
+        attempts: 2,
+        phase: 'cluster',
+        runId,
+        workIndex: index + 1,
+        workTotal: planned.length,
+        assertCurrent: checkCurrent,
+        onFailure: abort,
+        onAttempt,
+        onRetry,
+      })
+    })
     emitLog({
       phase: 'cluster',
       runId,
@@ -1381,84 +1071,4 @@ const mapThrown = (error) => {
     return budgetExceeded()
   }
   return fail(reasonOfFailure(error), 'the model adapter failed')
-}
-
-const extractFirstJsonObject = (text) => {
-  const source = asString(text)
-  for (let start = source.indexOf('{'); start !== -1; start = source.indexOf('{', start + 1)) {
-    let depth = 0
-    let inString = false
-    let escaped = false
-    for (let index = start; index < source.length; index += 1) {
-      const character = source[index]
-      if (inString) {
-        if (escaped) escaped = false
-        else if (character === '\\') escaped = true
-        else if (character === '"') inString = false
-        continue
-      }
-      if (character === '"') {
-        inString = true
-      } else if (character === '{') {
-        depth += 1
-      } else if (character === '}') {
-        depth -= 1
-        if (depth === 0) return source.slice(start, index + 1)
-      }
-    }
-  }
-  return null
-}
-
-const parseReply = (text) => {
-  let body = asString(text).trim()
-  const fenced = /^```[^\n]*\r?\n([\s\S]*?)\r?\n?```$/.exec(body)
-  if (fenced !== null) body = fenced[1].trim()
-  const parseObject = (candidate) => {
-    const parsed = JSON.parse(candidate)
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('format')
-    return parsed
-  }
-  try {
-    return parseObject(body)
-  } catch (error) {
-    // Models often wrap a valid object in prose instead of returning it alone.
-    // Recover the first balanced object before spending another repair call.
-    const extracted = extractFirstJsonObject(body)
-    if (extracted !== null) return parseObject(extracted)
-    throw error
-  }
-}
-
-const repairPrompt = (original, raw) =>
-  [
-    original,
-    '',
-    'Your previous reply was:',
-    '<<<',
-    asString(raw).slice(0, 4000),
-    '>>>',
-    'That reply was not one valid JSON object matching the required schema.',
-    'Reply again with ONE JSON object only: no markdown fences, no prose.',
-  ].join('\n')
-
-const normalizeSummary = (value) => {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
-  const summary = [...foldWhitespace(value.summary)].slice(0, SUMMARY_CHAR_LIMIT).join('')
-  if (summary === '') return null
-  const topics = Array.isArray(value.topics)
-    ? value.topics
-        .filter((topic) => typeof topic === 'string')
-        .map((topic) => [...foldWhitespace(topic)].slice(0, SUMMARY_TOPIC_CHAR_LIMIT).join(''))
-        .filter((topic) => topic !== '')
-        .slice(0, 4)
-    : []
-  const field = (input) => [...foldWhitespace(input)].slice(0, SUMMARY_FIELD_CHAR_LIMIT).join('')
-  return {
-    summary,
-    project: field(value.project),
-    stage: field(value.stage),
-    topics,
-    workItem: field(value.workItem),
-  }
 }
