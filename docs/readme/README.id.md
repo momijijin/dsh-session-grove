@@ -25,7 +25,7 @@ Mulai ulang DSH Desktop saat diminta oleh host. Pembaruan dari identitas paket l
 
 ## Kompatibilitas & data
 
-- **Rentang kompatibilitas DSH**: `>=0.2.0-rc.2 <0.4.0`, mendukung **DeepSeek Harness resmi `0.3.0-rc.1`** dan **`DSH NEXT 2.0.27-next`**, serta host `0.2.x` yang telah terverifikasi.
+- **Rentang kompatibilitas DSH**: `>=0.2.0-rc.2 <0.4.0`, mendukung **DeepSeek Harness resmi `0.3.0-rc.2`** dan **`DSH NEXT 2.0.28-next`**, serta host `0.2.x` yang telah terverifikasi.
 - **Data & cadangan**: data grup disimpan di `<dshHome>/storages/` dengan cadangan `.bak` dan pemulihan atomik. Data ruang kerja dan log sesi resmi tidak pernah ditulis ulang; mencopot plugin tetap mempertahankan data grup Anda.
 - **Konfigurasi & kontrol AI**: semua sakelar opsional (`diagnostics`, `debugProbe`, `controlApi`, `controlSessions`, `controlDestructive`, `organize`) dan alat `session_grove_control` nonaktif secara bawaan; tindakan destruktif memerlukan konfirmasi eksplisit.
 

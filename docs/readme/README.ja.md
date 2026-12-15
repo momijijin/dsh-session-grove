@@ -25,7 +25,7 @@ dsh plugin add dsh-session-grove
 
 ## 互換性とデータ保護
 
-- **対応ホスト範囲**：`>=0.2.0-rc.2 <0.4.0`（公式 **DeepSeek Harness `0.3.0-rc.1`** および **`DSH NEXT 2.0.27-next`** に対応し、検証済み `0.2.x` ホストも引き続きサポート）。
+- **対応ホスト範囲**：`>=0.2.0-rc.2 <0.4.0`（公式 **DeepSeek Harness `0.3.0-rc.2`** および **`DSH NEXT 2.0.28-next`** に対応し、検証済み `0.2.x` ホストも引き続きサポート）。
 - **データとバックアップ**：グループデータは `<dshHome>/storages/` に保存され、`.bak` バックアップと安全なアトミック復旧を備えています。公式のワークスペースやセッションログには書き込みません。アンインストール後もグループデータは保持されます。
 - **設定と AI 制御**：`diagnostics`・`debugProbe`・`controlApi`・`controlSessions`・`controlDestructive`・`organize`（および `session_grove_control` ツール）はすべて初期状態でオフになっており、破壊的操作には明示的な確認が必要です。
 

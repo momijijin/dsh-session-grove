@@ -25,7 +25,7 @@ dsh plugin add dsh-session-grove
 
 ## 相容性與資料
 
-- **宿主相容範圍**：`>=0.2.0-rc.2 <0.4.0`，完整支援官方 **DeepSeek Harness `0.3.0-rc.1`** 與 **`DSH NEXT 2.0.27-next`**，並維持已驗證之 `0.2.x` 宿主相容性。
+- **宿主相容範圍**：`>=0.2.0-rc.2 <0.4.0`，完整支援官方 **DeepSeek Harness `0.3.0-rc.2`** 與 **`DSH NEXT 2.0.28-next`**，並維持已驗證之 `0.2.x` 宿主相容性。
 - **資料與備份**：分組資料儲存於 `<dshHome>/storages/`，內建 `.bak` 備份與原子還原機制；官方工作區與工作階段資料永不改寫。解除安裝時會保留分組資料以供日後重裝使用。
 - **進階設定**：所有敏感開關（`diagnostics`、`debugProbe`、`controlApi`、`controlSessions`、`controlDestructive`、`organize`）預設皆為關閉，且 `session_grove_control` 破壞性操作需明確確認。
 

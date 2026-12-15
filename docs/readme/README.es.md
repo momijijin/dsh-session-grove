@@ -25,7 +25,7 @@ Reinicia DSH Desktop cuando el host lo solicite. La actualización desde el anti
 
 ## Compatibilidad y datos
 
-- **Rango de compatibilidad de DSH**: `>=0.2.0-rc.2 <0.4.0`, compatible con **DeepSeek Harness oficial `0.3.0-rc.1`** y **`DSH NEXT 2.0.27-next`**, además de hosts `0.2.x` verificados.
+- **Rango de compatibilidad de DSH**: `>=0.2.0-rc.2 <0.4.0`, compatible con **DeepSeek Harness oficial `0.3.0-rc.2`** y **`DSH NEXT 2.0.28-next`**, además de hosts `0.2.x` verificados.
 - **Datos y copias de seguridad**: los registros de grupos se guardan en `<dshHome>/storages/` con copias `.bak` y recuperación atómica. Nunca se escriben los datos oficiales de espacios de trabajo ni los registros de sesiones; desinstalar conserva tus grupos para futuras reinstalaciones.
 - **Configuración y control por IA**: todos los interruptores opcionales (`diagnostics`, `debugProbe`, `controlApi`, `controlSessions`, `controlDestructive`, `organize`) y la herramienta `session_grove_control` están desactivados por defecto; las acciones destructivas requieren confirmación explícita.
 

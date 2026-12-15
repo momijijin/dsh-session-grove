@@ -25,7 +25,7 @@ Khởi động lại DSH Desktop khi ứng dụng chủ yêu cầu. Khi nâng c�
 
 ## Tương thích & dữ liệu
 
-- **Phạm vi tương thích DSH**: `>=0.2.0-rc.2 <0.4.0`, hỗ trợ đầy đủ **DeepSeek Harness chính thức `0.3.0-rc.1`** và **`DSH NEXT 2.0.27-next`**, cùng các phiên bản `0.2.x` đã xác minh.
+- **Phạm vi tương thích DSH**: `>=0.2.0-rc.2 <0.4.0`, hỗ trợ đầy đủ **DeepSeek Harness chính thức `0.3.0-rc.2`** và **`DSH NEXT 2.0.28-next`**, cùng các phiên bản `0.2.x` đã xác minh.
 - **Dữ liệu & sao lưu**: bản ghi nhóm được lưu tại `<dshHome>/storages/` với sao lưu `.bak` và cơ chế khôi phục nguyên tử. Dữ liệu không gian làm việc và nhật ký phiên chính thức không bao giờ bị ghi đè; khi gỡ plugin, dữ liệu nhóm vẫn được giữ lại.
 - **Cấu hình & điều khiển AI**: toàn bộ công tắc tùy chọn (`diagnostics`, `debugProbe`, `controlApi`, `controlSessions`, `controlDestructive`, `organize`) và công cụ `session_grove_control` đều tắt theo mặc định; thao tác xóa cần xác nhận rõ ràng.
 

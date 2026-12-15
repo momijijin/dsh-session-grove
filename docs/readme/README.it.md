@@ -25,7 +25,7 @@ Riavvia DSH Desktop quando richiesto dall'host. Il passaggio dal precedente iden
 
 ## Compatibilità e dati
 
-- **Intervallo DSH supportato**: `>=0.2.0-rc.2 <0.4.0`, compatibile con **DeepSeek Harness ufficiale `0.3.0-rc.1`** e **`DSH NEXT 2.0.27-next`**, oltre agli host `0.2.x` verificati.
+- **Intervallo DSH supportato**: `>=0.2.0-rc.2 <0.4.0`, compatibile con **DeepSeek Harness ufficiale `0.3.0-rc.2`** e **`DSH NEXT 2.0.28-next`**, oltre agli host `0.2.x` verificati.
 - **Dati e backup**: i dati dei gruppi risiedono in `<dshHome>/storages/` con backup `.bak` e ripristino atomico. I dati ufficiali degli spazi di lavoro e i log delle sessioni non vengono mai scritti; la disinstallazione mantiene intatti i dati dei gruppi.
 - **Configurazione e controllo IA**: tutti gli interruttori opzionali (`diagnostics`, `debugProbe`, `controlApi`, `controlSessions`, `controlDestructive`, `organize`) e lo strumento `session_grove_control` sono spenti per impostazione predefinita; le operazioni distruttive richiedono conferma esplicita.
 

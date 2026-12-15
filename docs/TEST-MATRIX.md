@@ -3,13 +3,14 @@
 Status: `0.4.0-beta.68`<br>
 `.68` combines **Phase 1** (host onion hardening, synchronous 19-locale single-file `lib/client.js`, pure core extractions) and **Phase 2 hardening (H1–H7)** (runtime/storage robustness, cohesion restoration removing the 82-key `sharedCtx`, $O(N+G)$ algorithms & `Intl` caches, `minify: true` single-file bundle, Smart Organize virtualization & UX polish, sidebar hover overlays/narrow/RTL polish, 19-locale READMEs with DSH `meta.detail` + 3 Traditional Chinese regional pointers, and test-debt cleanup) on `feature/fix-68-host-i18n-refactor` (`engines.dsh: >=0.2.0-rc.2 <0.4.0`, `peerDependencies["@deepseek-ai/dsh-home-paths"]: ">=0.2.1-rc.2 <0.4.0"`). `DOC_VERSION` stays 1 and `docs/CONTRACTS.md` is untouched.
 
-## Host onion hardening, Phase 2 hardening (H1–H7) & 19-locale READMEs (2026-12-14, `0.4.0-beta.68` local batch)
+## Host onion hardening, Phase 2 hardening (H1–H7), 19-locale READMEs & `0.3.0-rc.2` / `2.0.28-next` acceptance (2026-12-14–2026-12-15, `0.4.0-beta.68`)
 
-- Local batch on `feature/fix-68-host-i18n-refactor` (version `0.4.0-beta.68`; latest local release boundary `v0.4.0-beta.67`, 2026-12-14; latest remote published release `v0.4.0-beta.66`, 2026-11-16).
-- Local gates (all PASS on Windows, 2026-12-14):
+- Local release-candidate batch on `feature/fix-68-host-i18n-refactor` (version `0.4.0-beta.68`; latest local release boundary `v0.4.0-beta.67`, 2026-12-14; latest remote published release `v0.4.0-beta.66`, 2026-11-16).
+- **Evidence package (`c4c4991`)**: persistent tarball `dsh-session-grove-0.4.0-beta.68.tgz` (**1,415,800 bytes**, **299 files**, SHA-256 `9A8C417FFE435EC523057E1DE2C776A18D0A55A29EB55670615461E326840518`); packaged `lib/client.js` on-disk UTF-8 **1,502,405 bytes** / SHA-256 `BBC72E918FC9E244DA228020AD77B240565295DA449E1A3E65BED208F5C8AF16` (byte-identical to current HEAD). Subsequent commit `f260d4a` updated E2E/QA scripts only (`e2e/isolated.spec.mjs`, `e2e/all-locales.spec.mjs`, `e2e/locale-pack.spec.mjs`, `scripts/qa/start-isolated-web.ps1`).
+- Local automated gates (all PASS on Windows, 2026-12-15):
   - `npm run check:style`: **PASS** (**328 files**)
   - `npm run check:core`: **231/231 PASS** (0 fail, 0 skip; includes `tests/core/performance-regression.test.js` 5/5 at $N = 1,500$ sessions / 60 groups: `buildRenderTree` ~4.7 ms, `buildSearchIndex` ~4.1 ms, `findArchiveViolation` ~2.7 ms, `pendingDisplayItems`/`buildPreview` ~3.9 ms, i18n hot path 4,000× `t()` + 500× `formatDateTime()` ~20.4 ms; zero import cycles, strict inward dependency direction, zero dead exports)
-  - `npm test` / `npm run check:coverage`: **2270/2270 PASS** (0 fail, 0 skip; `tests/client/ui-layout.test.js` cleaned from 77 JS source-regex tests to 10 refactor-safe CSS/contract tests with behavioral assertions migrated to `tests/ui/ui-runtime.spec.mjs`; `tests/client/organize-dialog.test.js` losslessly split into `organize-test-helpers.js` + 5 domain suites preserving **336/336** tests); V8 coverage **94.88% lines / 90.16% branches / 90.09% functions** (thresholds 92/80/85)
+  - `npm test` / `npm run check:coverage`: **2270/2270 PASS** (0 fail, 0 skip; `tests/client/ui-layout.test.js` cleaned from 1,822 lines / 77 tests with 35 JS source `readFileSync` locks to 460 lines / 10 refactor-safe CSS/contract tests with behavioral assertions migrated to `tests/ui/ui-runtime.spec.mjs`; `tests/client/organize-dialog.test.js` losslessly split into `organize-test-helpers.js` + 5 domain suites preserving **336/336** tests); V8 coverage **94.87% lines / 90.14% branches / 90.09% functions** (thresholds 92/80/85)
   - `npm run check:ui`: **111/111 PASS** (0 fail, 0 skip; includes live `SkillRepairCard`/`DocsCard`/`FlatFallback` `locale-changed` re-render verification, virtualized scroll reset, H5 dialog/keyboard/toast/RTL checks, and H7 migrated rendered DOM/style tests)
   - `npm run build` & `npm run check:lib`: **PASS** (strict whole-directory `lib/` digest `6a88d8dc9699`; minified single-file `lib/client.js` **1,502,405 B** UTF-8 on disk / SHA-256 `BBC72E918FC9E244DA228020AD77B240565295DA449E1A3E65BED208F5C8AF16`, -25.46% vs Phase 1, zero `require.async`, 0 `lib/client.locale-*.js` files), `node --check lib/client.js` **PASS**
   - `npm run check:release`: **PASS** (four version sources `0.4.0-beta.68`, `docs/release-notes/v0.4.0-beta.68.md` present, `.68` bundle stamp, **27/27** packaged paths including `docs/readme`)
@@ -17,9 +18,26 @@ Status: `0.4.0-beta.68`<br>
   - `node scripts/qa/check-bundled-audit.mjs`: **PASS** (`checked react-dom; threshold: high`)
   - `npm pack --dry-run`: **PASS** (**299 files**, **1.4 MB** compressed / **5.2 MB** unpacked, includes `docs/readme/README.*.md`, `locale/zh-{TW,HK,MO}.json`, single minified `lib/client.js`, 0 `lib/client.locale-*.js`); `git diff --check`: **PASS**
   - Locales: **633 UI keys × 19 full dictionaries** (with `meta` stripped at client runtime via `stripMeta`) + 3 regional metadata pointers, all 19 runtime dictionaries synchronously minified and bundled into `lib/client.js`.
-- **Real-host & Playwright boundaries (truthful gaps)**:
-  - No automated Playwright suites (`test:isolated`, `test:ui-browser`, `test:organize-lifecycle`, `test:locale-pack`, `test:all-locales`) or real desktop acceptance runs have been executed on `0.4.0-beta.68` yet.
-  - Pending user desktop acceptance on **Official DeepSeek Harness `0.3.0-rc.1`** (install without `dsh-home-paths` peer warning, plugin detail `meta.detail` README rendering including `zh-TW`/`zh-HK`/`zh-MO`, non-`zh`/`en` startup & live switching across sidebar / Settings / Workspace toggle / Organize) and **DSH NEXT `2.0.27-next`** (`0.3.0-rc.1` regression check covering H4/H5 UX & Smart Organize virtualization/dock/merge). Latest real-host evidence remains `.67` below.
+- **Upgraded dual desktop hosts verified on 2026-12-15**:
+  - **Official DeepSeek Harness**: `@deepseek-ai/dsh-desktop 0.3.0-rc.2` (bundled `@deepseek-ai/dsh 0.3.0-rc.2`, `@deepseek-ai/dsh-desktop-runtime 0.3.0-rc.2`, Node `24.22.3`, pnpm `11.28.5`).
+  - **`DSH NEXT`**: `dsh-desktop-next 2.0.28-next` (bundled `@deepseek-ai/dsh 0.3.0-rc.2`).
+  - Both hosts match `engines.dsh: >=0.2.0-rc.2 <0.4.0` and `peerDependencies["@deepseek-ai/dsh-home-paths"]: >=0.2.1-rc.2 <0.4.0` (`dsh plugin --profile desktop add` produces zero compatibility warnings).
+- **User real desktop acceptance (2026-12-15): PASS**
+  - Installed `.68` persistent tarball `9A8C417F…` (`lib/client.js` `1,502,405 B` / `BBC72E91…`) into the shared `desktop` profile; user verified **PASS** on both **Official DeepSeek Harness `0.3.0-rc.2`** and **`DSH NEXT 2.0.28-next`**.
+- **Isolated Playwright E2E & all-locales release gates (Agent run at user's explicit request, 2026-12-15; same `.68` tarball `9A8C417F…` + E2E commit `f260d4a`)**:
+  - E2E suite upgrades in `f260d4a`: aligned Tier D `280px`/`300px` narrow header assertions with `.68` H5 compact controls (while keeping `264px` collapse & re-expand); expanded `all-locales` to **24 cases** (adding `zh-MO`, verifying all 3 Traditional Chinese regional pointers `meta.detail === "docs/readme/README.zh-Hant.md"`, and asserting all 24 locales hit their localized README H1+H2 in the real browser plugin detail page); updated `locale-pack` / `all-locales` overlay dismissal for Official `0.3.0-rc.2` Japanese modal (`続ける`); added `DSH NEXT` auto-detection (`DSH NEXT.exe` + `resources\app.asar\node_modules\@deepseek-ai\dsh\lib\bin.js`) to `scripts/qa/start-isolated-web.ps1 -HostRoot`.
+  - **Official DeepSeek Harness `0.3.0-rc.2`** (`$env:LOCALAPPDATA\Programs\DeepSeek Harness`):
+    - **Lane A (`port 4496`)**:
+      - `npm run test:isolated` (fresh home `dsh-sg-e2e-20261215-073719`): **PASS** — narrow matrix **30 pass / 0 skip / 0 failure**, **71 screenshots**; Tier D `280px`/`300px`/`360px` header title stays `collapsed="false"`, `264px` collapses and re-expands cleanly; `preview geometry: dialog 560x560px, narrow sidebar 248px, body scroll 3659>466px, row gaps [0,0,0]`; `ORGANIZE_GEOMETRY` **PASS**.
+      - `npm run test:ui-browser` (fresh home `dsh-sg-e2e-20261215-074031`): **PASS** (`UI_RUNTIME bundleEntries=1, executedBytes=5174589, sourceBytes=5174589, executedRatio=1, pageErrors=[]`).
+    - **Lane B (`port 4497`, `-LocalePack e2e/fixtures/ja-locale-pack`, fresh home `dsh-sg-e2e-20261215-075355`)**:
+      - `npm run test:locale-pack`: **PASS**.
+      - `npm run test:all-locales`: **24/24 PASS** (all 19 full locales + `zh-TW`/`zh-HK`/`zh-MO`/`zh-CN`/`pt-BR`, verifying all 3 Traditional Chinese regional `meta.detail` pointers and localized README H1+H2 rendering on the real browser plugin detail page; **8 screenshots**, `0 pageErrors`).
+  - **`DSH NEXT 2.0.28-next`** (`$env:LOCALAPPDATA\Programs\DSH NEXT`, `@deepseek-ai/dsh 0.3.0-rc.2`, **Lane C**, `port 4498`, fresh home `dsh-sg-e2e-20261215-074950`):
+    - `scripts/qa/start-isolated-web.ps1 -HostRoot` detected `DSH NEXT.exe` + in-asar CLI and installed `.68` cleanly.
+    - `npm run test:ui-browser`: **PASS** (`UI_RUNTIME bundleEntries=1, executedBytes=5175096, sourceBytes=5175096, executedRatio=1, pageErrors=[]`).
+- **Truthful boundaries**:
+  - `npm run test:organize-lifecycle` (the 6-minute synthetic loopback Chromium lifecycle suite) was **not** re-run on `0.4.0-beta.68`; the latest recorded run remains the **47/47 PASS** on `2e5e870` (2026-12-14) below.
 
 ## Release-prep verification: DSH 0.3, concurrency, grouped reorganize & workbench (2026-12-14, `0.4.0-beta.67` HEAD `1445a86`)
 
@@ -853,14 +871,7 @@ official host. Earlier `.22` and `.30` cells remain historical artifacts.
 
 ## Language matrix
 
-The language-pack A+ column below is the **2026-11-11 `.62` community run
-(385 keys, 23/23)**; it supersedes the `.61` 331-key cells. It covers the header
-+ new-group dialog + group menu + settings/config + profile popover/preview (and
-the Arabic RTL root), not full-surface A+. The `.65` release lane re-ran both
-locale commands on 2026-11-13 (final pack + `e2e/fixtures/ja-locale-pack`,
-fresh home `174505`, port 4495): `test:locale-pack` PASS and `test:all-locales`
-PASS 23/23 on the same 397-key dictionaries; the `.62` cells below remain the
-historical 385-key run.
+The latest all-locales runtime sweep is the **2026-12-15 `.68` Official DeepSeek Harness `0.3.0-rc.2` run (633 UI keys × 19 full locales + 3 regional `meta.detail` pointers, 24/24 PASS)** on fresh home `dsh-sg-e2e-20261215-075355` (port 4497, with `e2e/fixtures/ja-locale-pack`): `test:locale-pack` **PASS** and `test:all-locales` **24/24 PASS** (covering all 19 locales + `zh-TW`/`zh-HK`/`zh-MO`/`zh-CN`/`pt-BR`, verifying all 3 Traditional Chinese regional pointers `meta.detail === "docs/readme/README.zh-Hant.md"`, and asserting localized README H1 + H2 rendering in the real browser plugin detail page across all 24 cases; 8 screenshots, 0 `pageErrors`). The language-pack A+ column below retains the historical **2026-11-11 `.62` community run (385 keys, 23/23)** (also re-run on `.65` release lane 2026-11-13 on 397 keys) for historical reference.
 
 | Locale | Packaged | U parity | Runtime A+ | Language-pack A+ (`.62`, 2026-11-11) | Native/manual | Claim |
 |---|---|---|---|---|---|---|
@@ -946,12 +957,8 @@ cells remain historical through `.61` (no official `.62` run).
 
 ## Not verified
 
-- **`.67` official-host A+ O and user desktop acceptance are unverified.**
-  The November 17 isolated A+ runs and November 19 T6 installed-host runs
-  were agent-run community-host checks on different packs, not user runs.
-  The latest user desktop acceptance remains the 2026-11-15 `.66` run; the
-  latest published release is `v0.4.0-beta.66` (2026-11-16). `.67` has no tag
-  or Release of its own.
+- **`.68` truthful remaining gap (`test:organize-lifecycle`)**: on 2026-12-15, `0.4.0-beta.68` completed user desktop acceptance on both Official DeepSeek Harness `0.3.0-rc.2` and `DSH NEXT 2.0.28-next`, plus agent-run isolated E2E on Official `0.3.0-rc.2` (`test:isolated` 30/0/0, `test:ui-browser`, `test:locale-pack`, `test:all-locales` 24/24 including `zh-MO` & plugin detail `meta.detail` README H1+H2) and `DSH NEXT 2.0.28-next` (`test:ui-browser`). Only the 6-minute synthetic loopback Chromium `test:organize-lifecycle` suite was **not** re-run on `.68` (latest recorded run: **47/47 PASS** on `2e5e870`, 2026-12-14).
+- **Historical `.67` note**: `.67` official-host A+ O and user desktop acceptance below reflect the earlier November 17–19 snapshot (prior to `.67`'s 2026-12-14 `DSH NEXT 2.0.27-next` user desktop acceptance and `.68`'s 2026-12-15 dual-host `0.3.0-rc.2` / `2.0.28-next` acceptance).
 - **A full `.67` organizer locale sweep is unverified.** The November 19
   community locale-pack PASS and all-locales PASS 23/23 cover ordinary plugin
   surfaces with organize off. The separate synthetic organizer browser test

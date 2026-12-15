@@ -25,7 +25,7 @@ Starten Sie DSH Desktop neu, sobald der Host dazu auffordert. Beim Wechsel vom f
 
 ## Kompatibilität & Datenschutz
 
-- **Unterstützter DSH-Bereich**: `>=0.2.0-rc.2 <0.4.0` — vollständig kompatibel mit dem offiziellen **DeepSeek Harness `0.3.0-rc.1`** und **`DSH NEXT 2.0.27-next`** sowie verifizierten `0.2.x`-Hosts.
+- **Unterstützter DSH-Bereich**: `>=0.2.0-rc.2 <0.4.0` — vollständig kompatibel mit dem offiziellen **DeepSeek Harness `0.3.0-rc.2`** und **`DSH NEXT 2.0.28-next`** sowie verifizierten `0.2.x`-Hosts.
 - **Daten & Sicherungen**: Gruppendaten liegen unter `<dshHome>/storages/` mit `.bak`-Sicherungen und atomarer Wiederherstellung. Offizielle Arbeitsbereichs- und Sitzungsdateien bleiben unberührt; bei einer Deinstallation bleiben die Gruppendaten erhalten.
 - **Konfiguration & KI-Steuerung**: Alle Opt-in-Schalter (`diagnostics`, `debugProbe`, `controlApi`, `controlSessions`, `controlDestructive`, `organize`) sowie das Tool `session_grove_control` sind standardmäßig deaktiviert; destruktive Aktionen erfordern eine ausdrückliche Bestätigung.
 

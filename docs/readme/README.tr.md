@@ -25,7 +25,7 @@ Ana uygulama istediğinde DSH Desktop'ı yeniden başlatın. Eski `dsh-session-g
 
 ## Uyumluluk ve veriler
 
-- **DSH uyumluluk aralığı**: `>=0.2.0-rc.2 <0.4.0` — resmî **DeepSeek Harness `0.3.0-rc.1`** ve **`DSH NEXT 2.0.27-next`** sürümleri ile doğrulanmış `0.2.x` sürümlerini destekler.
+- **DSH uyumluluk aralığı**: `>=0.2.0-rc.2 <0.4.0` — resmî **DeepSeek Harness `0.3.0-rc.2`** ve **`DSH NEXT 2.0.28-next`** sürümleri ile doğrulanmış `0.2.x` sürümlerini destekler.
 - **Veri ve yedekleme**: grup kayıtları `<dshHome>/storages/` altında `.bak` yedekleri ve atomik kurtarma ile saklanır. Resmî çalışma alanı ve oturum verilerine asla yazılmaz; eklenti kaldırıldığında grup verileriniz korunur.
 - **Yapılandırma ve yapay zekâ denetimi**: tüm isteğe bağlı anahtarlar (`diagnostics`, `debugProbe`, `controlApi`, `controlSessions`, `controlDestructive`, `organize`) ve `session_grove_control` aracı varsayılan olarak kapalıdır; yıkıcı işlemler açık onay gerektirir.
 

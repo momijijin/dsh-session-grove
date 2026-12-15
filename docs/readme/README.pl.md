@@ -25,7 +25,7 @@ Uruchom ponownie DSH Desktop, gdy host o to poprosi. Aktualizacja ze starszego i
 
 ## Kompatybilność i dane
 
-- **Obsługiwany zakres DSH**: `>=0.2.0-rc.2 <0.4.0`, obejmujący oficjalny **DeepSeek Harness `0.3.0-rc.1`** i **`DSH NEXT 2.0.27-next`** oraz zweryfikowane hosty `0.2.x`.
+- **Obsługiwany zakres DSH**: `>=0.2.0-rc.2 <0.4.0`, obejmujący oficjalny **DeepSeek Harness `0.3.0-rc.2`** i **`DSH NEXT 2.0.28-next`** oraz zweryfikowane hosty `0.2.x`.
 - **Dane i kopie zapasowe**: rekordy grup są zapisywane w `<dshHome>/storages/` z kopiami `.bak` i atomowym odzyskiwaniem. Oficjalne dane obszarów roboczych i dzienniki sesji nigdy nie są modyfikowane; odinstalowanie zachowuje dane grup.
 - **Konfiguracja i sterowanie AI**: wszystkie przełączniki opcjonalne (`diagnostics`, `debugProbe`, `controlApi`, `controlSessions`, `controlDestructive`, `organize`) oraz narzędzie `session_grove_control` są domyślnie wyłączone; operacje destrukcyjne wymagają wyraźnego potwierdzenia.
 

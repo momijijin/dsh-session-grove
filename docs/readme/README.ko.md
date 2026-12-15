@@ -25,7 +25,7 @@ dsh plugin add dsh-session-grove
 
 ## 호환성 및 데이터
 
-- **호스트 호환 범위**: `>=0.2.0-rc.2 <0.4.0` (공식 **DeepSeek Harness `0.3.0-rc.1`** 및 **`DSH NEXT 2.0.27-next`** 지원, 검증된 `0.2.x` 호스트 유지).
+- **호스트 호환 범위**: `>=0.2.0-rc.2 <0.4.0` (공식 **DeepSeek Harness `0.3.0-rc.2`** 및 **`DSH NEXT 2.0.28-next`** 지원, 검증된 `0.2.x` 호스트 유지).
 - **데이터 및 백업**: 그룹 기록은 `<dshHome>/storages/`에 저장되며 `.bak` 백업 및 안전한 원자적 복구를 지원합니다. 공식 워크스페이스와 세션 로그는 수정하지 않으며, 플러그인 제거 시에도 그룹 데이터는 보존됩니다.
 - **설정 및 AI 제어**: `diagnostics`, `debugProbe`, `controlApi`, `controlSessions`, `controlDestructive`, `organize`(`session_grove_control` 도구 포함)는 모두 기본 비활성화되어 있으며, 파괴적 작업은 명시적 확인이 필요합니다.
 

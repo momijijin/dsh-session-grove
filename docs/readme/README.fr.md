@@ -25,7 +25,7 @@ Redémarrez DSH Desktop lorsque l'hôte vous y invite. La mise à niveau depuis 
 
 ## Compatibilité et données
 
-- **Plage d'hôtes compatible** : `>=0.2.0-rc.2 <0.4.0`, prenant en charge **DeepSeek Harness officiel `0.3.0-rc.1`** et **`DSH NEXT 2.0.27-next`**, ainsi que les hôtes `0.2.x` vérifiés.
+- **Plage d'hôtes compatible** : `>=0.2.0-rc.2 <0.4.0`, prenant en charge **DeepSeek Harness officiel `0.3.0-rc.2`** et **`DSH NEXT 2.0.28-next`**, ainsi que les hôtes `0.2.x` vérifiés.
 - **Stockage et sauvegardes** : les données de groupe sont stockées sous `<dshHome>/storages/` avec sauvegardes `.bak` et récupération atomique. Les fichiers officiels d'espaces de travail et de sessions ne sont jamais écrits ; la désinstallation conserve vos données de groupe.
 - **Configuration et contrôle IA** : tous les commutateurs optionnels (`diagnostics`, `debugProbe`, `controlApi`, `controlSessions`, `controlDestructive`, `organize`) ainsi que l'outil `session_grove_control` sont désactivés par défaut ; les actions destructrices demandent une confirmation explicite.
 

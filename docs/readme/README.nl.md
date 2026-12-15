@@ -25,7 +25,7 @@ Herstart DSH Desktop zodra de host daarom vraagt. Bij een overstap vanaf het oud
 
 ## Compatibiliteit en gegevens
 
-- **Ondersteund DSH-bereik**: `>=0.2.0-rc.2 <0.4.0`, geschikt voor officiële **DeepSeek Harness `0.3.0-rc.1`** en **`DSH NEXT 2.0.27-next`**, plus geverifieerde `0.2.x`-hosts.
+- **Ondersteund DSH-bereik**: `>=0.2.0-rc.2 <0.4.0`, geschikt voor officiële **DeepSeek Harness `0.3.0-rc.2`** en **`DSH NEXT 2.0.28-next`**, plus geverifieerde `0.2.x`-hosts.
 - **Gegevens en back-ups**: groepsbestanden staan in `<dshHome>/storages/` met `.bak`-back-ups en atomisch herstel. Officiële werkruimte- en sessiebestanden worden nooit gewijzigd; bij verwijderen blijven je groepsgegevens bewaard.
 - **Instellingen en AI-bediening**: alle opt-in schakelaars (`diagnostics`, `debugProbe`, `controlApi`, `controlSessions`, `controlDestructive`, `organize`) en de tool `session_grove_control` staan standaard uit; destructieve acties vereisen expliciete bevestiging.
 

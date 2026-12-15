@@ -1,16 +1,21 @@
 # 0.4.0-beta.68 本地测试结果（当前轮）
 
-> `docs/TEST-MATRIX.md` 仍是当前可重复验证状态、语言覆盖与测试缺口的**真相源**；本文件记录 2026-12-14 `.68` 本地开发批次（`feature/fix-68-host-i18n-refactor`，Phase 1 洋葱圈适配器加固 + 19 语种全量内嵌 + Phase 2 H1–H7 鲁棒性/内聚/性能压缩/UX/19 语种 README 与测试债清理）的实际门禁结果，并保留 `.67`（`1445a86` 与 `2e5e870`）、`0.4.0-beta.65`、`0.4.0-beta.63` 与 `0.4.0-beta.13` 历史轮快照（见下文）。最新本地发布边界为 `v0.4.0-beta.67`（2026-12-14），最新远端已发布 tag 仍为 `v0.4.0-beta.66`（2026-11-16）。
+> `docs/TEST-MATRIX.md` 仍是当前可重复验证状态、语言覆盖与测试缺口的**真相源**；本文件记录 2026-12-14–2026-12-15 `.68` 本地发版准备批次（`feature/fix-68-host-i18n-refactor`，Phase 1 洋葱圈适配器加固 + 19 语种全量内嵌 + Phase 2 H1–H7 鲁棒性/内聚/性能压缩/UX/19 语种 README 与测试债清理 + `f260d4a` E2E 升级）的实际门禁、隔离宿主 Playwright E2E 与用户双桌面端验收结果，并保留 `.67`（`1445a86` 与 `2e5e870`）、`0.4.0-beta.65`、`0.4.0-beta.63` 与 `0.4.0-beta.13` 历史轮快照（见下文）。最新本地发布边界为 `v0.4.0-beta.67`（2026-12-14），最新远端已发布 tag 仍为 `v0.4.0-beta.66`（2026-11-16）。
 
-- 日期：2026-12-14
-- 版本：`0.4.0-beta.68`（本地开发批次，分支 `feature/fix-68-host-i18n-refactor`；最新本地 tag `v0.4.0-beta.67`，最新远端发布 `v0.4.0-beta.66`）
+- 日期：2026-12-15
+- 版本：`0.4.0-beta.68`（发版准备批次，分支 `feature/fix-68-host-i18n-refactor`；最新本地 tag `v0.4.0-beta.67`，最新远端发布 `v0.4.0-beta.66`）
 - 兼容范围：`engines.dsh: >=0.2.0-rc.2 <0.4.0`，`peerDependencies["@deepseek-ai/dsh-home-paths"]: ">=0.2.1-rc.2 <0.4.0"`
+- 代码证据 tarball：`dsh-session-grove-0.4.0-beta.68.tgz`（打包自 `c4c4991`，**1,415,800 bytes** / **299 files**，SHA-256 `9A8C417FFE435EC523057E1DE2C776A18D0A55A29EB55670615461E326840518`；包内 `lib/client.js` 磁盘 UTF-8 **1,502,405 bytes** / SHA-256 `BBC72E918FC9E244DA228020AD77B240565295DA449E1A3E65BED208F5C8AF16`，与当前 HEAD 逐字节一致）
+- 升级后双桌面端实测宿主（2026-12-15 实盘核验）：
+  - **Official DeepSeek Harness**：`@deepseek-ai/dsh-desktop 0.3.0-rc.2`（内嵌 `@deepseek-ai/dsh 0.3.0-rc.2`、`@deepseek-ai/dsh-desktop-runtime 0.3.0-rc.2`、Node `24.22.3`、pnpm `11.28.5`）
+  - **`DSH NEXT`**：`dsh-desktop-next 2.0.28-next`（内嵌 `@deepseek-ai/dsh 0.3.0-rc.2`）
+  - 两者 `dsh plugin --profile desktop add` 零兼容告警。
 
-## 本轮自动门禁（`.68`，2026-12-14，本地 Windows）
+## 本轮自动门禁（`.68`，2026-12-15，本地 Windows）
 
 - `npm run check:style`：**PASS**（**328 files**）
 - `npm run check:core`：**231/231 PASS**（0 fail / 0 skip；含 `tests/core/performance-regression.test.js` 5/5 性能回归基线：$N = 1,500$ 会话 / 60 分组下 `buildRenderTree` ~4.7 ms、`buildSearchIndex` ~4.1 ms、`findArchiveViolation` ~2.7 ms、`pendingDisplayItems`/`buildPreview` ~3.9 ms、i18n 热路径 4,000× `t()` + 500× `formatDateTime()` ~20.4 ms；0 import cycle，严格内向依赖方向，0 死导出）
-- `npm test` / `npm run check:coverage`：**2270/2270 PASS**（0 fail / 0 skip；`tests/client/ui-layout.test.js` 由 77 项 JS 源码正则锁瘦身为 10 项纯 CSS/公共契约校验并将渲染行为断言迁入 `tests/ui/ui-runtime.spec.mjs`；`tests/client/organize-dialog.test.js` 无损拆分为 `organize-test-helpers.js` + 5 份领域套件且精确保持 **336/336**），all files **94.88% lines / 90.16% branches / 90.09% functions**（门禁 92/80/85）
+- `npm test` / `npm run check:coverage`：**2270/2270 PASS**（0 fail / 0 skip；`tests/client/ui-layout.test.js` 由 1,822 行 / 77 项含 35 处 JS 源码 `readFileSync` 正则锁瘦身为 **460 行** / 10 项纯 CSS/公共契约校验并将渲染行为断言迁入 `tests/ui/ui-runtime.spec.mjs`；`tests/client/organize-dialog.test.js` 无损拆分为 `organize-test-helpers.js` + 5 份领域套件且精确保持 **336/336**），all files **94.87% lines / 90.14% branches / 90.09% functions**（门禁 92/80/85）
 - `npm run check:ui`：**111/111 PASS**（0 fail / 0 skip；含 `SkillRepairCard`、`DocsCard`、`FlatFallback` 的 `locale-changed` 实时重渲染、虚拟列表滚动复位、H5 弹窗/键盘/Toast/RTL 与 H7 迁移渲染 DOM/样式断言）
 - `npm run build` & `npm run check:lib`：**PASS**（整目录 `lib/` 严格哈希 `6a88d8dc9699`；`minify: true` 压缩单文件 `lib/client.js` 实际 UTF-8 磁盘 **1,502,405 bytes**（较 Phase 1 的 2,015,470 B 缩减 513,065 B / -25.46%），SHA-256 `BBC72E918FC9E244DA228020AD77B240565295DA449E1A3E65BED208F5C8AF16`，零 `require.async`，0 份 `lib/client.locale-*.js`）
 - `node --check lib/client.js`：**PASS**
@@ -20,7 +25,27 @@
 - `npm pack --dry-run`：**PASS**（**299 files**，**1.4 MB** 压缩 / **5.2 MB** 解包，含 `docs/readme/README.*.md` 与 `locale/zh-{TW,HK,MO}.json`，单一压缩 `lib/client.js`，0 份 `lib/client.locale-*.js`）
 - `git diff --check`：**PASS**（0 warnings）
 - locale：**633 UI keys × 19 完整词典**（客户端通过 `stripMeta` 剥离 `meta`）+ 3 份繁体区域轻量指针，全部 19 套运行时词典同步压缩内嵌于 `lib/client.js`（零 `require.async`）。
-- 边界与待实测项（如实记录）：本批次本地自动化门禁已全绿，但尚未在真实桌面宿主上跑自动化 Playwright 套件（`test:isolated`、`test:ui-browser`、`test:organize-lifecycle`、`test:locale-pack`、`test:all-locales`）或真机验收，待用户在 **Official DeepSeek Harness `0.3.0-rc.1`** 与 **`DSH NEXT 2.0.27-next`** 桌面端完成实测验收。
+
+## 用户真机桌面验收（`.68`，2026-12-15）：PASS
+
+- 验收对象：上述 `.68` 持久化安装包（SHA-256 `9A8C417FFE435EC523057E1DE2C776A18D0A55A29EB55670615461E326840518`，`lib/client.js` `1,502,405 bytes` / `BBC72E91…`），安装至共享 `desktop` profile。
+- 验收环境：**Official DeepSeek Harness `0.3.0-rc.2`** 与 **`DSH NEXT 2.0.28-next`** 双桌面端真机验收均通过（用户确认“没问题了”）。
+
+## 隔离 Playwright E2E 与全语言发布门禁（`.68`，2026-12-15，Agent run at user's explicit request）
+
+使用上述同一 `.68` 包（`9A8C417F…`）配合 `f260d4a` E2E 升级（Tier D `280px`/`300px` 窄顶栏期望对齐、`all-locales` 升级至 24 项含 `zh-MO` 及真实浏览器插件详情页 `meta.detail` README H1+H2 断言、`locale-pack` 适配 `0.3.0-rc.2` 日文弹窗按钮 `続ける`、`start-isolated-web.ps1 -HostRoot` 自动识别 `DSH NEXT`），在独立一次性临时 home 运行：
+
+- **Official DeepSeek Harness `0.3.0-rc.2`**（`$env:LOCALAPPDATA\Programs\DeepSeek Harness`）：
+  - **Lane A（`port 4496`）**：
+    - `npm run test:isolated`（fresh home `dsh-sg-e2e-20261215-073719`）：**PASS**（窄侧栏矩阵 **30 pass / 0 skip / 0 failure**，**71 截图**；Tier D `280px`/`300px`/`360px` 标题保持 `collapsed="false"`，`264px` 正常折叠与回弹；`preview geometry: dialog 560x560px, narrow sidebar 248px, body scroll 3659>466px, row gaps [0,0,0]`；`ORGANIZE_GEOMETRY` **PASS**）。
+    - `npm run test:ui-browser`（fresh home `dsh-sg-e2e-20261215-074031`）：**PASS**（`UI_RUNTIME bundleEntries=1, executedBytes=5174589, sourceBytes=5174589, executedRatio=1, pageErrors=[]`）。
+  - **Lane B（`port 4497`，`-LocalePack e2e/fixtures/ja-locale-pack`，fresh home `dsh-sg-e2e-20261215-075355`）**：
+    - `npm run test:locale-pack`：**PASS**。
+    - `npm run test:all-locales`：**24/24 PASS**（覆盖全部 19 语种 + `zh-TW`/`zh-HK`/`zh-MO`/`zh-CN`/`pt-BR`，校验 3 份繁体区域指针 `meta.detail === "docs/readme/README.zh-Hant.md"`，并在真实浏览器插件详情页逐一验证全部 24 语种命中本地化 README 的 H1 + H2；**8 截图**，`0 pageErrors`）。
+- **`DSH NEXT 2.0.28-next`**（`$env:LOCALAPPDATA\Programs\DSH NEXT`，`@deepseek-ai/dsh 0.3.0-rc.2`，**Lane C**，`port 4498`，fresh home `dsh-sg-e2e-20261215-074950`）：
+  - `scripts/qa/start-isolated-web.ps1 -HostRoot` 自动识别 `DSH NEXT.exe` + `resources\app.asar\node_modules\@deepseek-ai\dsh\lib\bin.js` 并安装 `.68` 包。
+  - `npm run test:ui-browser`：**PASS**（`UI_RUNTIME bundleEntries=1, executedBytes=5175096, sourceBytes=5175096, executedRatio=1, pageErrors=[]`）。
+- **边界如实说明**：6 分钟长跑合成套件 `npm run test:organize-lifecycle` 未在 `.68` 重跑，最新记录仍为下方 `2e5e870` 的 **47/47 PASS**。
 
 ---
 
