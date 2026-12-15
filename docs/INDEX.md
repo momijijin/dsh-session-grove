@@ -11,7 +11,8 @@ Use these for the current `0.4.0-beta.68` codebase (`feature/fix-68-host-i18n-re
 plus Phase 2 hardening H1–H7; latest local release boundary: `v0.4.0-beta.67`,
 2026-12-14; latest remote published release: `v0.4.0-beta.66`, 2026-11-16).
 Highlights in `.68`: `peerDependencies["@deepseek-ai/dsh-home-paths"]` widened to
-`>=0.2.1-rc.2 <0.4.0` for Official DeepSeek Harness `0.3.0-rc.1`; pure `dsh-0.3`
+`>=0.2.1-rc.2 <0.4.0` and verified on Official DeepSeek Harness `0.3.0-rc.2` and
+`DSH NEXT 2.0.28-next` (2026-12-15 user dual-desktop acceptance PASS); pure `dsh-0.3`
 fence/projection, same-generation `fence`/`routeAuth` in `dsh-selector.js`,
 shared `serviceOf`/`HOST_DOCTOR_SERVICES`/`session-control.js`; hardened
 `file-lock.js`, copy-first `.bak` recovery, lock-free `store.load()`, `/commit`
@@ -24,8 +25,12 @@ Smart Organize virtualization & on-demand target picker, pinned confirm dock,
 safe merge, sidebar hover overlays, narrow header & RTL polish; **633 UI keys × 19**
 full dictionaries (`meta.{title, description, detail}` stripped at client runtime
 via `stripMeta`) + 3 Traditional Chinese regional pointers (`locale/zh-{TW,HK,MO}.json`)
-+ 19 localized READMEs (2 root + 17 `docs/readme/README.<lang>.md`); and test-debt
-cleanup (`ui-layout.test.js` regex migration + 5-file `organize-dialog.test.js` split). See
++ 19 localized READMEs (2 root + 17 `docs/readme/README.<lang>.md`); test-debt
+cleanup (`ui-layout.test.js` regex migration + 5-file `organize-dialog.test.js` split);
+and `f260d4a` E2E upgrades with 2026-12-15 Official `0.3.0-rc.2` / `DSH NEXT 2.0.28-next`
+isolated Playwright gates (`test:isolated` 30/0/0, `test:ui-browser` on both hosts,
+`test:locale-pack`, and `test:all-locales` **24/24 PASS** including `zh-MO` and
+real-browser plugin detail localized README H1+H2 assertions). See
 [release-notes/v0.4.0-beta.68.md](release-notes/v0.4.0-beta.68.md).
 
 Prior `.67` batch (`v0.4.0-beta.67`, 2026-12-14) delivered smart organize + the
@@ -99,7 +104,7 @@ request, not a user run:
 - [I18N.md](I18N.md) — localized resources, resolution, aliases and language limits
 - [TEST-MATRIX.md](TEST-MATRIX.md) — **single source of truth** for tested surfaces, languages and evidence levels
 - [RELEASE.md](RELEASE.md) — release, install, update and verification
-- [TEST-RESULTS.md](TEST-RESULTS.md) — `.68` local batch (2026-12-14) plus historical `.67` / `.65` / `.63` / `0.4.0-beta.13` snapshots (TEST-MATRIX is current status)
+- [TEST-RESULTS.md](TEST-RESULTS.md) — `.68` release-prep batch (2026-12-15) plus historical `.67` / `.65` / `.63` / `0.4.0-beta.13` snapshots (TEST-MATRIX is current status)
 - [release-notes/v0.4.0-beta.68.md](release-notes/v0.4.0-beta.68.md) — current `.68` batch release notes
 - [MIGRATION-0.4.md](MIGRATION-0.4.md) — manual old-identity migration
 - [BACKLOG.md](BACKLOG.md) — deferred render/performance work
