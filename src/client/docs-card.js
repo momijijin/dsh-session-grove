@@ -1,6 +1,7 @@
 import { createElement } from 'react'
 import { clientRuntime } from '../adapters/client-runtime.js'
 import { DOCS_SITE_URL } from '../shared/constants.js'
+import { useLocaleRevision } from './components-primitives.js'
 
 const h = createElement
 
@@ -12,6 +13,7 @@ const h = createElement
  * so the component stays testable under the Node React stub.
  */
 export const DocsCard = () => {
+  useLocaleRevision()
   const t = clientRuntime()?.t ?? ((key) => key)
   const direction = clientRuntime()?.direction === 'rtl' ? 'rtl' : 'ltr'
   return h(

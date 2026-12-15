@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { register } from 'node:module'
+import { register, registerHooks } from 'node:module'
 import { createApi, ORGANIZE_PROTOCOL } from '../../src/client/api.js'
 import { CSS } from '../../src/client/css.js'
 import { restoreDraft } from '../../src/client/organize-draft.js'
@@ -934,4 +934,441 @@ test('RunningBody renders mode-specific substeps, inFlight counter, and tail wai
   })
   assert.equal(byTestId(scanStage, 'session-groups-organize-substeps'), undefined)
   assert.equal(byTestId(scanStage, 'session-groups-organize-tail-hint'), undefined)
+})
+
+test('H4: candidate tree virtualizes >80 rows, renders empty-search notice, pins confirm dock and memoizes filteredCandidateTree', async (t) => {
+  const { OrganizeDialog } = await import('../../src/client/organize-dialog.js')
+  const { OrganizePreview } = await import('../../src/client/organize-preview.js')
+  const tt = (key, params) => params ? `T:${key}:${JSON.stringify(params)}` : `T:${key}`
+
+  // 1. Controller memoizes filteredCandidateTree across checkbox toggles and scopes filtered clear to matched items.
+  const { run } = makeWorkbenchHarness()
+  t.after(() => run.dispose())
+  await run.refreshStatus()
+  assert.equal(run.open(), true)
+  await settle()
+  if (run.getSnapshot().firstUse) assert.equal(run.ackFirstUse(), true)
+  const treeBefore = run.getSnapshot().candidatePicker.filteredCandidateTree
+  assert.ok(treeBefore)
+  assert.equal(run.toggleCandidate('s-u1', true), true)
+  const treeAfterToggle = run.getSnapshot().candidatePicker.filteredCandidateTree
+  assert.equal(treeAfterToggle, treeBefore, 'checkbox toggle must reuse memoized filteredCandidateTree')
+
+  // Select s-be1 as well, filter by "Backend", then clear -> deselects only s-be1, preserving s-u1.
+  assert.equal(run.toggleCandidate('s-be1', true), true)
+  assert.equal(run.setCandidateQuery('Backend'), true)
+  assert.notEqual(run.getSnapshot().candidatePicker.filteredCandidateTree, treeBefore)
+  assert.equal(run.selectCandidates(false), true)
+  assert.deepEqual(run.getSnapshot().candidatePicker.selectedIds, ['s-u1'])
+
+  // 2. Candidate tree > 80 rows virtualizes with spacer, <= 80 renders flat.
+  const manyItems = Array.from({ length: 120 }, (_, i) => ({
+    id: `s-${i}`, title: `Session ${i}`, cwd: `/w/${i}`, groupId: null,
+  }))
+  const makeSnap = (overrides = {}) => ({
+    state: 'idle',
+    open: true,
+    firstUse: false,
+    editable: true,
+    mode: 'quick',
+    logic: { preset: '', text: '' },
+    entry: { disabled: false, key: null, params: null },
+    model: { provider: 'prov', model: 'model' },
+    modelSelection: { provider: 'prov', model: 'model' },
+    modelPicker: { state: 'ready', groups: [{ id: 'prov', name: 'Prov', models: [{ id: 'model', name: 'Model' }] }] },
+    candidatePicker: {
+      state: 'ready',
+      items: manyItems,
+      groups: [],
+      query: '',
+      visibleItems: manyItems,
+      matchCount: manyItems.length,
+      selectedCount: 0,
+      selectedIds: [],
+      ungroupedCount: manyItems.length,
+      ungroupedSelectedCount: 0,
+      groupedSelectedCount: 0,
+      missing: false,
+      batchSize: 16,
+      concurrency: 3,
+    },
+    counts: null,
+    estimate: null,
+    usage: null,
+    overLimit: false,
+    confirm: null,
+    plan: null,
+    preview: { groups: [], existing: [], pending: [], unchanged: [], skipped: [], warnings: [], empty: false, logicUsed: '', limitHint: false },
+    applied: [],
+    skipped: [],
+    error: null,
+    undo: { available: false, reason: null },
+    cancelPrompt: false,
+    cancelPromptToken: null,
+    canCloseAndKeepRun: false,
+    canReconfigure: false,
+    runConcurrency: null,
+    canApply: false,
+    canStart: true,
+    canDismiss: true,
+    selectedCount: 0,
+    ...overrides,
+  })
+  const makeCtrl = (snapshot, extra = {}) => ({
+    subscribe: () => () => {},
+    getSnapshot: () => snapshot,
+    ...extra,
+  })
+
+  const virtualTree = expand(OrganizeDialog({ controller: makeCtrl(makeSnap()), t: tt }))
+  const listNode = byTestId(virtualTree, 'session-groups-organize-candidate-list')
+  assert.equal(listNode.props['data-virtualized'], 'true')
+  const renderedCandidates = allByTestId(virtualTree, 'session-groups-organize-candidate')
+  assert.ok(renderedCandidates.length > 0 && renderedCandidates.length < 40, `expected windowed rows, got ${renderedCandidates.length}`)
+  assert.ok(byTestId(virtualTree, 'session-groups-organize-candidates-spacer-bottom'))
+
+  // 3. Empty search renders explicit empty-search notice + Clear search button.
+  const queries = []
+  const emptySearchTree = expand(OrganizeDialog({
+    controller: makeCtrl(makeSnap({
+      candidatePicker: {
+        ...makeSnap().candidatePicker,
+        query: 'nonexistent',
+        visibleItems: [],
+        matchCount: 0,
+        selectedCount: 2,
+        selectedIds: ['s-0', 's-1'],
+      },
+    }), { setCandidateQuery: (q) => queries.push(q) }),
+    t: tt,
+  }))
+  const emptyNotice = byTestId(emptySearchTree, 'session-groups-organize-candidates-empty-search')
+  assert.ok(emptyNotice)
+  assert.ok(textOf(emptyNotice).includes('T:organize.candidates.noMatches'))
+  assert.equal(byTestId(emptySearchTree, 'session-groups-organize-candidates-clear').props.disabled, true)
+  byTestId(emptySearchTree, 'session-groups-organize-candidates-clear-search').props.onClick()
+  assert.deepEqual(queries, [''])
+
+  // 4. Confirming & estimating bars render inside pinned .dsg-organize-dock OUTSIDE scrollable .dsg-organize-content.
+  const confirmTree = expand(OrganizeDialog({
+    controller: makeCtrl(makeSnap({
+      state: 'confirming',
+      canConfirm: true,
+      confirm: { deep: false, overLimit: false, selectedCount: 2, candidateCount: 120 },
+      estimate: { calls: 1, inputTokens: 100, outputTokens: 50, totalTokens: 150, timeMs: 2000 },
+    })),
+    t: tt,
+  }))
+  const dock = byTestId(confirmTree, 'session-groups-organize-dock')
+  assert.ok(dock)
+  assert.ok(byTestId(dock, 'session-groups-organize-confirm-bar'))
+  const scrollContent = flatten(confirmTree).find((n) => typeof n.props?.class === 'string' && n.props.class.includes('dsg-organize-content'))
+  assert.equal(byTestId(scrollContent, 'session-groups-organize-confirm-bar'), undefined, 'confirm bar must sit outside scrollable content')
+
+  const estTree = expand(OrganizeDialog({
+    controller: makeCtrl(makeSnap({ state: 'estimating', startedAt: NOW - 500 })),
+    t: tt,
+  }))
+  const estDock = byTestId(estTree, 'session-groups-organize-dock')
+  assert.ok(estDock)
+  assert.ok(byTestId(estDock, 'session-groups-organize-progress'))
+
+  // 5. Large preview (> 80 items) virtualizes AND keeps static <option> count at 0 for target pickers.
+  const previewItems500 = Array.from({ length: 500 }, (_, i) => ({
+    sessionId: `p-${i}`,
+    title: `Preview ${i}`,
+    confidence: 'high',
+    selected: true,
+    pending: false,
+    selectable: true,
+    target: { kind: 'new', ref: 'n1' },
+    sourceGroupId: null,
+    warnings: [],
+  }))
+  const previewTree = expand(OrganizePreview({
+    store: { doc: { groups: Array.from({ length: 20 }, (_, i) => ({ id: `g-${i}`, name: `G${i}`, parentId: null })) } },
+    t: tt,
+    snapshot: {
+      preview: {
+        groups: [{ ref: 'n1', name: 'Big Group', parentId: null, singleSession: false, selectedCount: 500, items: previewItems500 }],
+        existing: [],
+        pending: [],
+        unchanged: [],
+        skipped: [],
+        warnings: [],
+        empty: false,
+      },
+    },
+    handlers: {},
+  }))
+  assert.ok(byTestId(previewTree, 'session-groups-organize-preview-virtual'))
+  const renderedPreviewItems = allByTestId(previewTree, 'session-groups-organize-item')
+  assert.ok(renderedPreviewItems.length > 0 && renderedPreviewItems.length < 40)
+  // Static target pickers must render buttons with 0 <option> elements inside preview item rows.
+  const targetOptionsInRows = renderedPreviewItems.flatMap((row) => flatten(row).filter((n) => n.type === 'option'))
+  assert.equal(targetOptionsInRows.length, 0)
+
+  // 6. CSS contracts for H4 dock, responsive narrow preview, and unclipped scope pane.
+  assert.match(CSS, /\.dsg-organize-dock\s*\{/)
+  assert.doesNotMatch(CSS, /\.dsg-organize-pane-scope\s*\{\s*overflow:\s*hidden;\s*\}/)
+  const narrow520Match = /@container \(max-width: 520px\)\s*\{(?:[^{}]|\{[^{}]*\})*\}/.exec(CSS)
+  assert.ok(narrow520Match, 'stylesheet must define @container (max-width: 520px)')
+  const narrow520Block = narrow520Match[0]
+  const narrow520Idx = narrow520Match.index
+  assert.match(narrow520Block, /\.dsg-organize-group-tools\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);\s*\}/)
+  assert.match(narrow520Block, /\.dsg-organize-item\s*\{\s*flex-wrap:\s*wrap;\s*\}/)
+  assert.match(narrow520Block, /\.dsg-organize-item-actions\s*\{\s*flex-wrap:\s*wrap;\s*max-inline-size:\s*100%;\s*\}/)
+  const baseGroupToolsIdx = CSS.indexOf('.dsg-organize-group-tools {')
+  const baseItemIdx = CSS.indexOf('.dsg-organize-item {')
+  const baseItemActionsIdx = CSS.indexOf('.dsg-organize-item-actions {')
+  assert.ok(baseGroupToolsIdx !== -1 && narrow520Idx > baseGroupToolsIdx, '@container (max-width: 520px) must follow base .dsg-organize-group-tools')
+  assert.ok(baseItemIdx !== -1 && narrow520Idx > baseItemIdx, '@container (max-width: 520px) must follow base .dsg-organize-item')
+  assert.ok(baseItemActionsIdx !== -1 && narrow520Idx > baseItemActionsIdx, '@container (max-width: 520px) must follow base .dsg-organize-item-actions')
+  const afterNarrow520 = CSS.slice(narrow520Idx + narrow520Block.length)
+  assert.doesNotMatch(afterNarrow520, /\.dsg-organize-(?:group-tools|item|item-actions)\s*\{/, 'no later rule may override @container (max-width: 520px)')
+  assert.doesNotMatch(CSS, /\.dsg-organize-item-actions\s*\{[^}]*max-inline-size:\s*52%/, 'narrow rules must not re-clamp .dsg-organize-item-actions to 52%')
+})
+
+const createStatefulModuleHarness = async (relativePath, tag) => {
+  const targetUrl = new URL(`${relativePath}?${tag}`, import.meta.url).href
+  const stubUrl = new URL('../support/react-runtime.mjs', import.meta.url).href
+  const peerSource = [
+    'export * from ' + JSON.stringify(stubUrl),
+    'export let useState',
+    'export const setUseState = (hook) => { useState = hook }',
+  ].join('\n')
+  const peerUrl = 'data:text/javascript,' + encodeURIComponent(peerSource)
+  const hook = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === 'react' && context.parentURL === targetUrl) {
+        return { url: peerUrl, shortCircuit: true }
+      }
+      return nextResolve(specifier, context)
+    },
+  })
+  let mod
+  let setUseState
+  try {
+    ;({ setUseState } = await import(peerUrl))
+    mod = await import(targetUrl)
+  } finally {
+    hook.deregister()
+  }
+
+  let instances = new Map()
+  const render = (rootElement) => {
+    const nextInstances = new Map()
+    const reconcile = (node, path) => {
+      if (Array.isArray(node)) {
+        return node.map((child, index) => {
+          const childKey = child && typeof child === 'object' && child.props?.key !== undefined
+            ? `k:${String(child.props.key)}`
+            : `i:${index}`
+          return reconcile(child, `${path}/${childKey}`)
+        })
+      }
+      if (!node || typeof node !== 'object') return node
+      if (typeof node.type === 'function') {
+        const key = node.props?.key ?? null
+        const prev = instances.get(path)
+        const state = prev && prev.type === node.type && prev.key === key ? prev.state : []
+        nextInstances.set(path, { type: node.type, key, state })
+        let slot = 0
+        setUseState((initial) => {
+          const idx = slot++
+          if (!(idx in state)) state[idx] = typeof initial === 'function' ? initial() : initial
+          return [state[idx], (updater) => {
+            state[idx] = typeof updater === 'function' ? updater(state[idx]) : updater
+          }]
+        })
+        let output
+        try {
+          output = node.type(node.props)
+        } finally {
+          setUseState(undefined)
+        }
+        return reconcile(output, `${path}>fn`)
+      }
+      if (!node.type) return node
+      const nextChildren = 'children' in (node.props ?? {})
+        ? reconcile(node.props.children, `${path}>ch`)
+        : undefined
+      return { ...node, props: { ...node.props, ...(nextChildren !== undefined ? { children: nextChildren } : {}) } }
+    }
+    const rendered = reconcile(rootElement, 'root')
+    instances = nextInstances
+    return rendered
+  }
+
+  return { mod, render }
+}
+
+test('H4 regression: CandidateList advances spacer-top onScroll and resets scrollTop across >80/<=80 threshold and query changes', async () => {
+  const { mod: { SetupFields }, render } = await createStatefulModuleHarness('../../src/client/organize-dialog-setup.js', 'h4-cand-virt')
+  const tt = (key, params) => params ? `T:${key}:${JSON.stringify(params)}` : `T:${key}`
+  const makeItems = (count, prefix = 's') => Array.from({ length: count }, (_, i) => ({
+    id: `${prefix}-${i}`,
+    title: `${prefix === 'alpha' ? 'Alpha' : 'Session'} ${i}`,
+    cwd: `/w/${i}`,
+    groupId: null,
+  }))
+  const renderSetup = ({ items, query = '' }) => render({
+    type: SetupFields,
+    props: {
+      t: tt,
+      snapshot: {
+        mode: 'quick',
+        logic: { preset: '', text: '' },
+        modelPicker: null,
+        candidatePicker: {
+          state: 'ready',
+          items,
+          groups: [],
+          query,
+          visibleItems: items,
+          matchCount: items.length,
+          selectedCount: 0,
+          selectedIds: [],
+          ungroupedCount: items.length,
+          ungroupedSelectedCount: 0,
+          groupedSelectedCount: 0,
+          missing: false,
+          batchSize: 16,
+          concurrency: 3,
+        },
+      },
+      handlers: {
+        setMode: () => {},
+        setLogic: () => {},
+        setBatchSize: () => {},
+        setConcurrency: () => {},
+        setCandidateQuery: () => {},
+        selectCandidates: () => {},
+        selectUngrouped: () => {},
+        refreshCandidates: () => {},
+        toggleCandidate: () => {},
+        toggleCandidateGroup: () => {},
+      },
+      treeExpanded: {},
+      onToggleNode: () => {},
+      onSetTreeExpanded: () => {},
+    },
+  })
+
+  const fullItems = makeItems(120, 's')
+  let tree = renderSetup({ items: fullItems, query: '' })
+  let list = byTestId(tree, 'session-groups-organize-candidate-list')
+  assert.equal(list.props['data-virtualized'], 'true')
+  assert.equal(byTestId(tree, 'session-groups-organize-candidates-spacer-top'), undefined)
+  assert.ok(byTestId(tree, 'session-groups-organize-candidates-spacer-bottom'))
+  assert.equal(allByTestId(tree, 'session-groups-organize-candidate')[0].props.value, 's-0')
+
+  // Scroll down -> spacer-top advances and first-screen row s-0 scrolls out of the window.
+  list.props.onScroll({ currentTarget: { scrollTop: 1800, clientHeight: 320 } })
+  tree = renderSetup({ items: fullItems, query: '' })
+  const scrolledTop = byTestId(tree, 'session-groups-organize-candidates-spacer-top')
+  assert.ok(scrolledTop, 'spacer-top must appear after scrolling down')
+  assert.equal(scrolledTop.props.style.height, '1512px')
+  const scrolledIds = allByTestId(tree, 'session-groups-organize-candidate').map((n) => n.props.value)
+  assert.equal(scrolledIds.includes('s-0'), false)
+  assert.equal(scrolledIds.includes('s-50'), true)
+
+  // Crossing >80 -> <=80 -> >80 with the same query unmounts and remounts the virtualized view with topPad === 0.
+  tree = renderSetup({ items: fullItems.slice(0, 20), query: '' })
+  assert.equal(byTestId(tree, 'session-groups-organize-candidate-list').props['data-virtualized'], 'false')
+  assert.equal(byTestId(tree, 'session-groups-organize-candidates-spacer-top'), undefined)
+  assert.equal(allByTestId(tree, 'session-groups-organize-candidate').length, 20)
+
+  tree = renderSetup({ items: fullItems, query: '' })
+  list = byTestId(tree, 'session-groups-organize-candidate-list')
+  assert.equal(list.props['data-virtualized'], 'true')
+  assert.equal(byTestId(tree, 'session-groups-organize-candidates-spacer-top'), undefined, 'topPad must reset to 0 after <=80 -> >80')
+  assert.equal(allByTestId(tree, 'session-groups-organize-candidate')[0].props.value, 's-0')
+
+  // Staying >80 -> >80 while changing query remounts by key (`virt:${query}`) and resets topPad to 0.
+  list.props.onScroll({ currentTarget: { scrollTop: 1800, clientHeight: 320 } })
+  tree = renderSetup({ items: fullItems, query: '' })
+  assert.equal(byTestId(tree, 'session-groups-organize-candidates-spacer-top')?.props.style.height, '1512px')
+
+  const alphaItems = makeItems(95, 'alpha')
+  tree = renderSetup({ items: alphaItems, query: 'Alpha' })
+  assert.equal(byTestId(tree, 'session-groups-organize-candidate-list').props['data-virtualized'], 'true')
+  assert.equal(byTestId(tree, 'session-groups-organize-candidates-spacer-top'), undefined, 'topPad must reset to 0 when query changes')
+  assert.equal(allByTestId(tree, 'session-groups-organize-candidate')[0].props.value, 'alpha-0')
+})
+
+test('H4 regression: PreviewItemList advances spacer-top onScroll and resets scrollTop across >80/<=80 threshold and filter changes', async () => {
+  const { mod: { OrganizePreview }, render } = await createStatefulModuleHarness('../../src/client/organize-preview.js', 'h4-prev-virt')
+  const tt = (key, params) => params ? `T:${key}:${JSON.stringify(params)}` : `T:${key}`
+  const makePreviewItems = (count, selectedCount = count) => Array.from({ length: count }, (_, i) => ({
+    sessionId: `p-${i}`,
+    title: `Preview ${i}`,
+    confidence: 'high',
+    selected: i < selectedCount,
+    pending: false,
+    selectable: true,
+    target: { kind: 'new', ref: 'n1' },
+    sourceGroupId: null,
+    warnings: [],
+  }))
+  const renderPreview = ({ items, filter = 'all', pending = [] }) => render({
+    type: OrganizePreview,
+    props: {
+      store: { doc: { groups: [] } },
+      t: tt,
+      filter,
+      snapshot: {
+        preview: {
+          groups: [{ ref: 'n1', name: 'Big Group', parentId: null, singleSession: false, selectedCount: items.filter((i) => i.selected).length, items }],
+          existing: [],
+          pending,
+          unchanged: [],
+          skipped: [],
+          warnings: [],
+          empty: false,
+        },
+      },
+      handlers: {},
+    },
+  })
+
+  const items150 = makePreviewItems(150, 110)
+  let tree = renderPreview({ items: items150, filter: 'all' })
+  let virt = byTestId(tree, 'session-groups-organize-preview-virtual')
+  assert.ok(virt)
+  assert.equal(virt.props['data-virtualized'], 'true')
+  assert.equal(byTestId(tree, 'session-groups-organize-preview-spacer-top'), undefined)
+  assert.ok(byTestId(tree, 'session-groups-organize-preview-spacer-bottom'))
+  assert.equal(allByTestId(tree, 'session-groups-organize-item')[0].props['data-session-id'], 'p-0')
+
+  // Scroll down -> spacer-top advances and first-screen item p-0 leaves the window.
+  virt.props.onScroll({ currentTarget: { scrollTop: 3000, clientHeight: 440 } })
+  tree = renderPreview({ items: items150, filter: 'all' })
+  const scrolledTop = byTestId(tree, 'session-groups-organize-preview-spacer-top')
+  assert.ok(scrolledTop, 'spacer-top must appear after scrolling down')
+  assert.equal(scrolledTop.props.style.height, '2520px')
+  const scrolledIds = allByTestId(tree, 'session-groups-organize-item').map((n) => n.props['data-session-id'])
+  assert.equal(scrolledIds.includes('p-0'), false)
+  assert.equal(scrolledIds.includes('p-50'), true)
+
+  // Crossing >80 -> <=80 -> >80 with the same filter unmounts and remounts with topPad === 0.
+  tree = renderPreview({ items: items150.slice(0, 20), filter: 'all' })
+  assert.equal(byTestId(tree, 'session-groups-organize-preview-virtual'), undefined)
+  assert.equal(allByTestId(tree, 'session-groups-organize-item').length, 20)
+
+  tree = renderPreview({ items: items150, filter: 'all' })
+  virt = byTestId(tree, 'session-groups-organize-preview-virtual')
+  assert.ok(virt)
+  assert.equal(byTestId(tree, 'session-groups-organize-preview-spacer-top'), undefined, 'topPad must reset to 0 after <=80 -> >80')
+  assert.equal(allByTestId(tree, 'session-groups-organize-item')[0].props['data-session-id'], 'p-0')
+
+  // Staying >80 -> >80 while switching filter pill ('all' -> 'changes', 110 selected) resets topPad to 0.
+  virt.props.onScroll({ currentTarget: { scrollTop: 3000, clientHeight: 440 } })
+  tree = renderPreview({ items: items150, filter: 'all' })
+  assert.equal(byTestId(tree, 'session-groups-organize-preview-spacer-top')?.props.style.height, '2520px')
+
+  tree = renderPreview({ items: items150, filter: 'changes' })
+  assert.ok(byTestId(tree, 'session-groups-organize-preview-virtual'))
+  assert.equal(byTestId(tree, 'session-groups-organize-preview-spacer-top'), undefined, 'topPad must reset to 0 when filter changes')
+  assert.equal(allByTestId(tree, 'session-groups-organize-item')[0].props['data-session-id'], 'p-0')
 })

@@ -303,7 +303,8 @@
   "config.detailsLabel": "檢視 {name} 的詳細說明",
   "meta": {
     "title": "自由分組",
-    "description": "DSH Desktop 側邊欄上的自由分組層：可將不同工作區的工作階段歸入同一分組，而不改變其官方工作區歸屬或日誌。"
+    "description": "DSH Desktop 側邊欄上的自由分組層：可將不同工作區的工作階段歸入同一分組，而不改變其官方工作區歸屬或日誌。",
+    "detail": "docs/readme/README.zh-Hant.md"
   },
   "toast.forked": "已建立分支工作階段，並放入來源分組",
   "toast.forkPlacementFailed": "已建立分支工作階段，但無法放入來源分組",
@@ -653,7 +654,7 @@
   "organize.candidates.expandAll": "展開全部",
   "organize.candidates.onlyUngrouped": "僅未分組",
   "organize.candidates.ungrouped": "未分組",
-  "organize.confirm.inlineHint": "確認下方預估即可開始，或直接調整上方設定重新估算。",
+  "organize.confirm.inlineHint": "點擊下方確認按鈕即可開始，或直接調整上方設定重新估算。",
   "organize.preview.details": "執行詳情",
   "organize.preview.doneEditGroup": "完成",
   "organize.preview.editGroup": "編輯",
@@ -672,5 +673,16 @@
   "organize.run.substepSummary": "平行摘要",
   "organize.run.substepCluster": "平行分群",
   "organize.run.substepQuick": "平行整理",
-  "organize.run.substepValidate": "合併與驗證"
+  "organize.run.substepValidate": "合併與驗證",
+  "organize.candidates.refresh": "重新整理清單",
+  "organize.candidates.deselectMatched": "取消選取符合項目",
+  "organize.candidates.noMatches": "沒有符合搜尋條件的會話。",
+  "organize.candidates.clearSearch": "清除搜尋",
+  "organize.preview.mergeConfirm": "確認合併",
+  "organize.preview.emptyFilter": "目前篩選條件下沒有符合的項目。",
+  "organize.entry.checking": "正在檢查智慧整理狀態…",
+  "organize.entry.busy": "請等待目前進行中的分組變更完成後再開始智慧整理。",
+  "dialog.sessionNamePlaceholder": "工作階段名稱",
+  "dialog.nameRequired": "請輸入名稱。",
+  "skillRepair.saveFailed": "儲存設定失敗，請重試。"
 }

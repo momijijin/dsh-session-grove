@@ -18,10 +18,20 @@ export const createChangeStream = ({
   } catch {
     return null
   }
+  let openedOnce = false
+  let sawError = false
   const revisionListener = (event) => onRevision?.(event)
   source.addEventListener?.('revision', revisionListener)
-  source.onopen = () => onOpen?.()
-  source.onerror = (event) => onError?.(event)
+  source.onopen = () => {
+    const isReconnect = openedOnce || sawError
+    openedOnce = true
+    sawError = false
+    onOpen?.({ isReconnect })
+  }
+  source.onerror = (event) => {
+    sawError = true
+    onError?.(event)
+  }
   return {
     source,
     close() {

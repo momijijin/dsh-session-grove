@@ -17,7 +17,7 @@ import { perfRender } from './perf.js'
 import { useFloatingPanel } from './floating-panel.js'
 
 import { SearchBox } from './components-search-box.js'
-import { dispatch, IconButton, SessionStatusCell, TextButton } from './components-primitives.js'
+import { dispatch, IconButton, SessionStatusCell, TextButton, useLocaleRevision } from './components-primitives.js'
 import { ProfileMenu, ProfileRecovery } from './profile-switcher.js'
 
 const h = createElement
@@ -580,7 +580,9 @@ const Rail = ({ props }) => {
 // Flat fallback / error boundary
 // ---------------------------------------------------------------------------
 const FlatFallback = ({ props, store, reason }) => {
-  const t = rt()?.t
+  useLocaleRevision()
+  const t = rt()?.t ?? ((key) => key)
+  const direction = rt()?.direction === 'rtl' ? 'rtl' : 'ltr'
   const sessions = typeof props?.useSessions === 'function' ? props.useSessions((snapshot) => snapshot) : null
   const workspaces = typeof props?.useWorkspaces === 'function' ? props.useWorkspaces((snapshot) => snapshot) : null
   const workspaceItems = workspaces?.items ?? []
@@ -590,7 +592,7 @@ const FlatFallback = ({ props, store, reason }) => {
   const rows = ids.map((id) => byId[id])
   return h(
     'div',
-    { class: 'dsg-root', 'data-testid': 'session-groups-flat-fallback', 'data-reason': reason ?? 'error' },
+    { class: 'dsg-root', 'data-testid': 'session-groups-flat-fallback', 'data-reason': reason ?? 'error', dir: direction },
     h('div', { class: 'dsg-header', 'data-testid': 'session-groups-error' }, h('span', { class: 'dsg-header-title' }, t('error.title'))),
     h('div', { class: 'dsg-banner', 'data-kind': 'error' }, h('span', { class: 'dsg-banner-text' }, reason === 'route-unavailable' ? t('banner.routeUnavailable') : t('error.body'))),
     // SPEC §7.3 recovery: an unhealthy/missing active profile still offers the
@@ -612,7 +614,7 @@ const FlatFallback = ({ props, store, reason }) => {
           },
           h(SessionStatusCell, { statuses: [], hidden: true }),
           h('span', { class: 'dsg-session-title' }, sessionTitle(row, { blankLabel: t('session.blank'), untitledLabel: t('session.untitled') })),
-          h('span', { class: 'dsg-workspace-badge', style: { opacity: 1 } }, (() => {
+          h('span', { class: 'dsg-workspace-badge', style: { display: 'inline-block', opacity: 1 } }, (() => {
             const workspace = workspaceItems.find((item) => (item.sessionIds ?? []).includes(row.id))
             return workspace ? workspaceLabel(workspace) : t('session.noWorkspace')
           })())

@@ -28,6 +28,7 @@ const setup = (overrides = {}) => {
   let persisted
   const recovery = {
     load: async () => persisted ?? (await overrides.recovery?.load?.()) ?? null,
+    ...(overrides.recovery?.quarantineCorrupt ? { quarantineCorrupt: overrides.recovery.quarantineCorrupt } : {}),
     write: async (file, _previous, verify) => {
       await verify?.()
       await overrides.recovery?.write?.(file.active)
@@ -882,6 +883,116 @@ test('bounds ticket storage without evicting active claims or live tickets', asy
   assert.equal((await h.coordinator.start(active)).state, 'running')
   h.model.resolve(plan())
   await task
+})
+
+test('startup hydration quarantines corrupt recovery marker via quarantineCorrupt while runtime corruption still returns 503', async () => {
+  let quarantineCalls = 0
+  let runtimeCorrupt = false
+  const invalidError = () => Object.assign(new Error('Invalid marker'), { code: 'organize-run-recovery-invalid' })
+  const h = setup({
+    recovery: {
+      load: async () => {
+        if (runtimeCorrupt) throw invalidError()
+        if (quarantineCalls === 0) throw invalidError()
+        return { version: 1, active: null, lastReceipt: null }
+      },
+      quarantineCorrupt: async () => {
+        quarantineCalls += 1
+        return {
+          quarantinedTo: '/tmp/organize-run-recovery.corrupt-2026.json',
+          record: { version: 1, active: null, lastReceipt: null },
+        }
+      },
+    },
+  })
+
+  // Startup hydration heals corrupt marker cleanly and logs structured diagnostics.
+  assert.equal(await h.coordinator.status('p1'), null)
+  assert.equal(quarantineCalls, 1)
+  assert.ok(
+    h.logs.some(
+      (entry) =>
+        entry.event === 'io' &&
+        entry.operation === 'load' &&
+        entry.code === 'organize-run-recovery-invalid' &&
+        entry.quarantinedTo === '/tmp/organize-run-recovery.corrupt-2026.json',
+    ),
+  )
+
+  // Starting a fresh run works after startup quarantine.
+  await h.coordinator.start(h.input())
+  const { task } = await h.startExecution()
+  h.model.resolve(plan())
+  await task
+  assert.equal((await h.coordinator.status('p1', 'r1')).state, 'ready')
+
+  // Post-mount runtime corruption does NOT call quarantineCorrupt and returns 503 organize-run-recovery-invalid.
+  runtimeCorrupt = true
+  const draftRejected = createOrganizeRunCoordinator({
+    hostEpoch: 'epoch-3',
+    recovery: {
+      load: async () => {
+        if (runtimeCorrupt) throw invalidError()
+        return null
+      },
+      quarantineCorrupt: async () => {
+        quarantineCalls += 1
+        return { quarantinedTo: '/tmp/never.json', record: { version: 1, active: null, lastReceipt: null } }
+      },
+      write: async () => {
+        throw Object.assign(invalidError(), { beforeRecoveryWrite: true })
+      },
+      dispose: async () => {},
+    },
+    validateBaseline: () => {},
+    execute: async () => plan(),
+  })
+  runtimeCorrupt = false
+  assert.equal(await draftRejected.status('p1'), null)
+  const callsBeforeRuntime = quarantineCalls
+  const runTicket = draftRejected.issue({
+    runId: 'r2', profileId: 'p1', docRevision: 4,
+    request: { mode: 'quick', logic: { preset: 'topic' }, hint: 'x' },
+    estimate: { totalTokens: 12 },
+  })
+  await assert.rejects(
+    draftRejected.start({ profileId: 'p1', runId: 'r2', ticket: runTicket.token, confirmDeep: false, allowOverLimit: false }),
+    localIO,
+  )
+  assert.equal(quarantineCalls, callsBeforeRuntime)
+})
+
+test('run.attempts evicts oldest entries beyond 256 while retaining the newest 256 attempts', async () => {
+  const h = setup()
+  await h.coordinator.start(h.input())
+  const { task } = await h.startExecution()
+  h.model.resolve(plan())
+  await task
+
+  const makeApply = (index) => ({
+    profileId: 'p1',
+    runId: 'r1',
+    hostEpoch: 'epoch-2',
+    planId: 'plan-1',
+    attemptId: `attempt-${index}`,
+    applyRevision: index,
+    draftRevision: 999,
+    baseRevision: 4,
+  })
+
+  for (let index = 0; index < 260; index += 1) {
+    await assert.rejects(h.coordinator.apply(makeApply(index)), isError(409, 'organize-draft-conflict'))
+  }
+
+  // Newest attempt (259) is still remembered: exact replay returns cached draft-conflict without advancing revision.
+  await assert.rejects(
+    h.coordinator.apply(makeApply(259)),
+    (error) => error?.status === 409 && error?.code === 'organize-draft-conflict' && error?.applyRevision === 260,
+  )
+  assert.equal((await h.coordinator.status('p1', 'r1')).applyRevision, 260)
+
+  // Oldest attempt (0) was evicted: replaying it hits stale applyRevision conflict instead of cached rejection.
+  await assert.rejects(h.coordinator.apply(makeApply(0)), conflict)
 })
 
 // The only asynchronous boundaries are controlled dependencies; the deadline

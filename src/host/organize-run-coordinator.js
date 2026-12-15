@@ -6,6 +6,7 @@ import { backgroundProtocol, initialEdits, token } from './organize-preview-reco
 
 const ADMISSION_TTL_MS = 15 * 60 * 1000
 const MAX_RECORDS = 128
+const MAX_ATTEMPTS = 256
 const STAGES = ['accepted', 'preflight', 'scan', 'summary', 'quick', 'cluster', 'validate', 'preview']
 const COUNTS = ['eligibleTotal', 'candidates', 'empty', 'unverified', 'excluded', 'groups', 'running']
 const COMPLETENESS = new Set(['reported', 'partial', 'unreported'])
@@ -133,7 +134,22 @@ export const createOrganizeRunCoordinator = ({
       attemptId: receipt.attemptId, applyOutcome: 'success',
     },
   })
-  const hydrated = Promise.resolve().then(() => recovery.load()).then((data) => {
+  const hydrated = Promise.resolve().then(async () => {
+    try {
+      return await recovery.load()
+    } catch (error) {
+      if (error?.code !== 'organize-run-recovery-invalid' || typeof recovery.quarantineCorrupt !== 'function') {
+        throw error
+      }
+      const quarantined = await recovery.quarantineCorrupt()
+      emit('io', null, {
+        operation: 'load',
+        code: 'organize-run-recovery-invalid',
+        quarantinedTo: quarantined?.quarantinedTo ?? null,
+      })
+      return quarantined?.record ?? { version: 1, active: null, lastReceipt: null }
+    }
+  }).then((data) => {
     durable = data
     if (data?.lastReceipt) lastSuccess = successFor(data.lastReceipt)
     const marker = data?.version === 1 ? data.active : data
@@ -804,6 +820,11 @@ export const createOrganizeRunCoordinator = ({
     if (run.pendingDiscard || uncertain) throw io()
     if (input.applyRevision !== run.snapshot.applyRevision || !isCount(input.applyRevision + 1)) throw conflict()
     const attempt = { input: structuredClone(input), draftRevision: run.snapshot.draftRevision }
+    while (run.attempts.size >= MAX_ATTEMPTS) {
+      const oldestKey = run.attempts.keys().next().value
+      if (oldestKey === undefined) break
+      run.attempts.delete(oldestKey)
+    }
     run.attempts.set(input.attemptId, attempt)
     let verifyBaseline
     try {

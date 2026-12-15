@@ -86,3 +86,41 @@ test('a fresh live lock times out with a stable store-busy error', async () => {
   assert.equal(existsSync(lockPath), true)
   await rm(lockPath, { force: true })
 })
+
+test('clean load() uses lock-free fast path without touching .lock, while corrupt load() upgrades to withLock', async () => {
+  const filePath = await makePath()
+  const lockPath = `${filePath}.lock`
+  const store = createStore({ filePath, lockWaitMs: 40, lockRetryMs: 5 })
+
+  // Even when a live lock is held on disk, missing and valid load() succeed without waiting or creating locks.
+  await writeFile(lockPath, JSON.stringify({ pid: process.pid, token: 'live', createdAt: new Date().toISOString() }), 'utf8')
+  const missing = await store.load()
+  assert.equal(missing.kind, 'ok')
+  assert.equal(missing.exists, false)
+  assert.equal(missing.revision, 0)
+
+  await writeFile(filePath, JSON.stringify({ ...empty(), revision: 3 }), 'utf8')
+  const valid = await store.load()
+  assert.equal(valid.kind, 'ok')
+  assert.equal(valid.exists, true)
+  assert.equal(valid.revision, 3)
+
+  // Corrupt file upgrades load() to withLock(readState), which honors the live lock and throws store-busy.
+  await writeFile(filePath, '{corrupt', 'utf8')
+  await assert.rejects(
+    () => store.load(),
+    (error) => error?.code === 'store-busy',
+  )
+  await rm(lockPath, { force: true })
+
+  // Without the lock, clean load() leaves no .lock file behind and still serializes with in-process writes.
+  const healed = await store.load()
+  assert.equal(healed.warning, 'corrupt-file')
+  const c = store.commit(0, { ...empty(), ungrouped: ['s-1'] })
+  const l = store.load()
+  const [committed, loaded] = await Promise.all([c, l])
+  assert.equal(committed.kind, 'ok')
+  assert.equal(loaded.revision, 1)
+  assert.deepEqual(loaded.doc.ungrouped, ['s-1'])
+  assert.equal(existsSync(lockPath), false)
+})

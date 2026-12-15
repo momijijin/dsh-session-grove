@@ -275,6 +275,17 @@ const createProfileRegistry = (options = {}) => {
     return candidate
   }
 
+  /** Copy the untrusted registry aside without removing the live file. */
+  const copyLiveFileToQuarantine = async () => {
+    const target = await quarantinePathFor()
+    try {
+      await withRetries(() => copyFile(filePath, target))
+      return target
+    } catch {
+      return null
+    }
+  }
+
   /** Move the untrusted registry aside without deleting its content. */
   const quarantineLiveFile = async () => {
     const target = await quarantinePathFor()
@@ -351,7 +362,7 @@ const createProfileRegistry = (options = {}) => {
     return degradedLoad(state)
   }
 
-  const writeRegistry = async (registry) => {
+  const writeRegistry = async (registry, { skipBackup = false } = {}) => {
     await mkdir(directory, { recursive: true })
     const text = `${JSON.stringify(registry, null, 2)}\n`
     const temporaryPath = temporaryPathForWrite(filePath)
@@ -363,7 +374,7 @@ const createProfileRegistry = (options = {}) => {
       await handle.close()
     }
     try {
-      if (await pathExists(filePath)) {
+      if (!skipBackup && (await pathExists(filePath))) {
         await withRetries(() => copyFile(filePath, backupPath))
       }
       await withRetries(() => rename(temporaryPath, filePath))
@@ -394,10 +405,10 @@ const createProfileRegistry = (options = {}) => {
           : 'invalid-file'
     const backup = await readBackupCandidate()
     if (backup.registry !== null) {
-      const quarantinedTo = await quarantineLiveFile()
+      const quarantinedTo = await copyLiveFileToQuarantine()
       if (quarantinedTo !== null) {
         try {
-          await writeRegistry(backup.registry)
+          await writeRegistry(backup.registry, { skipBackup: true })
           return {
             kind: 'ok',
             registry: backup.registry,
@@ -410,18 +421,13 @@ const createProfileRegistry = (options = {}) => {
             recoveredFrom: backupPath,
           }
         } catch (error) {
-          return {
-            kind: 'ok',
-            registry: backup.registry,
-            revision: backup.registry.revision,
-            exists: true,
-            degraded: false,
-            warning: 'recovered-backup',
+          return enterDegraded({
+            warning,
             detail: `${live.detail}; backup restore failed: ${errorMessage(error)}`,
             quarantinedTo,
-            recoveredFrom: backupPath,
-            recoveryFailed: true,
-          }
+            backupStatus: backup.status,
+            backupError: errorMessage(error),
+          })
         }
       }
       return enterDegraded({

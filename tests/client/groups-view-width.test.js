@@ -1,6 +1,5 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { register } from 'node:module'
 
 // The hook module imports the host React peer at top level. Map it to the test
@@ -10,8 +9,13 @@ register(new URL('../support/react-loader.mjs', import.meta.url))
 const { applyWidthWriteTo, createWidthWriteScheduler, useGroupsSidebarWidth } = await import(
   '../../src/client/groups-view-width.js'
 )
-const source = readFileSync(new URL('../../src/client/groups-view-width.js', import.meta.url), 'utf8')
-const menuSource = readFileSync(new URL('../../src/client/groups-view-menu-handlers.js', import.meta.url), 'utf8')
+const {
+  SIDEBAR_WIDTH_DEFAULT,
+  SIDEBAR_WIDTH_KEY,
+  clampSidebarWidth,
+  readSidebarWidth,
+} = await import('../../src/client/sidebar-width.js')
+const { buildRecord, perfReset } = await import('../../src/client/perf.js')
 
 /**
  * Fake clock + rAF harness for the pure scheduler. `apply` records writes and
@@ -237,64 +241,70 @@ test('commit writes the variable even when no preview ever ran', () => {
   assert.equal(harness.scheduler.preview(510), true)
   harness.scheduler.dispose()
 })
-test('preview updates refs and the scheduler without touching React state', () => {
-  const start = source.indexOf('const previewWidth =')
-  const end = source.indexOf('const commitWidth =', start)
-  assert.ok(start !== -1 && end > start, 'the hook must split preview and commit')
-  const preview = source.slice(start, end)
+test('fast write frames clamp the adaptive interval at the 32ms floor and suppress bursts', () => {
+  const harness = createHarness()
+  assert.equal(harness.scheduler.intervalMs(), 32, 'initial interval starts at the 32ms floor')
+  assert.equal(harness.scheduler.preview(400), true)
 
-  assert.match(preview, /preferredWidthRef\.current = next/)
-  assert.match(preview, /liveWidthRef\.current = next/)
-  assert.match(preview, /widthSchedulerRef\.current\.preview\(next\)/)
-  assert.doesNotMatch(preview, /setPreferredWidth|setViewportWidth/, 'preview must not schedule a React render')
+  // A fast 5ms write frame updates the EMA to 5ms, while the interval stays floored at 32ms.
+  harness.clock.now = 5
+  harness.runFrames()
+  assert.equal(harness.scheduler.emaMs(), 5)
+  assert.equal(harness.scheduler.intervalMs(), 32)
+
+  // Burst previews during the 32ms window are suppressed.
+  harness.clock.now = 16
+  assert.equal(harness.scheduler.preview(410), false)
+  harness.clock.now = 31
+  assert.equal(harness.scheduler.preview(420), false)
+  harness.clock.now = 32
+  assert.equal(harness.scheduler.preview(430), true)
+  assert.deepEqual(harness.writes.map(({ next }) => next), [400, 430])
+  harness.scheduler.dispose()
 })
 
-test('commit writes the variable and live ref before state and persistence', () => {
-  const start = source.indexOf('const commitWidth =')
-  const end = source.indexOf('const handleWidthReset =', start)
-  assert.ok(start !== -1 && end > start)
-  const commit = source.slice(start, end)
+test('consecutive commits before rAF share a single measurement frame and measure from the latest write', () => {
+  const harness = createHarness()
+  harness.clock.now = 10
+  assert.equal(harness.scheduler.commit(410, 1440), true)
+  assert.equal(harness.frames.size, 1)
 
-  const writeAt = commit.indexOf('widthSchedulerRef.current.commit(next, globalThis.innerWidth)')
-  const liveAt = commit.indexOf('liveWidthRef.current = next')
-  const stateAt = commit.indexOf('setPreferredWidth(next)')
-  const persistAt = commit.indexOf('writeSidebarWidth(next)')
-  const perfWidthAt = commit.indexOf('perfSidebarWidth(next)')
-  assert.ok(writeAt !== -1, 'commit must call the unconditional scheduler commit')
-  assert.ok(liveAt > writeAt, 'the live width follows the controller write')
-  assert.ok(stateAt > liveAt, 'React state follows the live ref')
-  assert.ok(persistAt > stateAt, 'persistence follows the state update')
-  assert.ok(
-    perfWidthAt > persistAt,
-    'the committed width is published for the gesture record that closes right after this commit'
-  )
+  harness.clock.now = 25
+  assert.equal(harness.scheduler.commit(430, 1440), true)
+  assert.equal(harness.frames.size, 1, 'a second write reuses the armed frame instead of stacking rAFs')
+
+  harness.clock.now = 65
+  harness.runFrames()
+  assert.equal(harness.scheduler.emaMs(), 40, 'measurement starts from the newest write at t=25 (65 - 25 = 40)')
+  assert.equal(harness.scheduler.intervalMs(), 60)
+  harness.scheduler.dispose()
 })
 
-test('handleWidthReset commits and clears the live width, and resetLayout routes through it', () => {
-  const start = source.indexOf('const handleWidthReset =')
-  const end = source.indexOf('return {', start)
-  assert.ok(start !== -1 && end > start)
-  const reset = source.slice(start, end)
-
-  assert.match(reset, /widthSchedulerRef\.current\.commit\(next, viewport\)/)
-  assert.match(reset, /liveWidthRef\.current = next/)
-  assert.match(reset, /setPreferredWidth\(SIDEBAR_WIDTH_DEFAULT\)/)
-  assert.match(reset, /writeSidebarWidth\(SIDEBAR_WIDTH_DEFAULT\)/)
-  assert.match(
-    menuSource,
-    /resetLayout: \(\) => \{\r?\n\s+rt\(\)\?\.resetLayout\?\.\(\)\r?\n\s+handleWidthReset\(\)/
-  )
-})
-
-test('the hook exposes a live width for the chrome gate and keeps it fed by sync', () => {
-  assert.match(source, /const liveWidthRef = useRef\(null\)/)
-  assert.match(source, /const getLiveWidth = \(\) =>/)
-  assert.match(source, /liveWidthRef\.current = clamped/)
-  const returned = source.slice(source.indexOf('return {'))
-  assert.match(returned, /getLiveWidth/)
-  assert.match(returned, /previewWidth/)
-  assert.match(returned, /commitWidth/)
-  assert.match(returned, /cancelWidth/)
+test('dispose cancels any pending write-frame measurement and ignores late callbacks', () => {
+  const cancelled = []
+  let savedCallback = null
+  const clock = { now: 0 }
+  const scheduler = createWidthWriteScheduler({
+    apply: () => clock.now,
+    now: () => clock.now,
+    requestFrame: (callback) => {
+      savedCallback = callback
+      return 7
+    },
+    cancelFrame: (id) => {
+      cancelled.push(id)
+    },
+  })
+  assert.equal(scheduler.preview(400), true)
+  scheduler.dispose()
+  assert.deepEqual(cancelled, [7])
+  // Even if a host fires a cancelled callback late, pendingStartAt was cleared.
+  clock.now = 80
+  savedCallback?.()
+  assert.equal(scheduler.emaMs(), null)
+  // Repeated dispose is a safe no-op.
+  scheduler.dispose()
+  assert.deepEqual(cancelled, [7])
 })
 
 test('the hook live width advances on preview, commit and reset', () => {
@@ -322,24 +332,95 @@ test('cancelWidth returns the live width to the committed preference without per
   assert.equal(hook.appliedWidth, 420, 'cancel never advances React state')
 })
 
-test('cancelWidth is a view rollback: committed state only, no persistence, no React update', () => {
-  const start = source.indexOf('const cancelWidth =')
-  const end = source.indexOf('const handleWidthReset =', start)
-  assert.ok(start !== -1 && end > start, 'the hook must expose a cancel path')
-  const cancel = source.slice(start, end)
-  assert.match(
-    cancel,
-    /const committed = clampSidebarWidth\(preferredWidth, viewport\)/,
-    'the committed state value, never the previewed `preferredWidthRef`'
-  )
-  assert.match(cancel, /widthSchedulerRef\.current\.commit\(committed, viewport\)/)
-  assert.match(cancel, /liveWidthRef\.current = committed/)
-  assert.match(cancel, /preferredWidthRef\.current = committed \?\? preferredWidth/)
-  assert.doesNotMatch(cancel, /writeSidebarWidth|setPreferredWidth/, 'cancel must not persist or schedule React state')
+test('preview and cancel never persist to storage, while commit persists and updates perf width', () => {
+  const map = new Map()
+  const storage = {
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => map.set(key, String(value)),
+    removeItem: (key) => map.delete(key),
+  }
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const prevWidth = Object.getOwnPropertyDescriptor(globalThis, 'innerWidth')
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true, writable: true })
+  Object.defineProperty(globalThis, 'innerWidth', { value: 1440, configurable: true, writable: true })
+  globalThis.__DSG_PERF__ = true
+  perfReset()
+  try {
+    const hook = useGroupsSidebarWidth({ wide: false, docState: null, rootRef: { current: null } })
+    hook.previewWidth(510)
+    assert.equal(hook.getLiveWidth(), 510)
+    assert.equal(map.has(SIDEBAR_WIDTH_KEY), false, 'preview must not persist width')
+
+    hook.cancelWidth()
+    assert.equal(hook.getLiveWidth(), SIDEBAR_WIDTH_DEFAULT)
+    assert.equal(map.has(SIDEBAR_WIDTH_KEY), false, 'cancel must not persist width')
+
+    hook.commitWidth(520)
+    assert.equal(hook.getLiveWidth(), 520)
+    assert.equal(readSidebarWidth(storage), 520, 'commit persists the new preference')
+    assert.equal(
+      buildRecord('gesture', 'width-resize')?.record.state.sidebarWidth,
+      520,
+      'commit publishes the committed width to perf'
+    )
+  } finally {
+    delete globalThis.__DSG_PERF__
+    perfReset()
+    if (prevStorage) Object.defineProperty(globalThis, 'localStorage', prevStorage)
+    else delete globalThis.localStorage
+    if (prevWidth) Object.defineProperty(globalThis, 'innerWidth', prevWidth)
+    else delete globalThis.innerWidth
+  }
 })
 
-test('the groups view wires the handle cancel path to the hook rollback', () => {
-  const components = readFileSync(new URL('../../src/client/components.js', import.meta.url), 'utf8')
-  assert.match(components, /cancelWidth,/)
-  assert.match(components, /onCancel: cancelWidth/)
+test('narrow-viewport reset and cancel clamp the live width without downgrading the persisted default', () => {
+  const map = new Map([[SIDEBAR_WIDTH_KEY, '500']])
+  const storage = {
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => map.set(key, String(value)),
+    removeItem: (key) => map.delete(key),
+  }
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const prevWidth = Object.getOwnPropertyDescriptor(globalThis, 'innerWidth')
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true, writable: true })
+  Object.defineProperty(globalThis, 'innerWidth', { value: 450, configurable: true, writable: true })
+  try {
+    const hook = useGroupsSidebarWidth({ wide: false, docState: null, rootRef: { current: null } })
+    const expectedClampedDefault = clampSidebarWidth(SIDEBAR_WIDTH_DEFAULT, 450)
+    assert.equal(expectedClampedDefault, 360)
+
+    hook.handleWidthReset()
+    assert.equal(hook.getLiveWidth(), expectedClampedDefault, 'live width follows the viewport clamp')
+    assert.equal(readSidebarWidth(storage), SIDEBAR_WIDTH_DEFAULT, 'persisted preference stays at 420, never the narrow clamp')
+
+    // When the viewport is too narrow to host a managed sidebar (80% <= 264), cancelWidth clears live width to null.
+    Object.defineProperty(globalThis, 'innerWidth', { value: 330, configurable: true, writable: true })
+    assert.equal(clampSidebarWidth(500, 330), null)
+    hook.previewWidth(300)
+    assert.equal(hook.getLiveWidth(), 300)
+    hook.cancelWidth()
+    assert.equal(hook.getLiveWidth(), null, 'unsupported narrow viewport rolls live width back to null')
+    assert.equal(readSidebarWidth(storage), SIDEBAR_WIDTH_DEFAULT, 'cancel still leaves persisted preference untouched')
+  } finally {
+    if (prevStorage) Object.defineProperty(globalThis, 'localStorage', prevStorage)
+    else delete globalThis.localStorage
+    if (prevWidth) Object.defineProperty(globalThis, 'innerWidth', prevWidth)
+    else delete globalThis.innerWidth
+  }
+})
+
+test('unmount effects release the managed override and dispose the width scheduler cleanly', () => {
+  const cleanups = []
+  globalThis.__DSG_REACT_TEST_EFFECTS__ = cleanups
+  try {
+    const hook = useGroupsSidebarWidth({ wide: false, docState: null, rootRef: { current: null } })
+    assert.equal(hook.getLiveWidth(), null)
+    assert.equal(hook.widthSupported, false)
+    assert.ok(cleanups.length >= 2)
+    for (const cleanup of cleanups) {
+      if (typeof cleanup === 'function') cleanup()
+    }
+  } finally {
+    delete globalThis.__DSG_REACT_TEST_EFFECTS__
+  }
 })

@@ -303,7 +303,8 @@
   "config.detailsLabel": "Details zu {name} anzeigen",
   "meta": {
     "title": "Freie Gruppen",
-    "description": "Eine frei gestaltbare Gruppierungsebene für die Seitenleiste von DSH Desktop: Ordnen Sie Sitzungen aus verschiedenen Arbeitsbereichen derselben Gruppe zu, ohne ihre offizielle Arbeitsbereichszugehörigkeit oder ihre Protokolle zu ändern."
+    "description": "Eine frei gestaltbare Gruppierungsebene für die Seitenleiste von DSH Desktop: Ordnen Sie Sitzungen aus verschiedenen Arbeitsbereichen derselben Gruppe zu, ohne ihre offizielle Arbeitsbereichszugehörigkeit oder ihre Protokolle zu ändern.",
+    "detail": "docs/readme/README.de.md"
   },
   "toast.forked": "Sitzung verzweigt und in der Ausgangsgruppe abgelegt",
   "toast.forkPlacementFailed": "Sitzung verzweigt, konnte aber nicht in der Ausgangsgruppe abgelegt werden",
@@ -653,7 +654,7 @@
   "organize.candidates.expandAll": "Alle aufklappen",
   "organize.candidates.onlyUngrouped": "Nur nicht gruppierte",
   "organize.candidates.ungrouped": "Nicht gruppiert",
-  "organize.confirm.inlineHint": "Bestätigen Sie die Schätzung unten oder passen Sie die Einstellungen oben an.",
+  "organize.confirm.inlineHint": "Klicken Sie unten auf „Bestätigen“, um zu starten, oder passen Sie die Einstellungen oben an.",
   "organize.preview.details": "Ausführungsdetails",
   "organize.preview.doneEditGroup": "Fertig",
   "organize.preview.editGroup": "Bearbeiten",
@@ -672,5 +673,16 @@
   "organize.run.substepSummary": "Paralleles Zusammenfassen",
   "organize.run.substepCluster": "Paralleles Bündeln",
   "organize.run.substepQuick": "Paralleles Sortieren",
-  "organize.run.substepValidate": "Zusammenführen & prüfen"
+  "organize.run.substepValidate": "Zusammenführen & prüfen",
+  "organize.candidates.refresh": "Liste aktualisieren",
+  "organize.candidates.deselectMatched": "Treffer abwählen",
+  "organize.candidates.noMatches": "Keine Sitzungen entsprechen Ihrer Suche.",
+  "organize.candidates.clearSearch": "Suche löschen",
+  "organize.preview.mergeConfirm": "Zusammenführen",
+  "organize.preview.emptyFilter": "Keine Einträge entsprechen dem aktuellen Filter.",
+  "organize.entry.checking": "Status von „Intelligent organisieren“ wird geprüft…",
+  "organize.entry.busy": "Warten Sie, bis ausstehende Gruppenänderungen abgeschlossen sind.",
+  "dialog.sessionNamePlaceholder": "Sitzungsname",
+  "dialog.nameRequired": "Bitte geben Sie einen Namen ein.",
+  "skillRepair.saveFailed": "Einstellung konnte nicht gespeichert werden. Bitte versuchen Sie es erneut."
 }

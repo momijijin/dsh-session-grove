@@ -5,8 +5,9 @@
  * The test-only locale pack adds all packaged languages to the host catalog
  * (the plugin itself does not call addLanguage). This spec switches the host
  * locale through that pack and verifies the plugin header, new-group dialog,
- * group menu, profile popover and profile switch-preview copy for each
- * language, including zh-TW and pt-BR aliases.
+ * group menu, profile popover, profile switch-preview copy, settings panel and
+ * localized plugin-detail README for each language, including zh-TW/zh-HK/zh-MO,
+ * zh-CN and pt-BR aliases.
  */
 import { chromium } from 'playwright'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
@@ -40,12 +41,34 @@ const dictionaries = Object.fromEntries(
     (id) => [id, JSON.parse(readFileSync(new URL(`../locale/${id}.json`, import.meta.url), 'utf8'))],
   ),
 )
+for (const aliasId of ['zh-TW', 'zh-HK', 'zh-MO']) {
+  const aliasLocale = JSON.parse(readFileSync(new URL(`../locale/${aliasId}.json`, import.meta.url), 'utf8'))
+  if (aliasLocale?.meta?.detail !== 'docs/readme/README.zh-Hant.md') {
+    fail(`${aliasId}: expected meta.detail to be docs/readme/README.zh-Hant.md, got ${JSON.stringify(aliasLocale?.meta?.detail)}`)
+  }
+}
+const detailHeadings = Object.fromEntries(
+  Object.entries(dictionaries).map(([id, dict]) => {
+    const detailPath = dict?.meta?.detail
+    if (typeof detailPath !== 'string' || !detailPath) {
+      fail(`${id}: missing meta.detail in locale/${id}.json`)
+    }
+    const markdown = readFileSync(new URL(`../${detailPath}`, import.meta.url), 'utf8')
+    const h1 = markdown.match(/^#\s+(.+)$/m)?.[1]?.trim()
+    const h2 = markdown.match(/^##\s+(.+)$/m)?.[1]?.trim()
+    if (!h1 || !h2) {
+      fail(`${id}: failed to extract H1/H2 from ${detailPath}`)
+    }
+    return [id, { detailPath, h1, h2 }]
+  }),
+)
 const cases = [
   ['en', 'en'],
   ['zh', 'zh'],
   ['zh-Hant', 'zh-Hant'],
   ['zh-TW', 'zh-Hant'],
   ['zh-HK', 'zh-Hant'],
+  ['zh-MO', 'zh-Hant'],
   ['zh-CN', 'zh'],
   ['ja', 'ja'],
   ['ko', 'ko'],
@@ -90,22 +113,28 @@ page.on('pageerror', (error) => {
 })
 
 const dismissOverlays = async () => {
+  let cleanPasses = 0
   for (let attempt = 0; attempt < 12; attempt += 1) {
     const blocked = await page.evaluate(() => {
       const dialogs = Array.from(document.querySelectorAll('[role="dialog"]'))
       for (const dialog of dialogs) {
         const button = Array.from(dialog.querySelectorAll('button')).find((candidate) =>
-          /^(Continue|继续|続行|OK|Got it)$/i.test((candidate.textContent ?? '').trim()),
+          /^(Continue|继续|続行|続ける|OK|Got it)$/i.test((candidate.textContent ?? '').trim()),
         )
         if (button) button.click()
-        else dialog.querySelector('button[aria-label="Close"]')?.click()
+        else dialog.querySelector('button[aria-label="Close"], button[aria-label="閉じる"], button[aria-label="关闭"]')?.click()
       }
-      const mask = document.querySelector('[class*="_mask_"]')
+      const mask = document.querySelector('[class*="_mask_"], [class*="_mask"]')
       if (dialogs.length === 0 && mask === null) return false
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       return true
     })
-    if (!blocked) return
+    if (!blocked) {
+      cleanPasses += 1
+      if (cleanPasses >= 3) return
+    } else {
+      cleanPasses = 0
+    }
     await page.waitForTimeout(350)
   }
 }
@@ -419,12 +448,32 @@ try {
         throw new Error(`${localeId}: settings missing ${key}`)
       }
     }
+    const expectedDetail = detailHeadings[dictionaryId]
+    await page
+      .waitForFunction(
+        ({ h1, h2 }) => {
+          const h1Hit = Array.from(document.querySelectorAll('h1')).some((el) => el.textContent?.trim() === h1)
+          const h2Hit = Array.from(document.querySelectorAll('h2')).some((el) => el.textContent?.trim() === h2)
+          return h1Hit && h2Hit
+        },
+        { h1: expectedDetail.h1, h2: expectedDetail.h2 },
+        { timeout: 8000 },
+      )
+      .catch(async () => {
+        const actual = await page.evaluate(() => ({
+          h1: Array.from(document.querySelectorAll('h1')).map((el) => el.textContent?.trim()),
+          h2: Array.from(document.querySelectorAll('h2')).map((el) => el.textContent?.trim()),
+        }))
+        throw new Error(
+          `${localeId}: plugin detail README mismatch (expected H1=${JSON.stringify(expectedDetail.h1)}, H2=${JSON.stringify(expectedDetail.h2)} from ${expectedDetail.detailPath}; actual=${JSON.stringify(actual)})`,
+        )
+      })
     if (localeId === 'ar') {
       const dir = await page.locator('[data-testid="session-groups-settings-panel"]').first().getAttribute('dir')
       if (dir !== 'rtl') throw new Error(`ar: settings direction ${dir}`)
       await page.screenshot({ path: `${testHome}/rtl-settings.png`, fullPage: false })
     }
-    console.log(`PASS ${localeId}: settings/config`)
+    console.log(`PASS ${localeId}: settings/config + detail README (${expectedDetail.detailPath})`)
   }
 
   if (pageErrors.length > 0) fail(`page errors: ${pageErrors.join('; ')}`)

@@ -9,6 +9,7 @@
  */
 
 import { ARCHIVE_FILTERS, DEFAULT_GROUP_COLOR, DEFAULT_ICON, GROUP_COLORS, GROUP_ICONS } from './constants.js'
+import { cloneDoc, normalizeColorHex } from './doc-utils.js'
 
 /** Structured operation errors (spec §6.4). Persistence type errors use `groupArchivedTypeError`. */
 export const GROUP_ARCHIVED = 'group-archived'
@@ -35,9 +36,24 @@ const parentIdOf = (group) => group?.parentId ?? null
 
 const kidsOf = (groups, parentId) => groups.filter((group) => parentIdOf(group) === (parentId ?? null))
 
-const childIdsOf = (groups, groupId) => kidsOf(groups, groupId).map((group) => group.id)
-
-const siblingIndexOf = (groups, group) => childIdsOf(groups, parentIdOf(group)).indexOf(group.id)
+const indexTree = (groups) => {
+  const childIdsByParent = new Map()
+  const siblingIndexById = new Map()
+  for (const group of groups) {
+    if (!group || typeof group.id !== 'string') continue
+    const parentId = parentIdOf(group)
+    let siblings = childIdsByParent.get(parentId)
+    if (siblings === undefined) {
+      siblings = []
+      childIdsByParent.set(parentId, siblings)
+    }
+    if (!siblingIndexById.has(group.id)) {
+      siblingIndexById.set(group.id, siblings.length)
+    }
+    siblings.push(group.id)
+  }
+  return { childIdsByParent, siblingIndexById }
+}
 
 /** `group.archived === true`; missing, `false` and every other value read as not archived. */
 export const isOwnArchived = (group) => group?.archived === true
@@ -47,12 +63,6 @@ export const isOwnArchived = (group) => group?.archived === true
  * Invalid persisted types are rejected by `validateDoc` (not repaired here).
  */
 export const normalizeGroupArchived = (value) => value === true
-
-/**
- * Local clone/lookup helpers: `model.js` re-exports `setGroupArchived` and
- * imports from this module, so importing the model back would create a cycle.
- */
-const cloneDoc = (doc) => JSON.parse(JSON.stringify(doc))
 
 const findGroupInDoc = (doc, groupId) =>
   groupsOf(doc).find((group) => group.id === groupId) ?? null
@@ -121,7 +131,7 @@ export const hasArchivedDescendant = (doc, groupId) => {
 }
 
 /** Effective-archived id set for `doc` (memoized up the parent chain, cycle-safe). */
-const effectiveArchivedSet = (doc) => {
+export const effectiveArchivedSet = (doc) => {
   const byId = indexGroups(doc)
   const memo = new Map()
   const resolving = new Set()
@@ -201,20 +211,13 @@ const normalizedName = (group) => asString(group?.name).trim()
 const normalizedIcon = (group) => (GROUP_ICONS.includes(group?.icon) ? group.icon : DEFAULT_ICON)
 const normalizedColor = (group) => (GROUP_COLORS.includes(group?.color) ? group.color : DEFAULT_GROUP_COLOR)
 
-/** Canonical lowercase `#rrggbb`, or `null` when absent. Mirrors `model.normalizeColorHex`. */
-const normalizedColorHex = (value) => {
-  if (typeof value !== 'string') return null
-  const raw = value.trim().replace(/^#/, '')
-  if (/^[0-9a-fA-F]{3}$/.test(raw)) {
-    return `#${raw[0]}${raw[0]}${raw[1]}${raw[1]}${raw[2]}${raw[2]}`.toLowerCase()
-  }
-  if (/^[0-9a-fA-F]{6}$/.test(raw)) return `#${raw.toLowerCase()}`
-  return null
-}
-
 const sameIdOrder = (left, right) => left.length === right.length && left.every((id, index) => id === right[index])
 
-const sameIdSet = (left, right) => left.length === right.length && left.every((id) => right.includes(id))
+const sameIdSet = (left, right) => {
+  if (left.length !== right.length) return false
+  const rightSet = new Set(right)
+  return left.every((id) => rightSet.has(id))
+}
 
 /** `before` is a subsequence of the strictly longer `after`: ids were only added. */
 const addedIdsOnly = (before, after) => {
@@ -245,20 +248,41 @@ const violation = (code, groupId, field) => ({ code, groupId, field })
 export const findArchiveViolation = (before, after) => {
   const beforeGroups = groupsOf(before)
   const afterGroups = groupsOf(after)
-  const afterById = indexGroups(after)
   const frozen = effectiveArchivedSet(before)
   if (frozen.size === 0) return null
+
+  const beforeById = indexGroups(before)
+  const afterById = indexGroups(after)
+  const beforeTree = indexTree(beforeGroups)
+  const afterTree = indexTree(afterGroups)
+  const emptyIds = []
+  const beforeChildrenOf = (parentId) => beforeTree.childIdsByParent.get(parentId ?? null) ?? emptyIds
+  const afterChildrenOf = (parentId) => afterTree.childIdsByParent.get(parentId ?? null) ?? emptyIds
+
+  const ancestorsOfFrozen = new Set()
+  for (const frozenId of frozen) {
+    let current = beforeById.get(frozenId) ?? null
+    const seen = new Set([frozenId])
+    while (current) {
+      const parentId = parentIdOf(current)
+      if (parentId === null || seen.has(parentId) || ancestorsOfFrozen.has(parentId)) break
+      seen.add(parentId)
+      ancestorsOfFrozen.add(parentId)
+      current = beforeById.get(parentId) ?? null
+    }
+  }
 
   // Ancestors of a frozen subtree keep their own anchor: moving/removing them
   // would relocate the frozen anchor. Their metadata stays free to change.
   for (const group of beforeGroups) {
     if (!group || frozen.has(group.id)) continue
-    if (!hasArchivedDescendant(before, group.id)) continue
+    if (!ancestorsOfFrozen.has(group.id)) continue
     const now = afterById.get(group.id) ?? null
     if (!now) return violation(GROUP_CONTAINS_ARCHIVED, group.id, 'deleted')
-    if (parentIdOf(group) !== parentIdOf(now)) return violation(GROUP_CONTAINS_ARCHIVED, group.id, 'parentId')
-    if (siblingIndexOf(beforeGroups, group) !== siblingIndexOf(afterGroups, now)) {
-      const indirect = !sameIdSet(childIdsOf(beforeGroups, parentIdOf(group)), childIdsOf(afterGroups, parentIdOf(now)))
+    const parentId = parentIdOf(group)
+    if (parentId !== parentIdOf(now)) return violation(GROUP_CONTAINS_ARCHIVED, group.id, 'parentId')
+    if (beforeTree.siblingIndexById.get(group.id) !== afterTree.siblingIndexById.get(now.id)) {
+      const indirect = !sameIdSet(beforeChildrenOf(parentId), afterChildrenOf(parentIdOf(now)))
       return violation(indirect ? GROUP_POSITION_LOCKED : GROUP_CONTAINS_ARCHIVED, group.id, 'index')
     }
   }
@@ -271,25 +295,25 @@ export const findArchiveViolation = (before, after) => {
     if (normalizedName(group) !== normalizedName(now)) return violation(GROUP_ARCHIVED, group.id, 'name')
     if (normalizedIcon(group) !== normalizedIcon(now)) return violation(GROUP_ARCHIVED, group.id, 'icon')
     if (normalizedColor(group) !== normalizedColor(now)) return violation(GROUP_ARCHIVED, group.id, 'color')
-    if (normalizedColorHex(group.colorHex) !== normalizedColorHex(now.colorHex)) {
+    if (normalizeColorHex(group.colorHex) !== normalizeColorHex(now.colorHex)) {
       return violation(GROUP_ARCHIVED, group.id, 'colorHex')
     }
     const parentId = parentIdOf(group)
     if (parentId !== parentIdOf(now)) return violation(GROUP_ARCHIVED, group.id, 'parentId')
-    const sessionsBefore = Array.isArray(group.sessionIds) ? group.sessionIds : []
-    const sessionsAfter = Array.isArray(now.sessionIds) ? now.sessionIds : []
+    const sessionsBefore = Array.isArray(group.sessionIds) ? group.sessionIds : emptyIds
+    const sessionsAfter = Array.isArray(now.sessionIds) ? now.sessionIds : emptyIds
     if (!sameIdOrder(sessionsBefore, sessionsAfter)) {
       const added = addedIdsOnly(sessionsBefore, sessionsAfter)
       return violation(added ? GROUP_DESTINATION_ARCHIVED : GROUP_ARCHIVED, group.id, 'sessionIds')
     }
-    const childrenBefore = childIdsOf(beforeGroups, group.id)
-    const childrenAfter = childIdsOf(afterGroups, group.id)
+    const childrenBefore = beforeChildrenOf(group.id)
+    const childrenAfter = afterChildrenOf(group.id)
     if (!sameIdOrder(childrenBefore, childrenAfter)) {
       const added = addedIdsOnly(childrenBefore, childrenAfter)
       return violation(added ? GROUP_DESTINATION_ARCHIVED : GROUP_ARCHIVED, group.id, 'children')
     }
-    if (siblingIndexOf(beforeGroups, group) !== siblingIndexOf(afterGroups, now)) {
-      const indirect = !sameIdSet(childIdsOf(beforeGroups, parentId), childIdsOf(afterGroups, parentId))
+    if (beforeTree.siblingIndexById.get(group.id) !== afterTree.siblingIndexById.get(now.id)) {
+      const indirect = !sameIdSet(beforeChildrenOf(parentId), afterChildrenOf(parentId))
       return violation(indirect ? GROUP_POSITION_LOCKED : GROUP_ARCHIVED, group.id, 'index')
     }
   }

@@ -746,3 +746,44 @@ test('mergeDuplicateGroups tolerates malformed rows and falls back to the first 
   assert.deepEqual(fallback.groups, [])
   assert.equal(fallback.remap.n1, idOf(doc, 'Work'))
 })
+
+test('mergeDuplicateGroups and normalizeOrganizeOutput safely handle prototype-key refs such as __proto__ and toString', () => {
+  const doc = fixtureDoc()
+  const merged = mergeDuplicateGroups(
+    [
+      { ref: 'n1', name: 'Topic', parentId: null },
+      { ref: '__proto__', name: 'Topic', parentId: null },
+      { ref: 'toString', name: 'Work', parentId: null },
+    ],
+    doc,
+  )
+  assert.equal(Object.getPrototypeOf(merged.remap), Object.prototype)
+  assert.equal(Object.hasOwn(merged.remap, '__proto__'), true)
+  assert.equal(merged.remap['__proto__'], 'n1')
+  assert.equal(merged.remap.toString, idOf(doc, 'Work'))
+  assert.equal(({}).n1, undefined, 'Object.prototype must never be polluted')
+
+  const plan = normalizeOrganizeOutput(
+    {
+      groups: [
+        { ref: 'n1', name: 'Topic', parentId: null },
+        { ref: '__proto__', name: 'Topic', parentId: null },
+        { ref: 'constructor', name: 'Unique', parentId: null },
+      ],
+      assignments: [
+        { sessionId: 's1', target: '__proto__', confidence: 'high', reason: 'dup' },
+        { sessionId: 's2', target: 'constructor', confidence: 'high', reason: 'own' },
+      ],
+      unassigned: [],
+    },
+    { doc, candidates: ['s1', 's2'] },
+  )
+  assert.deepEqual(
+    plan.assignments.find((entry) => entry.sessionId === 's1')?.target,
+    { kind: 'new', ref: 'n1' },
+  )
+  assert.deepEqual(
+    plan.assignments.find((entry) => entry.sessionId === 's2')?.target,
+    { kind: 'new', ref: 'constructor' },
+  )
+})

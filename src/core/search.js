@@ -13,10 +13,10 @@
  * workspace labels use `workspaceLabel`, and the group path/ids come from the
  * confirmed GroupDoc (a flat `groups` array with `parentId`).
  */
-import { workspaceLabel, workspaceOfSession } from '../shared/model.js'
+import { workspaceLabel } from '../shared/model.js'
 import { computeGroupVisibility } from '../shared/archive.js'
 import { sessionTitle } from '../core/filter.js'
-import { groupAncestors, groupPath } from '../core/tree.js'
+import { groupAncestors } from '../core/tree.js'
 
 /** Collapsed-map sentinel for the "Ungrouped" container. */
 export const UNGROUPED_ID = '__ungrouped__'
@@ -94,7 +94,53 @@ export const buildSearchIndex = (input = {}) => {
   const { doc, sessionsById, workspaces, archivedSessionIds } = source
   const sessions = isObject(sessionsById) ? sessionsById : {}
   const workspaceList = asArray(workspaces)
-  const archived = asArray(archivedSessionIds)
+  const archivedSet = new Set(asArray(archivedSessionIds))
+
+  // Pre-build reverse lookups once in O(N + G) so indexing scales linearly.
+  const groupById = new Map()
+  const groupBySessionId = new Map()
+  for (const group of asArray(doc?.groups)) {
+    if (!isObject(group)) continue
+    const id = typeof group.id === 'string' && group.id !== '' ? group.id : null
+    if (id !== null && !groupById.has(id)) groupById.set(id, group)
+    if (!Array.isArray(group.sessionIds)) continue
+    for (const sessionId of group.sessionIds) {
+      if (!groupBySessionId.has(sessionId)) groupBySessionId.set(sessionId, id)
+    }
+  }
+
+  const workspaceBySessionId = new Map()
+  for (const workspace of workspaceList) {
+    if (!Array.isArray(workspace?.sessionIds)) continue
+    const label = workspaceLabel(workspace)
+    for (const sessionId of workspace.sessionIds) {
+      if (!workspaceBySessionId.has(sessionId)) workspaceBySessionId.set(sessionId, label)
+    }
+  }
+
+  const pathByGroupId = new Map()
+  const groupIdsByGroupId = new Map()
+  const resolveGroupChain = (groupId) => {
+    if (pathByGroupId.has(groupId)) return
+    const names = []
+    const ancestors = []
+    let current = groupById.get(groupId) ?? null
+    const seen = new Set()
+    while (current) {
+      if (seen.has(current.id)) break
+      seen.add(current.id)
+      names.unshift(current.name)
+      if (current.parentId !== null) {
+        ancestors.push(current.parentId)
+        current = groupById.get(current.parentId) ?? null
+      } else {
+        current = null
+      }
+    }
+    pathByGroupId.set(groupId, names.join(' / '))
+    groupIdsByGroupId.set(groupId, ancestors.reverse().concat(groupId))
+  }
+
   const entries = []
 
   for (const sessionId of Object.keys(sessions)) {
@@ -102,19 +148,20 @@ export const buildSearchIndex = (input = {}) => {
     if (!isObject(row)) continue
     if (row.origin === 'subagent') continue
 
-    const groupId = groupOfSession(doc, sessionId)
+    const groupId = groupBySessionId.get(sessionId) ?? null
+    if (groupId !== null) resolveGroupChain(groupId)
     // `groupIds` is the full id chain root -> containing group (the id twin of
     // `groupPath`); ungrouped sessions carry an empty chain.
-    const groupIds = groupId ? [...groupAncestors(doc, groupId)].reverse().concat(groupId) : []
+    const groupIds = groupId !== null ? [...groupIdsByGroupId.get(groupId)] : []
 
     entries.push({
       sessionId,
       title: sessionTitle(row),
-      workspace: workspaceLabel(workspaceOfSession(workspaceList, sessionId)),
-      groupPath: groupId ? groupPath(doc, groupId) : '',
+      workspace: workspaceBySessionId.get(sessionId) ?? '',
+      groupPath: groupId !== null ? pathByGroupId.get(groupId) : '',
       groupIds,
       groupId,
-      archived: archived.includes(sessionId),
+      archived: archivedSet.has(sessionId),
       aliases: aliasesFor(row),
     })
   }

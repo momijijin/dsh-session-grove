@@ -6,6 +6,7 @@ import {
   CONTROL_SESSION_INSPECT_PATH,
   CONTROL_SESSION_RENAME_PATH,
 } from '../../src/host/constants.js'
+import { inspectSession, renameSession, setSessionArchived } from '../../src/host/session-control.js'
 import { makeRequest, mountRoutes } from './helpers.js'
 
 const connection = () => ({
@@ -290,4 +291,195 @@ test('session actions are host-scoped and reject a profileId field', async (t) =
   assert.equal(extra.res.statusCode, 422)
   assert.equal(extra.json.code, 'unexpected-field')
   assert.equal(extra.json.field, 'profileId')
+})
+
+test('session-control helpers treat undefined, null and throwing services identically via == null guards', async () => {
+  const undefinedService = () => undefined
+  const nullService = () => null
+  const throwingService = () => {
+    throw new Error('service lookup failed')
+  }
+
+  for (const getService of [undefinedService, nullService, throwingService]) {
+    assert.deepEqual(inspectSession(getService, 's-1'), {
+      status: 503,
+      body: { ok: false, code: 'service-unavailable', message: 'session services are unavailable' },
+    })
+    assert.deepEqual(
+      renameSession(getService, { sessionId: 's-1', title: 'Next' }, { requireServicesFirst: true }),
+      {
+        status: 503,
+        body: { ok: false, code: 'service-unavailable', message: 'session services are unavailable' },
+      },
+    )
+    assert.deepEqual(
+      renameSession(getService, { sessionId: 's-1', title: 'Next' }, { requireServicesFirst: false }),
+      {
+        status: 409,
+        body: { ok: false, code: 'session-not-live', message: 'session title can only be changed while live' },
+      },
+    )
+    assert.deepEqual(await setSessionArchived(getService, { sessionId: 's-1', archived: true }), {
+      status: 503,
+      body: { ok: false, code: 'service-unavailable', message: 'workspace registry is unavailable' },
+    })
+  }
+})
+
+test('session-control inspectSession covers live, archived, not-found and throwing title service', () => {
+  const state = sessionServices()
+  const getService = (name) => state.services[name]
+
+  assert.deepEqual(inspectSession(getService, 's-1'), {
+    status: 200,
+    body: { ok: true, sessionId: 's-1', live: true, archived: false, title: 'old title' },
+  })
+
+  state.registry.archivedSessionIds = ['s-cold']
+  assert.deepEqual(inspectSession(getService, 's-cold'), {
+    status: 200,
+    body: { ok: true, sessionId: 's-cold', live: false, archived: true, title: null },
+  })
+
+  assert.deepEqual(inspectSession(getService, 'missing'), {
+    status: 404,
+    body: { ok: false, code: 'session-not-found', sessionId: 'missing' },
+  })
+  assert.deepEqual(inspectSession(getService, 'missing', { includeDefaultMessage: true }), {
+    status: 404,
+    body: { ok: false, code: 'session-not-found', message: 'session not found', sessionId: 'missing' },
+  })
+
+  // Throwing sessionTitle.get degrades cleanly to title: null.
+  const brokenTitle = (name) => {
+    if (name === 'sessions') return { get: () => ({ id: 's-1' }) }
+    if (name === 'sessionTitle') return { get() { throw new Error('broken') } }
+    return undefined
+  }
+  assert.deepEqual(inspectSession(brokenTitle, 's-1'), {
+    status: 200,
+    body: { ok: true, sessionId: 's-1', live: true, archived: false, title: null },
+  })
+})
+
+test('session-control renameSession preserves HTTP vs tool ordering, conflicts, no-op and 422 errors', () => {
+  // Missing sessionTitle with non-live session:
+  // - HTTP (`requireServicesFirst: true`) reports 503 service-unavailable
+  // - Tool (`requireServicesFirst: false`) reports 409 session-not-live
+  const noTitleNotLive = (name) => (name === 'sessions' ? { get: () => undefined } : undefined)
+  assert.equal(
+    renameSession(noTitleNotLive, { sessionId: 's-missing', title: 'X' }, { requireServicesFirst: true }).status,
+    503,
+  )
+  assert.equal(
+    renameSession(noTitleNotLive, { sessionId: 's-missing', title: 'X' }, { requireServicesFirst: false }).body.code,
+    'session-not-live',
+  )
+
+  // Live session with missing sessionTitle reports 503 in tool mode too.
+  const liveNoTitle = (name) => (name === 'sessions' ? { get: () => ({ id: 's-1' }) } : undefined)
+  assert.deepEqual(
+    renameSession(liveNoTitle, { sessionId: 's-1', title: 'X' }, { requireServicesFirst: false }),
+    {
+      status: 503,
+      body: { ok: false, code: 'service-unavailable', message: 'session title service is unavailable' },
+    },
+  )
+
+  const state = sessionServices()
+  const getService = (name) => state.services[name]
+
+  // Optimistic title mismatch carries message only when includeDefaultMessage is set.
+  assert.deepEqual(
+    renameSession(getService, { sessionId: 's-1', title: 'Next', expectedTitle: 'stale' }),
+    {
+      status: 409,
+      body: { ok: false, code: 'title-changed', expectedTitle: 'stale', title: 'old title' },
+    },
+  )
+  assert.deepEqual(
+    renameSession(
+      getService,
+      { sessionId: 's-1', title: 'Next', expectedTitle: 'stale' },
+      { includeDefaultMessage: true },
+    ),
+    {
+      status: 409,
+      body: {
+        ok: false,
+        code: 'title-changed',
+        message: 'session title changed',
+        expectedTitle: 'stale',
+        title: 'old title',
+      },
+    },
+  )
+
+  // No-op when title already matches does not invoke rename().
+  assert.deepEqual(renameSession(getService, { sessionId: 's-1', title: 'old title' }), {
+    status: 200,
+    body: { ok: true, sessionId: 's-1', title: 'old title' },
+  })
+  assert.deepEqual(state.calls.rename, [])
+
+  // Throwing rename returns 422 session-operation-failed.
+  const throwingRename = (name) => {
+    if (name === 'sessions') return { get: () => ({ id: 's-1' }) }
+    if (name === 'sessionTitle') {
+      return {
+        get: () => ({ title: 'old' }),
+        rename() {
+          throw new Error('readonly session')
+        },
+      }
+    }
+    return null
+  }
+  assert.deepEqual(renameSession(throwingRename, { sessionId: 's-1', title: 'Next' }), {
+    status: 422,
+    body: { ok: false, code: 'session-operation-failed', message: 'readonly session' },
+  })
+})
+
+test('session-control setSessionArchived covers conflicts, stopActivity forwarding and 409 errors', async () => {
+  const state = sessionServices()
+  const getService = (name) => state.services[name]
+
+  assert.deepEqual(
+    await setSessionArchived(getService, { sessionId: 's-1', archived: true, expectedArchived: true }),
+    {
+      status: 409,
+      body: { ok: false, code: 'archive-changed', expectedArchived: true, archived: false },
+    },
+  )
+  assert.deepEqual(
+    await setSessionArchived(
+      getService,
+      { sessionId: 's-1', archived: true, expectedArchived: true },
+      { includeDefaultMessage: true },
+    ),
+    {
+      status: 409,
+      body: {
+        ok: false,
+        code: 'archive-changed',
+        message: 'archived state changed',
+        expectedArchived: true,
+        archived: false,
+      },
+    },
+  )
+
+  // Archive forwards stopActivity: true.
+  assert.deepEqual(
+    await setSessionArchived(getService, { sessionId: 's-1', archived: true, stopActivity: true }),
+    { status: 200, body: { ok: true, sessionId: 's-1', archived: true } },
+  )
+  assert.deepEqual(state.registry.lastArchiveOptions, { stopActivity: true })
+
+  // Failure returns 409 session-operation-failed.
+  assert.deepEqual(await setSessionArchived(getService, { sessionId: 's-unknown', archived: true }), {
+    status: 409,
+    body: { ok: false, code: 'session-operation-failed', message: 'unknown session' },
+  })
 })

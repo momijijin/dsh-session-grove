@@ -178,6 +178,7 @@ export const DialogHost = ({ store, props, sessionsById, rootRef, direction }) =
       if (!shouldFocusDialogTarget(ownerDocument?.activeElement, dialogRef.current)) return
       if (needsNameInput) {
         inputRef.current?.focus()
+        inputRef.current?.select?.()
         return
       }
       const element = dialogRef.current
@@ -692,7 +693,7 @@ export const DialogHost = ({ store, props, sessionsById, rootRef, direction }) =
     return portalBody ? createPortal(organizer, portalBody) : organizer
   }
   const errorText = dialog.error
-    ? t(dialog.error === 'name-required' ? 'dialog.namePlaceholder' : dialog.error, dialog.errorParams ?? undefined)
+    ? t(dialog.error === 'name-required' ? 'dialog.nameRequired' : dialog.error, dialog.errorParams ?? undefined)
     : null
   const title = isProfilePreview
     ? t('profiles.previewTitle', {
@@ -727,6 +728,10 @@ export const DialogHost = ({ store, props, sessionsById, rootRef, direction }) =
   if (profileBody !== null) bodyNodes.push(profileBody)
   // Group/session bodies (delete/archive/move/icon/color) live in
   // dialog-bodies.js; the shell only assembles them in order.
+  const submitSelection = (nextSelection) => {
+    if (!selectionIsValid(dialog, nextSelection, store.doc)) return
+    confirm(dialogConfirmPayload(dialog, nextSelection))
+  }
   bodyNodes.push(
     ...groupDialogBody({
       store,
@@ -739,6 +744,7 @@ export const DialogHost = ({ store, props, sessionsById, rootRef, direction }) =
       hexInput,
       onHexInput: setHexInput,
       onClose: close,
+      onSubmit: submitSelection,
     })
   )
   const needsInput = dialog.kind === 'new-group' || dialog.kind === 'rename-group' || dialog.kind === 'rename-session'
@@ -799,7 +805,7 @@ export const DialogHost = ({ store, props, sessionsById, rootRef, direction }) =
               'data-testid': 'session-groups-dialog-input',
               value,
               maxlength: String(MAX_GROUP_NAME),
-              placeholder: t('dialog.namePlaceholder'),
+              placeholder: t(dialog.kind === 'rename-session' ? 'dialog.sessionNamePlaceholder' : 'dialog.namePlaceholder'),
               onChange: (event) => setValue(event.target.value),
               onKeyDown: (event) => {
                 if (event.key === 'Enter' && canConfirm) confirm({ value: value.trim() })

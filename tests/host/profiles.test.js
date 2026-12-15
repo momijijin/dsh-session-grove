@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises'
+import fs, { mkdir, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 
 import {
@@ -915,4 +916,41 @@ test('T3.4: a live-PID lock with an old mtime is reclaimed', async (t) => {
   const result = await registry.commit(1, (draft) => ({ ok: true, registry: draft }))
   assert.equal(result.kind, 'ok')
   assert.equal(result.revision, 2)
+})
+
+test('copy-first .bak recovery write failure enters degraded without deleting live file or overwriting .bak', async (t) => {
+  const home = await makeTempProfileHome()
+  t.after(home.cleanup)
+  await writeJsonFile(`${home.registryFilePath}.bak`, sampleRegistry({ revision: 3 }))
+  const backupBefore = await readFile(`${home.registryFilePath}.bak`, 'utf8')
+  const garbage = '{broken-registry'
+  await writeFile(home.registryFilePath, garbage, 'utf8')
+
+  const originalRename = fs.rename
+  t.mock.method(fs, 'rename', async (from, to) => {
+    if (to === home.registryFilePath) {
+      throw Object.assign(new Error('injected restore failure'), { code: 'ENOSPC' })
+    }
+    return originalRename(from, to)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  })
+
+  const registry = makeRegistry(home)
+  const state = await registry.load()
+  assert.equal(state.kind, 'ok')
+  assert.equal(state.degraded, true)
+  assert.equal(state.warning, 'corrupt-file')
+  assert.match(state.detail, /backup restore failed/)
+  assert.match(state.quarantinedTo, /dsh-session-grove\.profiles\.corrupt-.*\.json$/)
+  assert.equal(await readFile(state.quarantinedTo, 'utf8'), garbage)
+  // Live corrupt file stays on disk and valid .bak is untouched.
+  assert.equal(await readFile(home.registryFilePath, 'utf8'), garbage)
+  assert.equal(await readFile(`${home.registryFilePath}.bak`, 'utf8'), backupBefore)
+
+  const rejected = await registry.createProfile({ baseRevision: 0, id: 'p-blocked-0002', name: 'Blocked' })
+  assert.equal(rejected.kind, 'registry-unhealthy')
 })

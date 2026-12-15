@@ -33,11 +33,12 @@ const GROUP_ARCHIVE_MENU_KEYS = Object.freeze({
 export const Toast = ({ store }) => {
   const toastState = store.toast
   if (!toastState) return null
+  const kind = typeof toastState.kind === 'string' && toastState.kind !== '' ? toastState.kind : 'info'
   const action = toastState.action ?? null
-  if (!action) return h('div', { class: 'dsg-toast', 'data-testid': 'session-groups-toast' }, toastState.message ?? '')
+  if (!action) return h('div', { class: 'dsg-toast', 'data-testid': 'session-groups-toast', 'data-kind': kind }, toastState.message ?? '')
   return h(
     'div',
-    { class: 'dsg-toast', 'data-testid': 'session-groups-toast' },
+    { class: 'dsg-toast', 'data-testid': 'session-groups-toast', 'data-kind': kind },
     toastState.message ?? '',
     h(
       'button',

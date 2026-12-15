@@ -77,6 +77,40 @@ test('change stream wires revision and reconnect callbacks', () => {
   assert.equal(source.listeners.size, 0)
 })
 
+test('change stream distinguishes initial open from reconnect via { isReconnect }', () => {
+  const Fake = makeEventSource()
+  const opens = []
+  const stream = createChangeStream({
+    EventSourceImpl: Fake,
+    url: '/dsh-session-grove/events',
+    onOpen: (info) => opens.push(info),
+  })
+  const source = Fake.instances[0]
+  source.onopen()
+  source.onerror(new Error('dropped'))
+  source.onopen()
+  source.onopen()
+  assert.deepEqual(opens, [
+    { isReconnect: false },
+    { isReconnect: true },
+    { isReconnect: true },
+  ])
+  stream.close()
+
+  // An error before the very first open also marks the eventual open as a reconnect.
+  const lateOpens = []
+  const stream2 = createChangeStream({
+    EventSourceImpl: Fake,
+    url: '/dsh-session-grove/events',
+    onOpen: (info) => lateOpens.push(info),
+  })
+  const source2 = Fake.instances[1]
+  source2.onerror(new Error('initial-retry'))
+  source2.onopen()
+  assert.deepEqual(lateOpens, [{ isReconnect: true }])
+  stream2.close()
+})
+
 test('missing EventSource yields a null stream without throwing', () => {
   assert.equal(createChangeStream({ EventSourceImpl: null, url: '/x' }), null)
   assert.equal(createChangeStream({ EventSourceImpl: function Broken() { throw new Error('no') }, url: '/x' }), null)

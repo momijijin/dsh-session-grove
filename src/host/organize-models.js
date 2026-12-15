@@ -1,4 +1,5 @@
 /** Model choices for one organize run, separate from the host's chat selection. */
+import { serviceOf as resolveService } from '../adapters/dsh-capabilities.js'
 import { readLiveState } from '../adapters/dsh-selector.js'
 
 const list = (value) => Array.isArray(value) ? value : []
@@ -8,13 +9,7 @@ const selectionOf = (value) =>
     ? { provider: value.provider, model: value.model, ...(text(value.reasoningEffort) ? { reasoningEffort: value.reasoningEffort } : {}) }
     : null
 
-const serviceOf = (getService, name) => {
-  try {
-    return getService(name)
-  } catch {
-    return null
-  }
-}
+const serviceOf = (getService, name) => resolveService(getService, name) ?? null
 
 /** Public display fields only. In particular, provider failure text is not returned. */
 const reasoningOf = (reasoning) => {

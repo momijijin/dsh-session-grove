@@ -303,7 +303,8 @@
   "config.detailsLabel": "Ver detalles de {name}",
   "meta": {
     "title": "Grupos libres",
-    "description": "Una capa de agrupación libre para la barra lateral de DSH Desktop: permite asignar sesiones de distintos espacios de trabajo a un mismo grupo sin cambiar su pertenencia oficial al espacio de trabajo ni sus registros."
+    "description": "Una capa de agrupación libre para la barra lateral de DSH Desktop: permite asignar sesiones de distintos espacios de trabajo a un mismo grupo sin cambiar su pertenencia oficial al espacio de trabajo ni sus registros.",
+    "detail": "docs/readme/README.es.md"
   },
   "toast.forked": "Sesión bifurcada y colocada en el grupo de origen",
   "toast.forkPlacementFailed": "La sesión se bifurcó, pero no se pudo colocar en el grupo de origen",
@@ -653,7 +654,7 @@
   "organize.candidates.expandAll": "Expandir todo",
   "organize.candidates.onlyUngrouped": "Solo sin agrupar",
   "organize.candidates.ungrouped": "Sin agrupar",
-  "organize.confirm.inlineHint": "Confirma la estimación abajo o ajusta la configuración arriba para volver a estimar.",
+  "organize.confirm.inlineHint": "Haz clic en Confirmar abajo para empezar, o ajusta la configuración arriba para volver a estimar.",
   "organize.preview.details": "Detalles de ejecución",
   "organize.preview.doneEditGroup": "Listo",
   "organize.preview.editGroup": "Editar",
@@ -672,5 +673,16 @@
   "organize.run.substepSummary": "Resumen en paralelo",
   "organize.run.substepCluster": "Agrupación en paralelo",
   "organize.run.substepQuick": "Organización en paralelo",
-  "organize.run.substepValidate": "Combinar y validar"
+  "organize.run.substepValidate": "Combinar y validar",
+  "organize.candidates.refresh": "Actualizar lista",
+  "organize.candidates.deselectMatched": "Deseleccionar coincidencias",
+  "organize.candidates.noMatches": "Ninguna sesión coincide con tu búsqueda.",
+  "organize.candidates.clearSearch": "Limpiar búsqueda",
+  "organize.preview.mergeConfirm": "Confirmar fusión",
+  "organize.preview.emptyFilter": "No hay elementos que coincidan con el filtro actual.",
+  "organize.entry.checking": "Comprobando el estado de Organización inteligente…",
+  "organize.entry.busy": "Espera a que terminen los cambios de grupo pendientes antes de iniciar.",
+  "dialog.sessionNamePlaceholder": "Nombre de la sesión",
+  "dialog.nameRequired": "Introduce un nombre.",
+  "skillRepair.saveFailed": "No se pudo guardar la configuración. Inténtalo de nuevo."
 }

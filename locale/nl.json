@@ -303,7 +303,8 @@
   "config.detailsLabel": "Details voor {name} bekijken",
   "meta": {
     "title": "Vrije groepen",
-    "description": "Een vrij indeelbare groeperingslaag voor de zijbalk van DSH Desktop: wijs sessies uit verschillende werkruimtes toe aan dezelfde groep zonder hun officiële werkruimtetoewijzing of logboeken te wijzigen."
+    "description": "Een vrij indeelbare groeperingslaag voor de zijbalk van DSH Desktop: wijs sessies uit verschillende werkruimtes toe aan dezelfde groep zonder hun officiële werkruimtetoewijzing of logboeken te wijzigen.",
+    "detail": "docs/readme/README.nl.md"
   },
   "toast.forked": "Sessie vertakt en in de brongroep geplaatst",
   "toast.forkPlacementFailed": "Sessie vertakt, maar kon niet in de brongroep worden geplaatst",
@@ -653,7 +654,7 @@
   "organize.candidates.expandAll": "Alles uitvouwen",
   "organize.candidates.onlyUngrouped": "Alleen ongegroepeerd",
   "organize.candidates.ungrouped": "Ongegroepeerd",
-  "organize.confirm.inlineHint": "Bevestig de schatting hieronder of pas de instellingen hierboven aan.",
+  "organize.confirm.inlineHint": "Klik hieronder op Bevestigen om te starten of pas de instellingen hierboven aan om opnieuw te schatten.",
   "organize.preview.details": "Uitvoeringsdetails",
   "organize.preview.doneEditGroup": "Gereed",
   "organize.preview.editGroup": "Bewerken",
@@ -672,5 +673,16 @@
   "organize.run.substepSummary": "Parallel samenvatten",
   "organize.run.substepCluster": "Parallel clusteren",
   "organize.run.substepQuick": "Parallel ordenen",
-  "organize.run.substepValidate": "Samenvoegen en valideren"
+  "organize.run.substepValidate": "Samenvoegen en valideren",
+  "organize.candidates.refresh": "Lijst vernieuwen",
+  "organize.candidates.deselectMatched": "Treffers deselecteren",
+  "organize.candidates.noMatches": "Geen sessies komen overeen met je zoekopdracht.",
+  "organize.candidates.clearSearch": "Zoekopdracht wissen",
+  "organize.preview.mergeConfirm": "Samenvoegen bevestigen",
+  "organize.preview.emptyFilter": "Geen items komen overeen met het huidige filter.",
+  "organize.entry.checking": "Status van Slim ordenen wordt gecontroleerd…",
+  "organize.entry.busy": "Wacht tot lopende groepswijzigingen zijn voltooid voordat je Slim ordenen start.",
+  "dialog.sessionNamePlaceholder": "Sessienaam",
+  "dialog.nameRequired": "Voer een naam in.",
+  "skillRepair.saveFailed": "Kan de instelling niet opslaan. Probeer het opnieuw."
 }

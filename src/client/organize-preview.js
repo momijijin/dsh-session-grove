@@ -1,19 +1,25 @@
 /**
  * Smart-organize preview view (spec §3.8/§3.10).
  *
- * Pure presentational React (no state, no effects): the controller owns every
- * mutation and the dialog passes its snapshot plus handler closures. Rows carry
- * the pinned `data-*` contract (`data-session-id`, `data-selected`,
- * `data-pending`, `data-current`, `data-running`, `data-single-session`) so the
- * UI runtime tests and the browser e2e can assert selection without parsing
- * localized text.
+ * Controller-driven React view (domain mutations live in the controller while
+ * local UI state covers inline target-picker expansion, pending merge target
+ * selection, and virtualized scroll windows; collapse/editing flags are
+ * controlled by the parent dialog). Rows carry the pinned `data-*` contract
+ * (`data-session-id`, `data-selected`, `data-pending`, `data-current`,
+ * `data-running`, `data-single-session`) so the UI runtime tests and the
+ * browser e2e can assert selection without parsing localized text.
  */
-import { createElement, useCallback } from 'react'
+import { createElement, useCallback, useState } from 'react'
 import { effectiveArchived } from '../shared/archive.js'
 import { groupPath } from '../core/tree.js'
+import { computeVirtualWindow } from '../core/virtual-list.js'
 import { renderGlyph } from './icons.js'
 
 const h = createElement
+
+const PREVIEW_VIRTUAL_THRESHOLD = 80
+const PREVIEW_ROW_HEIGHT = 56
+const PREVIEW_DEFAULT_VIEWPORT = 440
 
 const pathForGroup = (doc, groupId) => {
   if (!doc || !Array.isArray(doc.groups) || typeof groupId !== 'string' || groupId === '') return null
@@ -112,15 +118,101 @@ const ItemWarnings = ({ item, t, handlers }) => {
   return nodes.length === 0 ? null : h('span', { class: 'dsg-organize-item-warnings' }, ...nodes)
 }
 
-const PreviewItem = ({ item, singleSession, targets, doc, t, handlers }) => {
+const previewFilterCounts = (preview) => {
+  const groups = Array.isArray(preview?.groups) ? preview.groups : []
+  const existing = Array.isArray(preview?.existing) ? preview.existing : []
+  const pending = Array.isArray(preview?.pending) ? preview.pending : []
+  const unchanged = Array.isArray(preview?.unchanged) ? preview.unchanged : []
+  const skipped = Array.isArray(preview?.skipped) ? preview.skipped : []
+  let all = pending.length + unchanged.length + skipped.length
+  let changes = 0
+  let needsReview = pending.length
+  for (const section of [...groups, ...existing]) {
+    const sectionItems = Array.isArray(section?.items) ? section.items : []
+    all += sectionItems.length
+    for (const item of sectionItems) {
+      if (item.selected === true) changes += 1
+      if (itemNeedsReview(item)) needsReview += 1
+    }
+  }
+  return { all, changes, needsReview }
+}
+
+const VirtualizedPreviewItemList = ({ items, renderItem }) => {
+  const [scrollState, setScrollState] = useState(() => ({ scrollTop: 0, viewportHeight: PREVIEW_DEFAULT_VIEWPORT }))
+  const win = computeVirtualWindow({
+    scrollTop: scrollState.scrollTop,
+    viewportHeight: scrollState.viewportHeight,
+    rowCount: items.length,
+    rowHeight: PREVIEW_ROW_HEIGHT,
+    gap: 4,
+    overscan: 8,
+  })
+  const onScroll = (event) => {
+    const target = event?.currentTarget
+    if (!target) return
+    const nextTop = target.scrollTop ?? 0
+    const nextHeight = target.clientHeight > 0 ? target.clientHeight : scrollState.viewportHeight
+    if (nextTop !== scrollState.scrollTop || nextHeight !== scrollState.viewportHeight) {
+      setScrollState({ scrollTop: nextTop, viewportHeight: nextHeight })
+    }
+  }
+  return h(
+    'div',
+    {
+      class: 'dsg-organize-preview-virtual',
+      'data-testid': 'session-groups-organize-preview-virtual',
+      'data-virtualized': 'true',
+      onScroll,
+    },
+    win.topPad > 0
+      ? h('div', {
+          key: 'spacer-top',
+          class: 'dsg-virtual-spacer',
+          'data-testid': 'session-groups-organize-preview-spacer-top',
+          'aria-hidden': 'true',
+          style: { height: `${win.topPad}px`, flexShrink: 0 },
+        })
+      : null,
+    ...items.slice(win.start, win.end).map(renderItem),
+    win.bottomPad > 0
+      ? h('div', {
+          key: 'spacer-bottom',
+          class: 'dsg-virtual-spacer',
+          'data-testid': 'session-groups-organize-preview-spacer-bottom',
+          'aria-hidden': 'true',
+          style: { height: `${win.bottomPad}px`, flexShrink: 0 },
+        })
+      : null,
+  )
+}
+
+const PreviewItemList = ({ items, filter = 'all', renderItem }) => {
+  const virtualized = items.length > PREVIEW_VIRTUAL_THRESHOLD
+  if (!virtualized) return items.map(renderItem)
+  return h(VirtualizedPreviewItemList, { key: `virt:${filter}`, items, renderItem })
+}
+
+const PreviewItem = ({
+  item,
+  singleSession,
+  targets,
+  targetLabelByValue,
+  doc,
+  t,
+  handlers,
+  unchanged = false,
+  activeTarget = false,
+  onActivateTarget,
+}) => {
   const selectOptions = targets ?? []
   const currentValue = targetValue(item.target)
-  const selectedLabel = selectOptions.find((option) => option.value === currentValue)?.label ?? ''
+  const selectedLabel = targetLabelByValue?.get(currentValue) ?? ''
   const sourcePath = pathForGroup(doc, item.sourceGroupId)
   return h(
     'div',
     {
-      class: 'dsg-organize-item',
+      class: unchanged ? 'dsg-organize-item dsg-organize-item-unchanged' : 'dsg-organize-item',
       'data-testid': 'session-groups-organize-item',
       'data-session-id': item.sessionId,
       'data-selected': item.selected ? 'true' : 'false',
@@ -129,18 +221,21 @@ const PreviewItem = ({ item, singleSession, targets, doc, t, handlers }) => {
       'data-running': item.running ? 'true' : 'false',
       'data-single-session': singleSession ? 'true' : 'false',
       'data-skipped': item.skipped ? 'true' : 'false',
+      'data-unchanged': unchanged ? 'true' : 'false',
     },
-    h(
-      'label',
-      { class: 'dsg-organize-check' },
-      h('input', {
-        type: 'checkbox',
-        checked: item.selected === true,
-        disabled: item.selectable !== true,
-        'aria-label': item.title || item.sessionId,
-        onChange: () => handlers?.toggleItem?.(item.sessionId),
-      }),
-    ),
+    unchanged
+      ? null
+      : h(
+          'label',
+          { class: 'dsg-organize-check' },
+          h('input', {
+            type: 'checkbox',
+            checked: item.selected === true,
+            disabled: item.selectable !== true,
+            'aria-label': item.title || item.sessionId,
+            onChange: () => handlers?.toggleItem?.(item.sessionId),
+          }),
+        ),
     h(
       'span',
       { class: 'dsg-organize-item-text' },
@@ -174,30 +269,59 @@ const PreviewItem = ({ item, singleSession, targets, doc, t, handlers }) => {
     h(
       'span',
       { class: 'dsg-organize-item-actions' },
-      h(
-        'select',
-        {
-          class: 'dsg-organize-target',
-          'aria-label': t('organize.preview.changeTarget'),
-          'data-testid': 'session-groups-organize-target',
-          title: selectedLabel || undefined,
-          value: currentValue,
-          onChange: (event) => handlers?.setTarget?.(item.sessionId, decodeTarget(event.target.value)),
-        },
-        h('option', { value: '' }, t('organize.preview.changeTarget')),
-        ...selectOptions.map((option) => h('option', { key: option.value, value: option.value }, option.label)),
-      ),
-      h(
-        'button',
-        {
-          type: 'button',
-          class: 'dsg-organize-link',
-          'data-testid': 'session-groups-organize-skip',
-          'aria-pressed': item.skipped ? 'true' : 'false',
-          onClick: () => handlers?.skipItem?.(item.sessionId),
-        },
-        t('organize.preview.skip'),
-      ),
+      activeTarget
+        ? h(
+            'select',
+            {
+              class: 'dsg-organize-target dsg-organize-target-select',
+              'aria-label': t('organize.preview.changeTarget'),
+              'data-testid': 'session-groups-organize-target-select',
+              title: selectedLabel || undefined,
+              value: currentValue,
+              autoFocus: true,
+              onBlur: () => onActivateTarget?.(null),
+              onKeyDown: (event) => {
+                if (event.key === 'Escape') {
+                  event.stopPropagation?.()
+                  onActivateTarget?.(null)
+                }
+              },
+              onChange: (event) => {
+                handlers?.setTarget?.(item.sessionId, decodeTarget(event.target.value))
+                onActivateTarget?.(null)
+              },
+            },
+            h('option', { value: '' }, t('organize.preview.changeTarget')),
+            ...selectOptions.map((option) => h('option', { key: option.value, value: option.value }, option.label)),
+          )
+        : h(
+            'button',
+            {
+              type: 'button',
+              class: 'dsg-organize-target dsg-organize-target-trigger',
+              'aria-label': t('organize.preview.changeTarget'),
+              'aria-expanded': 'false',
+              'data-testid': 'session-groups-organize-target',
+              'data-target-value': currentValue,
+              title: selectedLabel || t('organize.preview.changeTarget'),
+              onClick: () => onActivateTarget?.(item.sessionId),
+            },
+            h('span', { class: 'dsg-organize-target-label' }, selectedLabel || t('organize.preview.changeTarget')),
+            h('span', { class: 'dsg-organize-target-chevron', 'aria-hidden': 'true' }, renderGlyph(h, 'chevronDown', 12)),
+          ),
+      unchanged
+        ? null
+        : h(
+            'button',
+            {
+              type: 'button',
+              class: 'dsg-organize-link',
+              'data-testid': 'session-groups-organize-skip',
+              'aria-pressed': item.skipped ? 'true' : 'false',
+              onClick: () => handlers?.skipItem?.(item.sessionId),
+            },
+            t('organize.preview.skip'),
+          ),
     ),
   )
 }
@@ -206,6 +330,7 @@ const GroupSection = ({
   group,
   kind,
   targets,
+  targetLabelByValue,
   parentOptions,
   mergeOptions,
   doc,
@@ -215,16 +340,36 @@ const GroupSection = ({
   onToggleCollapse,
   editing = false,
   onToggleEditGroup,
+  activeTargetSessionId = null,
+  onActivateTarget,
+  pendingMergeTarget,
+  onPendingMergeTarget,
+  filter = 'all',
 }) => {
   // Keep uncommitted typing across other renders. A changed snapshot name
   // can come from a confirmed rename or a restored saved version.
   const syncRenameInput = useCallback((input) => {
     if (input && input.value !== group.name) input.value = group.name
   }, [group.name])
+  const [localMergeTarget, setLocalMergeTarget] = useState('')
+  const groupMergeOptions = kind === 'new'
+    ? (mergeOptions ?? []).filter((option) => option.value !== `new:${group.ref}`)
+    : []
+  const controlledMerge = typeof onPendingMergeTarget === 'function'
+  const rawMergeTarget = controlledMerge ? (pendingMergeTarget ?? '') : localMergeTarget
+  const mergeTarget = groupMergeOptions.some((option) => option.value === rawMergeTarget) ? rawMergeTarget : ''
+  const setMergeTarget = (value) => {
+    if (controlledMerge) onPendingMergeTarget(group.ref, value)
+    else setLocalMergeTarget(value)
+  }
   const toggleKey = kind === 'new' ? `new:${group.ref}` : `existing:${group.id}`
   const selectableItems = group.items.filter((item) => item.selectable === true)
   const allSelected = selectableItems.length > 0 && selectableItems.every((item) => item.selected === true)
   const partiallySelected = !allSelected && selectableItems.some((item) => item.selected === true)
+  const selectedCount = Number.isInteger(group.selectedCount)
+    ? group.selectedCount
+    : group.items.filter((item) => item.selected === true).length
+  const unchecked = selectedCount === 0
   const parentPath = kind === 'new' && group.parentId ? pathForGroup(doc, group.parentId) : null
   return h(
     'section',
@@ -235,6 +380,7 @@ const GroupSection = ({
       'data-ref': group.ref ?? group.id ?? '',
       'data-selected': allSelected ? 'true' : 'false',
       'data-partial': partiallySelected ? 'true' : 'false',
+      'data-unchecked': unchecked ? 'true' : 'false',
       'data-single-session': group.singleSession ? 'true' : 'false',
       'data-collapsed': collapsed ? 'true' : 'false',
     },
@@ -331,34 +477,58 @@ const GroupSection = ({
             ...(parentOptions ?? []).map((option) => h('option', { key: option.value, value: option.value }, option.label)),
           )),
           h('label', null, t('organize.preview.merge'), h(
-            'select',
-            {
-              class: 'dsg-organize-merge',
-              'data-testid': 'session-groups-organize-merge',
-              value: '',
-              onChange: (event) => {
-                const target = decodeTarget(event.target.value)
-                if (target) handlers?.mergeGroup?.(group.ref, target)
+            'div',
+            { class: 'dsg-organize-merge-row' },
+            h(
+              'select',
+              {
+                class: 'dsg-organize-merge',
+                'data-testid': 'session-groups-organize-merge',
+                'aria-label': t('organize.preview.merge'),
+                value: mergeTarget,
+                onChange: (event) => setMergeTarget(event.target.value),
               },
-            },
-            h('option', { value: '' }, '—'),
-            ...(mergeOptions ?? []).map((option) => h('option', { key: option.value, value: option.value }, option.label)),
+              h('option', { value: '' }, '—'),
+              ...groupMergeOptions.map((option) => h('option', { key: option.value, value: option.value }, option.label)),
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'dsg-dialog-cancel dsg-organize-merge-confirm',
+                'data-testid': 'session-groups-organize-merge-confirm',
+                disabled: mergeTarget === '',
+                onClick: () => {
+                  const target = decodeTarget(mergeTarget)
+                  if (!target) return
+                  setMergeTarget('')
+                  handlers?.mergeGroup?.(group.ref, target)
+                },
+              },
+              t('organize.preview.mergeConfirm'),
+            ),
           )),
         )
       : null,
-    ...(collapsed
-      ? []
-      : group.items.map((item) =>
-          h(PreviewItem, {
-            key: item.sessionId,
-            item,
-            singleSession: group.singleSession === true,
-            targets,
-            doc,
-            t,
-            handlers,
-          }),
-        )),
+    collapsed
+      ? null
+      : h(PreviewItemList, {
+          items: group.items,
+          filter,
+          renderItem: (item) =>
+            h(PreviewItem, {
+              key: item.sessionId,
+              item,
+              singleSession: group.singleSession === true,
+              targets,
+              targetLabelByValue,
+              doc,
+              t,
+              handlers,
+              activeTarget: activeTargetSessionId === item.sessionId,
+              onActivateTarget,
+            }),
+        }),
   )
 }
 
@@ -379,7 +549,14 @@ const OrganizePreview = ({
   onToggleEditGroup,
   unchangedOpen = false,
   onToggleUnchanged,
+  activeTargetSessionId: controlledActiveTarget,
+  onActiveTargetChange,
+  pendingMergeTargets,
+  onPendingMergeTarget,
 }) => {
+  const [localActiveTarget, setLocalActiveTarget] = useState(null)
+  const activeTargetSessionId = controlledActiveTarget !== undefined ? controlledActiveTarget : localActiveTarget
+  const onActivateTarget = typeof onActiveTargetChange === 'function' ? onActiveTargetChange : setLocalActiveTarget
   const preview = snapshot?.preview ?? { groups: [], existing: [], pending: [], unchanged: [], skipped: [], warnings: [], empty: false }
   const doc = store?.doc
   const previewGroups = Array.isArray(preview.groups) ? preview.groups : []
@@ -389,6 +566,7 @@ const OrganizePreview = ({
   const previewSkipped = Array.isArray(preview.skipped) ? preview.skipped : []
   const previewWarnings = Array.isArray(preview.warnings) ? preview.warnings : []
   const targets = targetOptions(store, preview, t)
+  const targetLabelByValue = new Map(targets.map((option) => [option.value, option.label]))
   const existingGroups = (() => {
     if (!doc || !Array.isArray(doc.groups)) return []
     return doc.groups
@@ -405,6 +583,7 @@ const OrganizePreview = ({
     return list
   }
   const nodes = []
+  let renderedSections = 0
   if (preview.empty) {
     nodes.push(
       h(
@@ -417,6 +596,7 @@ const OrganizePreview = ({
   for (const group of previewGroups) {
     const visibleItems = filter === 'all' ? group.items : filterItems(group.items)
     if (filter !== 'all' && visibleItems.length === 0) continue
+    renderedSections += 1
     const sectionKey = `new:${group.ref}`
     nodes.push(
       h(GroupSection, {
@@ -424,6 +604,7 @@ const OrganizePreview = ({
         group: visibleItems === group.items ? group : { ...group, items: visibleItems },
         kind: 'new',
         targets,
+        targetLabelByValue,
         parentOptions: existingGroups,
         mergeOptions,
         doc,
@@ -433,12 +614,18 @@ const OrganizePreview = ({
         onToggleCollapse,
         editing: editingGroups[group.ref] === true,
         onToggleEditGroup,
+        activeTargetSessionId,
+        onActivateTarget,
+        pendingMergeTarget: pendingMergeTargets?.[group.ref],
+        onPendingMergeTarget,
+        filter,
       }),
     )
   }
   for (const group of previewExisting) {
     const visibleItems = filter === 'all' ? group.items : filterItems(group.items)
     if (filter !== 'all' && visibleItems.length === 0) continue
+    renderedSections += 1
     const sectionKey = `existing:${group.id}`
     nodes.push(
       h(GroupSection, {
@@ -446,15 +633,20 @@ const OrganizePreview = ({
         group: visibleItems === group.items ? group : { ...group, items: visibleItems },
         kind: 'existing',
         targets,
+        targetLabelByValue,
         doc,
         t,
         handlers,
         collapsed: collapsedGroups[sectionKey] === true,
         onToggleCollapse,
+        activeTargetSessionId,
+        onActivateTarget,
+        filter,
       }),
     )
   }
   if ((filter === 'all' || filter === 'needs-review') && previewPending.length > 0) {
+    renderedSections += 1
     nodes.push(
       h(
         'section',
@@ -464,9 +656,37 @@ const OrganizePreview = ({
           'data-testid': 'session-groups-organize-pending',
         },
         h('header', { class: 'dsg-organize-group-head' }, h('span', { class: 'dsg-organize-group-name' }, t('organize.preview.pending'))),
-        ...previewPending.map((item) =>
-          h(PreviewItem, { key: `pending-${item.sessionId}`, item, singleSession: false, targets, doc, t, handlers }),
-        ),
+        h(PreviewItemList, {
+          items: previewPending,
+          filter,
+          renderItem: (item) =>
+            h(PreviewItem, {
+              key: `pending-${item.sessionId}`,
+              item,
+              singleSession: false,
+              targets,
+              targetLabelByValue,
+              doc,
+              t,
+              handlers,
+              activeTarget: activeTargetSessionId === item.sessionId,
+              onActivateTarget,
+            }),
+        }),
+      ),
+    )
+  }
+  if (filter !== 'all' && !preview.empty && renderedSections === 0) {
+    nodes.push(
+      h(
+        'div',
+        {
+          key: 'empty-filter',
+          class: 'dsg-organize-empty dsg-organize-filter-empty',
+          role: 'status',
+          'data-testid': 'session-groups-organize-filter-empty',
+        },
+        t('organize.preview.emptyFilter'),
       ),
     )
   }
@@ -497,11 +717,26 @@ const OrganizePreview = ({
             h('span', { class: 'dsg-organize-tree-badge' }, String(previewUnchanged.length)),
           ),
         ),
-        ...(unchangedOpen
-          ? previewUnchanged.map((item) =>
-              h(PreviewItem, { key: `unchanged-${item.sessionId}`, item, singleSession: false, targets, doc, t, handlers }),
-            )
-          : []),
+        unchangedOpen
+          ? h(PreviewItemList, {
+              items: previewUnchanged,
+              filter,
+              renderItem: (item) =>
+                h(PreviewItem, {
+                  key: `unchanged-${item.sessionId}`,
+                  item,
+                  singleSession: false,
+                  targets,
+                  targetLabelByValue,
+                  doc,
+                  t,
+                  handlers,
+                  unchanged: true,
+                  activeTarget: activeTargetSessionId === item.sessionId,
+                  onActivateTarget,
+                }),
+            })
+          : null,
       ),
     )
   }
@@ -546,4 +781,4 @@ const OrganizePreview = ({
 }
 
 // Re-export form keeps the dead-export guard scoped to declaration lines.
-export { OrganizePreview }
+export { OrganizePreview, previewFilterCounts }

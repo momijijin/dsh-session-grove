@@ -303,7 +303,8 @@
   "config.detailsLabel": "Visualizza i dettagli di {name}",
   "meta": {
     "title": "Gruppi liberi",
-    "description": "Un livello di raggruppamento libero per la barra laterale di DSH Desktop: consente di assegnare sessioni di spazi di lavoro diversi allo stesso gruppo senza modificarne l'appartenenza ufficiale allo spazio di lavoro né i log."
+    "description": "Un livello di raggruppamento libero per la barra laterale di DSH Desktop: consente di assegnare sessioni di spazi di lavoro diversi allo stesso gruppo senza modificarne l'appartenenza ufficiale allo spazio di lavoro né i log.",
+    "detail": "docs/readme/README.it.md"
   },
   "toast.forked": "Sessione diramata e inserita nel gruppo di origine",
   "toast.forkPlacementFailed": "Sessione diramata, ma non è stato possibile inserirla nel gruppo di origine",
@@ -653,7 +654,7 @@
   "organize.candidates.expandAll": "Espandi tutto",
   "organize.candidates.onlyUngrouped": "Solo non raggruppate",
   "organize.candidates.ungrouped": "Non raggruppate",
-  "organize.confirm.inlineHint": "Conferma la stima in basso o modifica le impostazioni in alto per ricalcolare.",
+  "organize.confirm.inlineHint": "Fai clic su Conferma in basso per avviare, oppure modifica le impostazioni in alto per ricalcolare.",
   "organize.preview.details": "Dettagli esecuzione",
   "organize.preview.doneEditGroup": "Fine",
   "organize.preview.editGroup": "Modifica",
@@ -672,5 +673,16 @@
   "organize.run.substepSummary": "Riepilogo parallelo",
   "organize.run.substepCluster": "Raggruppamento parallelo",
   "organize.run.substepQuick": "Organizzazione parallela",
-  "organize.run.substepValidate": "Unisci e convalida"
+  "organize.run.substepValidate": "Unisci e convalida",
+  "organize.candidates.refresh": "Aggiorna elenco",
+  "organize.candidates.deselectMatched": "Deseleziona risultati",
+  "organize.candidates.noMatches": "Nessuna sessione corrisponde alla ricerca.",
+  "organize.candidates.clearSearch": "Cancella ricerca",
+  "organize.preview.mergeConfirm": "Conferma unione",
+  "organize.preview.emptyFilter": "Nessun elemento corrisponde al filtro selezionato.",
+  "organize.entry.checking": "Verifica dello stato di Organizzazione intelligente…",
+  "organize.entry.busy": "Attendi il completamento delle modifiche ai gruppi in corso prima di avviare.",
+  "dialog.sessionNamePlaceholder": "Nome della sessione",
+  "dialog.nameRequired": "Inserisci un nome.",
+  "skillRepair.saveFailed": "Impossibile salvare l’impostazione. Riprova."
 }

@@ -197,25 +197,42 @@ export const createStore = (options = {}) => {
     return parsed
   }
 
+  /** Copy an untrusted file aside without deleting or moving the live file. */
+  const copyToQuarantine = async () => {
+    const target = await quarantinePath()
+    try {
+      await withRetries(() => copyFile(filePath, target))
+      return target
+    } catch {
+      return null
+    }
+  }
+
   /**
    * Quarantine a bad live record and, when possible, replace it with the last
-   * valid `.bak`. A corrupt current file must not force an empty document when
-   * the atomic write path left a good previous revision behind.
+   * valid `.bak`. Copy-first recovery preserves the corrupt live file in place
+   * until the validated `.bak` is atomically written with `skipBackup: true`,
+   * so a restore write failure never leaves `filePath` as `ENOENT` and never
+   * overwrites `.bak` with corrupt bytes.
    */
   const quarantineWithBackupRecovery = (reason, detail) => withManagedStorageWrite(filePath, async () => {
     const backup = await readBackupCandidate()
     if (backup === null) return await quarantine(reason, detail)
-    const moved = await quarantine(reason, detail)
-    if (moved.quarantinedTo === null) {
+    const quarantinedTo = await copyToQuarantine()
+    if (quarantinedTo === null) {
       return {
-        ...moved,
+        kind: 'ok',
+        doc: emptyDoc(),
+        revision: 0,
+        exists: false,
         warning: reason,
         detail: `${detail}; backup recovery skipped because the corrupt record could not be quarantined`,
+        quarantinedTo: null,
         recoveredFrom: null,
       }
     }
     try {
-      const persisted = await writeDoc(backup, backup.revision)
+      const persisted = await writeDoc(backup, backup.revision, { skipBackup: true })
       return {
         kind: 'ok',
         doc: persisted,
@@ -223,14 +240,18 @@ export const createStore = (options = {}) => {
         exists: true,
         warning: 'recovered-backup',
         detail: `${detail}; restored ${backupPath} revision ${String(backup.revision)}`,
-        quarantinedTo: moved.quarantinedTo,
+        quarantinedTo,
         recoveredFrom: backupPath,
       }
     } catch (error) {
       return {
-        ...moved,
+        kind: 'ok',
+        doc: emptyDoc(),
+        revision: 0,
+        exists: false,
         warning: reason,
         detail: `${detail}; backup recovery failed: ${errorMessage(error)}`,
+        quarantinedTo,
         recoveredFrom: backupPath,
         recoveryFailed: true,
       }
@@ -281,8 +302,9 @@ export const createStore = (options = {}) => {
    * Persist one validated document. The caller owns the revision decision.
    * @param {object} doc validated document
    * @param {number} revision host-owned revision to stamp
+   * @param {{ skipBackup?: boolean, verifyRegistry?: () => Promise<(() => void) | undefined>, enterRename?: () => void }} [writeOptions]
    */
-  const writeDoc = async (doc, revision, organize) => {
+  const writeDoc = async (doc, revision, { skipBackup = false, verifyRegistry, enterRename } = {}) => {
     const persisted = {
       version: DOC_VERSION,
       revision,
@@ -300,19 +322,19 @@ export const createStore = (options = {}) => {
       } finally {
         await handle.close()
       }
-      if (await pathExists(filePath)) {
-        if (organize) {
-          const check = await organize.verifyRegistry()
+      if (!skipBackup && (await pathExists(filePath))) {
+        if (verifyRegistry) {
+          const check = await verifyRegistry()
           check?.()
         }
         await withRetries(() => copyFile(filePath, backupPath))
       }
       await withRetries(async () => {
-        if (organize) {
-          const check = await organize.verifyRegistry()
+        if (verifyRegistry) {
+          const check = await verifyRegistry()
           check?.()
         }
-        organize?.enterRename()
+        enterRename?.()
         await rename(temporaryPath, filePath)
       })
       await syncDirectory(directory)
@@ -403,9 +425,26 @@ export const createStore = (options = {}) => {
     path: filePath,
     backupPath,
 
-    /** Read the current document. */
+    /**
+     * Read the current document. Serializes in-process via `enqueue` to
+     * preserve same-tick read-your-own-writes, while skipping cross-process
+     * `.lock` creation on clean reads and upgrading to `withLock(readState)`
+     * only when healing/quarantine is needed.
+     */
     load() {
-      return enqueue(() => withLock(readState))
+      return enqueue(async () => {
+        const peek = await peekState()
+        if (peek.kind === 'ok') {
+          return { kind: 'ok', doc: peek.doc, revision: peek.revision, exists: true }
+        }
+        if (peek.kind === 'missing') {
+          return { kind: 'ok', doc: emptyDoc(), revision: 0, exists: false }
+        }
+        if (peek.kind === 'unsupported-version') {
+          return { kind: 'unsupported-version', version: peek.version, path: filePath }
+        }
+        return await withLock(readState)
+      })
     },
 
     /**
@@ -436,9 +475,12 @@ export const createStore = (options = {}) => {
 
     /**
      * Compare-and-set commit: read, compare baseRevision, validate, write all
-     * on the same serialized critical section.
+     * on the same serialized critical section. Optional `beforeWrite` runs
+     * under the lock right before persisting and may return a rejection object
+     * (e.g. `profile-changed` / `conflict`) to abort without writing.
      */
-    commit(baseRevision, doc) {
+    commit(baseRevision, doc, commitOptions = {}) {
+      const beforeWrite = typeof commitOptions?.beforeWrite === 'function' ? commitOptions.beforeWrite : null
       return withManagedStorageWrite(filePath, () => enqueue(() => withLock(async () => {
         const current = await readState()
         if (current.kind === 'unsupported-version') return current
@@ -447,6 +489,10 @@ export const createStore = (options = {}) => {
         }
         const verdict = validateCommit(doc, current.doc)
         if (verdict.kind !== 'ok') return verdict
+        if (beforeWrite !== null) {
+          const rejected = await beforeWrite({ current, doc: verdict.doc })
+          if (rejected != null) return rejected
+        }
         const persisted = await writeDoc(verdict.doc, current.revision + 1)
         return { kind: 'ok', doc: persisted, revision: persisted.revision }
       })))

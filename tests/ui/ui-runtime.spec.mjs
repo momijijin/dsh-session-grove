@@ -652,16 +652,22 @@ test('ProfilePreviewBody renders summary, ungrouped warning and change sections'
     .filter((node) => node.props?.['data-section'])
     .map((node) => node.props['data-section'])
   assert.deepEqual(sections, ['groups', 'sessions', 'stale'])
+  const summaryNode = byTestId(tree, 'session-groups-profile-preview-summary')
+  assert.ok(summaryNode)
+  const summaryText = textOf(summaryNode)
+  assert.match(summaryText, /2 → 3/)
+  assert.match(summaryText, /4 → 5/)
+  assert.equal(
+    flatten(summaryNode).filter((node) => node.props?.class === 'dsg-profile-preview-arrow').length,
+    3
+  )
   const text = JSON.stringify(tree)
-  assert.match(text, /2 → 3/)
-  assert.match(text, /4 → 5/)
   assert.match(text, /Session one/)
   assert.match(text, /T:profiles\.preview\.ungroupedWarning/)
   assert.match(text, /T:profiles\.preview\.noDelete/)
   // Readability structure: the summary stays one wrapping flex line of three
   // inline stats, while every change is a two-level title/detail pair (never a
   // single `title · path` sentence).
-  const summaryNode = byTestId(tree, 'session-groups-profile-preview-summary')
   assert.equal(summaryNode.props.class, 'dsg-profile-preview-summary')
   const stats = flatten(summaryNode).filter((node) => node.props?.class === 'dsg-profile-preview-summary-stat')
   assert.deepEqual(
@@ -2662,8 +2668,12 @@ test('OrganizeDialog filters duplicate titles by workspace and keeps the global 
   assert.equal(search.props['aria-label'], 'T:organize.candidates.search')
   search.props.onChange({ target: { value: '/target' } })
   assert.equal(get(match.tree, 'all').props.disabled, false)
+  assert.equal(textOf(get(match.tree, 'clear')), 'T:organize.candidates.deselectMatched')
+  assert.equal(get(match.tree, 'clear').props.disabled, false)
+  assert.equal(textOf(get(match.tree, 'refresh')), 'T:organize.candidates.refresh')
   get(match.tree, 'all').props.onClick()
-  assert.deepEqual(match.calls, [['query', '/target'], ['selectCandidates', true]])
+  get(match.tree, 'clear').props.onClick()
+  assert.deepEqual(match.calls, [['query', '/target'], ['selectCandidates', true], ['selectCandidates', false]])
   const candidates = flatten(match.tree).filter((node) => node.props?.['data-testid'] === 'session-groups-organize-candidate')
   assert.deepEqual(candidates.map(({ props }) => [props.value, props.checked]), [['b', true], ['c', false]])
   assert.ok(textOf(get(match.tree, 'matches')).includes('{"count":2}'))
@@ -2675,12 +2685,13 @@ test('OrganizeDialog filters duplicate titles by workspace and keeps the global 
     candidatePicker: { ...picker, query: 'none', visibleItems: [], matchCount: 0 },
   }))
   assert.equal(get(none.tree, 'all').props.disabled, true)
-  assert.equal(get(none.tree, 'clear').props.disabled, false)
+  assert.equal(get(none.tree, 'clear').props.disabled, true)
   assert.ok(textOf(get(none.tree, 'matches')).includes('{"count":0}'))
   assert.ok(textOf(get(none.tree, 'count')).includes('{"selected":2,"total":3}'))
   assert.equal(byTestId(none.tree, 'session-groups-organize-candidate'), undefined)
-  get(none.tree, 'clear').props.onClick()
-  assert.deepEqual(none.calls, [['selectCandidates', false]])
+  assert.ok(byTestId(none.tree, 'session-groups-organize-candidates-empty-search'))
+  byTestId(none.tree, 'session-groups-organize-candidates-clear-search').props.onClick()
+  assert.deepEqual(none.calls, [['query', '']])
 })
 
 test('OrganizeDialog disables admission when its authority or editor lock is unavailable', async () => {
@@ -2909,7 +2920,8 @@ test('OrganizePreview renders groups, pending rows and current/running badges', 
   assert.deepEqual(calls, ['apply'])
 })
 
-test('OrganizePreview wires selection, targets, rename, parent, merge, skip and allow', async () => {
+test('OrganizePreview wires selection, on-demand targets, rename, parent, safe merge, skip and allow', async () => {
+  const { OrganizePreview } = await import(new URL('../../src/client/organize-preview.js', import.meta.url))
   const changed = organizeItem('s-high', {
     selected: false,
     changed: true,
@@ -2920,9 +2932,13 @@ test('OrganizePreview wires selection, targets, rename, parent, merge, skip and 
   const snapshot = organizeSnapshot({
     state: 'ready',
     preview: {
-      groups: [{ ref: 'n1', name: 'New One', parentId: null, singleSession: false, selectedCount: 1, items: [changed] }],
+      groups: [
+        { ref: 'n1', name: 'New One', parentId: null, singleSession: false, selectedCount: 1, items: [changed] },
+        { ref: 'n2', name: 'New Two', parentId: null, singleSession: false, selectedCount: 0, items: [organizeItem('s-other', { selected: false, target: { kind: 'new', ref: 'n2' } })] },
+      ],
       existing: [],
       pending: [organizeItem('s-low', { selected: false, pending: true, confidence: 'low', target: null, selectable: false })],
+      unchanged: [organizeItem('s-keep', { selected: false, pending: false, selectable: false, sourceGroupId: 'g-1', target: { kind: 'existing', id: 'g-1' } })],
       warnings: [],
       empty: false,
       logicUsed: 'T:organize.logic.hint',
@@ -2930,38 +2946,131 @@ test('OrganizePreview wires selection, targets, rename, parent, merge, skip and 
     },
   })
   const { tree, calls } = await renderOrganize(snapshot)
-  const group = byTestId(tree, 'session-groups-organize-group')
+  // Filter pills show bucket counts.
+  assert.equal(byTestId(tree, 'session-groups-organize-filter-all').props['data-count'], '4')
+  assert.equal(byTestId(tree, 'session-groups-organize-filter-changes').props['data-count'], '0')
+  assert.equal(byTestId(tree, 'session-groups-organize-filter-needs-review').props['data-count'], '2')
+  // Unchecked group n2 renders dimmed with data-unchecked="true".
+  const allGroups = flatten(tree).filter((node) => node.props?.['data-testid'] === 'session-groups-organize-group')
+  const group = allGroups.find((g) => g.props['data-ref'] === 'n1')
+  const uncheckedGroup = allGroups.find((g) => g.props['data-ref'] === 'n2')
+  assert.equal(group.props['data-unchecked'], 'false')
+  assert.equal(uncheckedGroup.props['data-unchecked'], 'true')
   flatten(group)
     .filter((node) => node.type === 'input' && node.props?.type === 'checkbox')
     .at(0)
     .props.onChange()
-  const item = flatten(tree).find((node) => node.props?.['data-testid'] === 'session-groups-organize-item')
+  const item = flatten(group).find((node) => node.props?.['data-testid'] === 'session-groups-organize-item')
   const itemCheckbox = flatten(item).find((node) => node.type === 'input' && node.props?.type === 'checkbox')
   assert.equal(itemCheckbox.props.disabled, true, 'a changed row stays locked until allowChanged')
   itemCheckbox.props.onChange()
-  byTestId(tree, 'session-groups-organize-target').props.onChange({ target: { value: 'existing:g-1' } })
-  byTestId(tree, 'session-groups-organize-target').props.onChange({ target: { value: '' } })
-  byTestId(tree, 'session-groups-organize-rename').props.onBlur({ target: { value: 'Renamed' } })
-  byTestId(tree, 'session-groups-organize-rename').props.onKeyDown({ key: 'Enter', target: { value: 'Renamed 2' } })
-  byTestId(tree, 'session-groups-organize-parent').props.onChange({ target: { value: 'g-1' } })
-  byTestId(tree, 'session-groups-organize-parent').props.onChange({ target: { value: '' } })
-  byTestId(tree, 'session-groups-organize-merge').props.onChange({ target: { value: 'existing:g-1' } })
-  byTestId(tree, 'session-groups-organize-skip').props.onClick()
-  byTestId(tree, 'session-groups-organize-allow').props.onClick()
+  // At rest, target renders a lightweight button with 0 <option> elements.
+  const targetBtn = byTestId(item, 'session-groups-organize-target')
+  assert.equal(targetBtn.type, 'button')
+  assert.equal(flatten(item).filter((node) => node.type === 'option').length, 0)
+  // Safe merge: mergeOptions exclude self (new:n1); onChange does NOT immediately call mergeGroup; confirm button starts disabled.
+  const mergeSelect = byTestId(group, 'session-groups-organize-merge')
+  const mergeOptValues = flatten(mergeSelect).filter((n) => n.type === 'option').map((n) => n.props.value)
+  assert.equal(mergeOptValues.includes('new:n1'), false, 'mergeOptions must exclude self')
+  assert.equal(mergeOptValues.includes('new:n2'), true)
+  assert.equal(mergeOptValues.includes('existing:g-1'), true)
+  mergeSelect.props.onChange({ target: { value: 'existing:g-1' } })
+  const mergeConfirmDisabled = byTestId(group, 'session-groups-organize-merge-confirm')
+  assert.equal(mergeConfirmDisabled.props.disabled, true)
+  byTestId(group, 'session-groups-organize-rename').props.onBlur({ target: { value: 'Renamed' } })
+  byTestId(group, 'session-groups-organize-rename').props.onKeyDown({ key: 'Enter', target: { value: 'Renamed 2' } })
+  byTestId(group, 'session-groups-organize-parent').props.onChange({ target: { value: 'g-1' } })
+  byTestId(group, 'session-groups-organize-parent').props.onChange({ target: { value: '' } })
+  byTestId(item, 'session-groups-organize-skip').props.onClick()
+  byTestId(item, 'session-groups-organize-allow').props.onClick()
   assert.ok(byTestId(tree, 'session-groups-organize-limit'))
   assert.deepEqual(calls, [
     'group:new:n1',
     'toggle:s-high',
-    'target:s-high:{"kind":"existing","id":"g-1"}',
-    'target:s-high:null',
     'rename:n1:Renamed',
     'rename:n1:Renamed 2',
     'parent:n1:g-1',
     'parent:n1:null',
-    'merge:n1:{"kind":"existing","id":"g-1"}',
     'skip:s-high',
     'allow:s-high',
   ])
+
+  // Active target picker & confirmed merge via controlled OrganizePreview props.
+  const previewCalls = []
+  const previewHandlers = {
+    setTarget: (id, target) => previewCalls.push(`target:${id}:${JSON.stringify(target)}`),
+    mergeGroup: (ref, target) => previewCalls.push(`merge:${ref}:${JSON.stringify(target)}`),
+  }
+  const store = { doc: { groups: [{ id: 'g-1', name: 'Existing', parentId: null, sessionIds: [] }] } }
+  const activeTree = expand(OrganizePreview({
+    store,
+    t: organizeT,
+    snapshot,
+    handlers: previewHandlers,
+    activeTargetSessionId: 's-high',
+    onActiveTargetChange: (id) => previewCalls.push(`activate:${id}`),
+    pendingMergeTargets: { n1: 'existing:g-1' },
+    onPendingMergeTarget: (ref, val) => previewCalls.push(`pendingMerge:${ref}:${val}`),
+    unchangedOpen: true,
+  }))
+  const targetSelect = byTestId(activeTree, 'session-groups-organize-target-select')
+  assert.equal(targetSelect.type, 'select')
+  targetSelect.props.onChange({ target: { value: 'existing:g-1' } })
+  targetSelect.props.onChange({ target: { value: '' } })
+  const activeGroup = flatten(activeTree).find((n) => n.props?.['data-testid'] === 'session-groups-organize-group' && n.props['data-ref'] === 'n1')
+  const mergeConfirm = byTestId(activeGroup, 'session-groups-organize-merge-confirm')
+  assert.equal(mergeConfirm.props.disabled, false)
+  mergeConfirm.props.onClick()
+  assert.deepEqual(previewCalls, [
+    'target:s-high:{"kind":"existing","id":"g-1"}',
+    'activate:null',
+    'target:s-high:null',
+    'activate:null',
+    'pendingMerge:n1:',
+    'merge:n1:{"kind":"existing","id":"g-1"}',
+  ])
+
+  // Unchanged rows render cleanly without disabled checkbox or Skip button.
+  const unchangedSection = byTestId(activeTree, 'session-groups-organize-unchanged')
+  const unchangedRow = byTestId(unchangedSection, 'session-groups-organize-item')
+  assert.equal(unchangedRow.props['data-unchanged'], 'true')
+  assert.equal(flatten(unchangedRow).some((n) => n.type === 'input' && n.props?.type === 'checkbox'), false)
+  assert.equal(byTestId(unchangedRow, 'session-groups-organize-skip'), undefined)
+  assert.ok(byTestId(unchangedRow, 'session-groups-organize-target'))
+
+  // Empty filter shows explicit empty-filter notice.
+  const emptyFiltered = expand(OrganizePreview({
+    store,
+    t: organizeT,
+    snapshot,
+    handlers: {},
+    filter: 'changes',
+  }))
+  assert.ok(byTestId(emptyFiltered, 'session-groups-organize-filter-empty'))
+  assert.equal(textOf(byTestId(emptyFiltered, 'session-groups-organize-filter-empty')), 'T:organize.preview.emptyFilter')
+})
+
+test('ProfileMenu shows active organize status dot when running, applying or preview is ready', async () => {
+  const { ProfileMenu } = await import(new URL('../../src/client/profile-switcher.js', import.meta.url))
+  const store = profileSnapshot()
+  for (const [state, expectedPhase] of [['running', 'running'], ['applying', 'running'], ['ready', 'preview'], ['idle', null]]) {
+    installClientRuntime({
+      t: (key) => 'T:' + key,
+      organize: fakeOrganize(organizeSnapshot({ state })),
+    })
+    const tree = expand(ProfileMenu({ store, handlers: {}, open: false, onOpenChange: () => {} }))
+    const trigger = byTestId(tree, 'session-groups-profile-trigger')
+    const dot = byTestId(tree, 'session-groups-organize-active-dot')
+    if (expectedPhase) {
+      assert.equal(trigger.props['data-organize-active'], 'true', state)
+      assert.equal(trigger.props['data-organize-phase'], expectedPhase, state)
+      assert.ok(dot, state)
+      assert.equal(dot.props['data-phase'], expectedPhase, state)
+    } else {
+      assert.equal(trigger.props['data-organize-active'], undefined, state)
+      assert.equal(dot, undefined, state)
+    }
+  }
 })
 
 test('OrganizeDialog identifies partial selection and restores a skipped session by its ID', async () => {
@@ -3500,4 +3609,1075 @@ test('OrganizeDialog shows an Apply settlement rejection alongside an independen
   assert.equal(textOf(get(active, 'status-error')), 'T:organize.run.refreshRequired')
   assert.equal(get(active, 'check-status'), undefined)
   assert.equal(get(active, 'failed'), undefined)
+})
+
+test('SkillRepairCard, DocsCard and FlatFallback subscribe to store localeRevision and re-render on locale-changed', async () => {
+  const { createStore } = await import(new URL('../../src/client/state.js', import.meta.url))
+  const { createTranslator, directionForLocale, en, ar, ru, ja } = await import(new URL('../../src/client/locale.js', import.meta.url))
+  const { DocsCard } = await import(new URL('../../src/client/docs-card.js', import.meta.url))
+  const { SkillRepairCard } = await import(new URL('../../src/client/skill-repair.js', import.meta.url))
+  const { FlatFallback } = await import(new URL('../../src/client/components-header.js', import.meta.url))
+
+  let currentLocale = 'en-US'
+  const store = createStore({ storage: null })
+  const t = createTranslator(() => ({ active: currentLocale }))
+  installClientRuntime({
+    store,
+    t,
+    get direction() {
+      return directionForLocale(currentLocale)
+    },
+    actions: { openSession: () => {} },
+    retryLoad: () => {},
+    setMode: () => {},
+  })
+
+  const observeSyncStores = (renderFn) => {
+    const syncStores = []
+    globalThis.__DSG_REACT_TEST_SYNC_STORES__ = syncStores
+    try {
+      const tree = expand(renderFn())
+      return { tree, syncStores }
+    } finally {
+      delete globalThis.__DSG_REACT_TEST_SYNC_STORES__
+    }
+  }
+
+  const cleanupSyncStores = (records) => {
+    for (const record of records) record.unsubscribe()
+  }
+
+  // 1. DocsCard: subscribes to store, sees localeRevision bump on locale-changed, flips copy and dir.
+  const docsMount = observeSyncStores(() => DocsCard())
+  try {
+    assert.equal(docsMount.syncStores.length, 1)
+    assert.equal(docsMount.syncStores[0].getSnapshot(), 0)
+    assert.equal(docsMount.tree.props.dir, 'ltr')
+    assert.ok(textOf(docsMount.tree).includes(en['docs.title']))
+
+    currentLocale = 'ar-EG'
+    store.dispatch('locale-changed')
+    assert.equal(docsMount.syncStores[0].notifications, 1, 'DocsCard listener must fire on locale-changed')
+    assert.equal(docsMount.syncStores[0].getSnapshot(), 1, 'DocsCard snapshot must reflect new localeRevision')
+
+    const docsArabic = expand(DocsCard())
+    assert.equal(docsArabic.props.dir, 'rtl')
+    assert.ok(textOf(docsArabic).includes(ar['docs.title']))
+    assert.equal(textOf(byTestId(docsArabic, 'session-groups-settings-docs-link')), ar['docs.open'])
+  } finally {
+    cleanupSyncStores(docsMount.syncStores)
+  }
+
+  // 2. SkillRepairCard: mounts under dsh-primitives-stub, subscribes to store, updates copy and dir.
+  currentLocale = 'en-US'
+  const mockForm = {
+    getSnapshot: () => ({ value: { diagnostics: true, controlApi: false } }),
+    subscribe: () => () => {},
+  }
+  const settingsMount = observeSyncStores(() => SkillRepairCard({ form: mockForm }))
+  try {
+    // SkillRepairCard + nested DocsCard both subscribe via useSyncExternalStore.
+    assert.ok(settingsMount.syncStores.length >= 2)
+    const revBefore = settingsMount.syncStores[0].getSnapshot()
+    assert.equal(settingsMount.tree.props.dir, 'ltr')
+    assert.ok(textOf(settingsMount.tree).includes(en['config.title']))
+    assert.equal(textOf(byTestId(settingsMount.tree, 'session-groups-skill-repair-button')), en['skill.repairButton'])
+
+    currentLocale = 'ru-RU'
+    store.dispatch('locale-changed')
+    assert.ok(settingsMount.syncStores.every((entry) => entry.notifications === 1), 'SkillRepairCard and DocsCard listeners must fire on locale-changed')
+    assert.equal(settingsMount.syncStores[0].getSnapshot(), revBefore + 1)
+
+    const settingsRu = expand(SkillRepairCard({ form: mockForm }))
+    assert.equal(settingsRu.props.dir, 'ltr')
+    assert.ok(textOf(settingsRu).includes(ru['config.title']))
+    assert.equal(textOf(byTestId(settingsRu, 'session-groups-skill-repair-button')), ru['skill.repairButton'])
+
+    currentLocale = 'ar'
+    store.dispatch('locale-changed')
+    const settingsAr = expand(SkillRepairCard({ form: mockForm }))
+    assert.equal(settingsAr.props.dir, 'rtl')
+    assert.ok(textOf(settingsAr).includes(ar['config.title']))
+  } finally {
+    cleanupSyncStores(settingsMount.syncStores)
+  }
+
+  // 3. FlatFallback: subscribes to store, updates copy and dir, and has safe `t` fallback.
+  currentLocale = 'en-US'
+  const fallbackProps = {
+    store: {},
+    reason: 'error',
+    props: {
+      useSessions: () => ({ ids: [], byId: {} }),
+      useWorkspaces: () => ({ items: [] }),
+    },
+  }
+  const fallbackMount = observeSyncStores(() => FlatFallback(fallbackProps))
+  try {
+    assert.equal(fallbackMount.syncStores.length, 1)
+    const revBefore = fallbackMount.syncStores[0].getSnapshot()
+    assert.equal(fallbackMount.tree.props.dir, 'ltr')
+    assert.equal(textOf(byTestId(fallbackMount.tree, 'session-groups-error')), en['error.title'])
+
+    currentLocale = 'ja-JP'
+    store.dispatch('locale-changed')
+    assert.equal(fallbackMount.syncStores[0].notifications, 1, 'FlatFallback listener must fire on locale-changed')
+    assert.equal(fallbackMount.syncStores[0].getSnapshot(), revBefore + 1)
+
+    const fallbackJa = expand(FlatFallback(fallbackProps))
+    assert.equal(fallbackJa.props.dir, 'ltr')
+    assert.equal(textOf(byTestId(fallbackJa, 'session-groups-error')), ja['error.title'])
+
+    currentLocale = 'ar-SA'
+    store.dispatch('locale-changed')
+    const fallbackAr = expand(FlatFallback(fallbackProps))
+    assert.equal(fallbackAr.props.dir, 'rtl')
+    assert.equal(textOf(byTestId(fallbackAr, 'session-groups-error')), ar['error.title'])
+  } finally {
+    cleanupSyncStores(fallbackMount.syncStores)
+  }
+
+  // Safe `t` fallback when clientRuntime has no translator installed.
+  installClientRuntime(null)
+  const fallbackBare = expand(FlatFallback(fallbackProps))
+  assert.equal(fallbackBare.props.dir, 'ltr')
+  assert.equal(textOf(byTestId(fallbackBare, 'session-groups-error')), 'error.title')
+})
+
+const allByTestId = (tree, id) => flatten(tree).filter((node) => node.props?.['data-testid'] === id)
+const createStatefulHarness = async (relativePath, tag) => {
+  const targetUrl = new URL(`${relativePath}?${tag}`, import.meta.url).href
+  const stubUrl = new URL('../support/react-runtime.mjs', import.meta.url).href
+  const peerSource = [
+    'export * from ' + JSON.stringify(stubUrl),
+    'export let useState',
+    'export let useRef',
+    'export const setHooks = (stateHook, refHook) => { useState = stateHook; useRef = refHook }',
+  ].join('\n')
+  const peerUrl = 'data:text/javascript,' + encodeURIComponent(peerSource)
+  const hook = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === 'react' && context.parentURL === targetUrl) {
+        return { url: peerUrl, shortCircuit: true }
+      }
+      return nextResolve(specifier, context)
+    },
+  })
+  let mod
+  let setHooks
+  try {
+    ;({ setHooks } = await import(peerUrl))
+    mod = await import(targetUrl)
+  } finally {
+    hook.deregister()
+  }
+  let instances = new Map()
+  let effectCleanups = []
+  const cleanup = () => {
+    for (const fn of effectCleanups) {
+      if (typeof fn === 'function') fn()
+    }
+    effectCleanups = []
+  }
+  const render = (rootElement, { runEffects = false } = {}) => {
+    if (runEffects) cleanup()
+    const nextInstances = new Map()
+    const prevEffects = globalThis.__DSG_REACT_TEST_EFFECTS__
+    if (runEffects) globalThis.__DSG_REACT_TEST_EFFECTS__ = effectCleanups
+    const reconcile = (node, path) => {
+      if (Array.isArray(node)) {
+        return node.map((child, index) => {
+          const childKey = child && typeof child === 'object' && child.props?.key !== undefined
+            ? `k:${String(child.props.key)}`
+            : `i:${index}`
+          return reconcile(child, `${path}/${childKey}`)
+        })
+      }
+      if (!node || typeof node !== 'object') return node
+      if (typeof node.type === 'function') {
+        const key = node.props?.key ?? null
+        const prev = instances.get(path)
+        const state = prev && prev.type === node.type && prev.key === key ? prev.state : []
+        const refs = prev && prev.type === node.type && prev.key === key ? prev.refs : []
+        nextInstances.set(path, { type: node.type, key, state, refs })
+        let slot = 0
+        let refSlot = 0
+        setHooks(
+          (initial) => {
+            const idx = slot++
+            if (!(idx in state)) state[idx] = typeof initial === 'function' ? initial() : initial
+            return [state[idx], (updater) => {
+              state[idx] = typeof updater === 'function' ? updater(state[idx]) : updater
+            }]
+          },
+          (initial) => {
+            const idx = refSlot++
+            if (!(idx in refs)) refs[idx] = { current: initial }
+            return refs[idx]
+          }
+        )
+        let output
+        try {
+          output = node.type(node.props)
+        } finally {
+          setHooks(undefined, undefined)
+        }
+        return reconcile(output, `${path}>fn`)
+      }
+      if (!node.type) return node
+      const nextChildren = 'children' in (node.props ?? {})
+        ? reconcile(node.props.children, `${path}>ch`)
+        : undefined
+      return { ...node, props: { ...node.props, ...(nextChildren !== undefined ? { children: nextChildren } : {}) } }
+    }
+    try {
+      const rendered = reconcile(rootElement, 'root')
+      instances = nextInstances
+      return rendered
+    } finally {
+      if (runEffects) {
+        if (prevEffects === undefined) delete globalThis.__DSG_REACT_TEST_EFFECTS__
+        else globalThis.__DSG_REACT_TEST_EFFECTS__ = prevEffects
+      }
+    }
+  }
+  return { mod, render, cleanup }
+}
+
+test('CandidateList and PreviewItemList advance spacer-top onScroll and reset virtual scroll across threshold and query/filter changes', async () => {
+
+  // 1. CandidateList: scroll -> >80 -> <=80 -> >80 reset & >80 -> >80 query change reset.
+  const candHarness = await createStatefulHarness('../../src/client/organize-dialog-setup.js', 'ui-cand-virt')
+  const makeCandidates = (count, prefix) => Array.from({ length: count }, (_, i) => ({
+    id: `${prefix}-${i}`, title: `${prefix} ${i}`, cwd: `/w/${i}`, groupId: null,
+  }))
+  const renderCand = (items, query) => candHarness.render({
+    type: candHarness.mod.SetupFields,
+    props: {
+      t: (key) => `T:${key}`,
+      snapshot: {
+        mode: 'quick',
+        logic: { preset: '', text: '' },
+        modelPicker: null,
+        candidatePicker: {
+          state: 'ready',
+          items,
+          groups: [],
+          query,
+          visibleItems: items,
+          matchCount: items.length,
+          selectedCount: 0,
+          selectedIds: [],
+          ungroupedCount: items.length,
+          ungroupedSelectedCount: 0,
+          groupedSelectedCount: 0,
+          missing: false,
+          batchSize: 16,
+          concurrency: 3,
+        },
+      },
+      handlers: {
+        setMode: () => {},
+        setLogic: () => {},
+        setBatchSize: () => {},
+        setConcurrency: () => {},
+        setCandidateQuery: () => {},
+        selectCandidates: () => {},
+        selectUngrouped: () => {},
+        refreshCandidates: () => {},
+        toggleCandidate: () => {},
+        toggleCandidateGroup: () => {},
+      },
+      treeExpanded: {},
+      onToggleNode: () => {},
+      onSetTreeExpanded: () => {},
+    },
+  })
+
+  const candAll = makeCandidates(110, 'c')
+  let candTree = renderCand(candAll, '')
+  let candList = byTestId(candTree, 'session-groups-organize-candidate-list')
+  assert.equal(candList.props['data-virtualized'], 'true')
+  assert.equal(byTestId(candTree, 'session-groups-organize-candidates-spacer-top'), undefined)
+  assert.equal(allByTestId(candTree, 'session-groups-organize-candidate')[0].props.value, 'c-0')
+
+  candList.props.onScroll({ currentTarget: { scrollTop: 1440, clientHeight: 320 } })
+  candTree = renderCand(candAll, '')
+  assert.equal(byTestId(candTree, 'session-groups-organize-candidates-spacer-top')?.props.style.height, '1152px')
+  assert.equal(allByTestId(candTree, 'session-groups-organize-candidate').some((n) => n.props.value === 'c-0'), false)
+
+  candTree = renderCand(candAll.slice(0, 10), '')
+  assert.equal(byTestId(candTree, 'session-groups-organize-candidate-list').props['data-virtualized'], 'false')
+
+  candTree = renderCand(candAll, '')
+  candList = byTestId(candTree, 'session-groups-organize-candidate-list')
+  assert.equal(byTestId(candTree, 'session-groups-organize-candidates-spacer-top'), undefined)
+  assert.equal(allByTestId(candTree, 'session-groups-organize-candidate')[0].props.value, 'c-0')
+
+  candList.props.onScroll({ currentTarget: { scrollTop: 1440, clientHeight: 320 } })
+  candTree = renderCand(candAll, '')
+  assert.equal(byTestId(candTree, 'session-groups-organize-candidates-spacer-top')?.props.style.height, '1152px')
+
+  candTree = renderCand(makeCandidates(90, 'q'), 'q')
+  assert.equal(byTestId(candTree, 'session-groups-organize-candidates-spacer-top'), undefined)
+  assert.equal(allByTestId(candTree, 'session-groups-organize-candidate')[0].props.value, 'q-0')
+
+  // 2. PreviewItemList: scroll -> >80 -> <=80 -> >80 reset & >80 -> >80 filter pill switch reset (group + pending).
+  const prevHarness = await createStatefulHarness('../../src/client/organize-preview.js', 'ui-prev-virt')
+  const makePrevItems = (count, selectedCount) => Array.from({ length: count }, (_, i) => ({
+    sessionId: `g-${i}`,
+    title: `Group Item ${i}`,
+    confidence: 'high',
+    selected: i < selectedCount,
+    pending: false,
+    selectable: true,
+    target: { kind: 'new', ref: 'n1' },
+    sourceGroupId: null,
+    warnings: [],
+  }))
+  const makePendingItems = (count) => Array.from({ length: count }, (_, i) => ({
+    sessionId: `pend-${i}`,
+    title: `Pending ${i}`,
+    confidence: 'low',
+    selected: false,
+    pending: true,
+    selectable: true,
+    target: null,
+    sourceGroupId: null,
+    warnings: [],
+  }))
+  const renderPrev = ({ items, pending = [], filter = 'all' }) => prevHarness.render({
+    type: prevHarness.mod.OrganizePreview,
+    props: {
+      store: { doc: { groups: [] } },
+      t: (key) => `T:${key}`,
+      filter,
+      snapshot: {
+        preview: {
+          groups: items.length > 0
+            ? [{ ref: 'n1', name: 'Big', parentId: null, singleSession: false, selectedCount: items.filter((i) => i.selected).length, items }]
+            : [],
+          existing: [],
+          pending,
+          unchanged: [],
+          skipped: [],
+          warnings: [],
+          empty: false,
+        },
+      },
+      handlers: {},
+    },
+  })
+
+  const prev140 = makePrevItems(140, 100)
+  let prevTree = renderPrev({ items: prev140, filter: 'all' })
+  let prevVirt = byTestId(prevTree, 'session-groups-organize-preview-virtual')
+  assert.equal(byTestId(prevTree, 'session-groups-organize-preview-spacer-top'), undefined)
+  assert.equal(allByTestId(prevTree, 'session-groups-organize-item')[0].props['data-session-id'], 'g-0')
+
+  prevVirt.props.onScroll({ currentTarget: { scrollTop: 2400, clientHeight: 440 } })
+  prevTree = renderPrev({ items: prev140, filter: 'all' })
+  assert.equal(byTestId(prevTree, 'session-groups-organize-preview-spacer-top')?.props.style.height, '1920px')
+  assert.equal(allByTestId(prevTree, 'session-groups-organize-item').some((n) => n.props['data-session-id'] === 'g-0'), false)
+
+  prevTree = renderPrev({ items: prev140.slice(0, 15), filter: 'all' })
+  assert.equal(byTestId(prevTree, 'session-groups-organize-preview-virtual'), undefined)
+
+  prevTree = renderPrev({ items: prev140, filter: 'all' })
+  prevVirt = byTestId(prevTree, 'session-groups-organize-preview-virtual')
+  assert.equal(byTestId(prevTree, 'session-groups-organize-preview-spacer-top'), undefined)
+  assert.equal(allByTestId(prevTree, 'session-groups-organize-item')[0].props['data-session-id'], 'g-0')
+
+  prevVirt.props.onScroll({ currentTarget: { scrollTop: 2400, clientHeight: 440 } })
+  prevTree = renderPrev({ items: prev140, filter: 'all' })
+  assert.equal(byTestId(prevTree, 'session-groups-organize-preview-spacer-top')?.props.style.height, '1920px')
+
+  prevTree = renderPrev({ items: prev140, filter: 'changes' })
+  assert.equal(byTestId(prevTree, 'session-groups-organize-preview-spacer-top'), undefined)
+  assert.equal(allByTestId(prevTree, 'session-groups-organize-item')[0].props['data-session-id'], 'g-0')
+
+  // Pending section >80 items also resets scroll across 'all' -> 'needs-review'.
+  const pend100 = makePendingItems(100)
+  prevTree = renderPrev({ items: [], pending: pend100, filter: 'all' })
+  prevVirt = byTestId(prevTree, 'session-groups-organize-preview-virtual')
+  prevVirt.props.onScroll({ currentTarget: { scrollTop: 2400, clientHeight: 440 } })
+  prevTree = renderPrev({ items: [], pending: pend100, filter: 'all' })
+  assert.equal(byTestId(prevTree, 'session-groups-organize-preview-spacer-top')?.props.style.height, '1920px')
+
+  prevTree = renderPrev({ items: [], pending: pend100, filter: 'needs-review' })
+  assert.equal(byTestId(prevTree, 'session-groups-organize-preview-spacer-top'), undefined)
+  assert.equal(allByTestId(prevTree, 'session-groups-organize-item')[0].props['data-session-id'], 'pend-0')
+})
+
+test('H5: move-group offers root destination, GroupListPicker uses paddingInlineStart + keyboard nav + double-click confirm, and hex input supports Enter without wiping selection', async () => {
+  const { groupDialogBody } = await import(new URL('../../src/client/dialog-bodies.js', import.meta.url))
+  const { GroupListPicker } = await import(new URL('../../src/client/group-list-picker.js', import.meta.url))
+  const t = (key) => `T:${key}`
+  installClientRuntime({ t })
+  const doc = {
+    groups: [
+      { id: 'g-parent', name: 'Parent', parentId: null, sessionIds: [] },
+      { id: 'g-child', name: 'Child', parentId: 'g-parent', sessionIds: [] },
+      { id: 'g-arch', name: 'Archived', parentId: null, sessionIds: [], archived: true },
+      { id: 'g-other', name: 'Other', parentId: null, sessionIds: [] },
+    ],
+    ungrouped: [],
+  }
+  const selected = []
+  const submitted = []
+  const body = groupDialogBody({
+    store: { doc },
+    t,
+    dialog: { kind: 'move-group', groupId: 'g-child', currentId: 'g-parent' },
+    selection: 'g-parent',
+    onSelect: (value) => selected.push(value),
+    dontAskAgain: false,
+    onDontAskAgain: () => {},
+    hexInput: '',
+    onHexInput: () => {},
+    onClose: () => {},
+    onSubmit: (value) => submitted.push(value),
+  })
+  const pickerEl = body[0]
+  assert.equal(pickerEl.type, GroupListPicker)
+  assert.equal(pickerEl.props.allowRoot, true)
+  assert.equal(pickerEl.props.rootLabel, 'T:dialog.rootDestination')
+  assert.equal(typeof pickerEl.props.onDoubleClickConfirm, 'function')
+
+  const renderedPicker = expand(pickerEl)
+  const optionButtons = allByTestId(renderedPicker, 'session-groups-dialog-group')
+  assert.equal(optionButtons[0].props['data-group-id'], '')
+  assert.equal(textOf(optionButtons[0]), 'T:dialog.rootDestination')
+  assert.equal(optionButtons[0].props.style.paddingInlineStart, '12px')
+  assert.equal(optionButtons[0].props.style.paddingLeft, undefined)
+  assert.equal(optionButtons[1].props.style.paddingInlineStart, '28px')
+
+  // Keyboard navigation skips disabled archived option and focuses target option.
+  const focused = []
+  const fakeOptions = optionButtons.map((btn) => ({
+    getAttribute: (name) => btn.props[name] ?? null,
+    focus: () => focused.push(btn.props['data-group-id']),
+  }))
+  const listbox = flatten(renderedPicker).find((node) => node.props?.role === 'listbox')
+  const keyEvent = (key) => ({
+    key,
+    preventDefault() {},
+    stopPropagation() {},
+    currentTarget: { querySelectorAll: () => fakeOptions },
+  })
+  // Currently selected is g-parent (enabled list: [null, g-parent, g-other]); ArrowDown skips g-arch -> g-other.
+  listbox.props.onKeyDown(keyEvent('ArrowDown'))
+  assert.equal(selected.at(-1), 'g-other')
+  assert.equal(focused.at(-1), 'g-other')
+  // Home jumps to root (null); End jumps to g-other.
+  listbox.props.onKeyDown(keyEvent('Home'))
+  assert.equal(selected.at(-1), null)
+  assert.equal(focused.at(-1), '')
+  listbox.props.onKeyDown(keyEvent('End'))
+  assert.equal(selected.at(-1), 'g-other')
+  // ArrowUp from g-parent moves to root (null).
+  listbox.props.onKeyDown(keyEvent('ArrowUp'))
+  assert.equal(selected.at(-1), null)
+
+  // Double-click confirms enabled option; disabled option is ignored.
+  const rootBtn = optionButtons[0]
+  rootBtn.props.onDoubleClick({ stopPropagation() {} })
+  assert.deepEqual(submitted, [null])
+  const archivedBtn = optionButtons.find((btn) => btn.props['data-group-id'] === 'g-arch')
+  archivedBtn.props.onDoubleClick({ stopPropagation() {} })
+  assert.deepEqual(submitted, [null])
+
+  // delete-group does NOT enable double-click confirm.
+  const deleteBody = groupDialogBody({
+    store: { doc },
+    t,
+    dialog: { kind: 'delete-group', groupId: 'g-parent', sessionCount: 0, childCount: 1 },
+    selection: null,
+    onSelect: () => {},
+    dontAskAgain: false,
+    onDontAskAgain: () => {},
+    hexInput: '',
+    onHexInput: () => {},
+    onClose: () => {},
+    onSubmit: () => { throw new Error('delete-group must not confirm on double click') },
+  })
+  const deletePicker = deleteBody.find((node) => node.type === GroupListPicker)
+  assert.equal(deletePicker.props.onDoubleClickConfirm, undefined)
+
+  // Hex color input: incomplete input preserves last valid selection; Enter confirms valid hex.
+  const colorSelections = []
+  const hexInputs = []
+  const colorSubmits = []
+  const colorBody = groupDialogBody({
+    store: { doc },
+    t,
+    dialog: { kind: 'group-color', groupId: 'g-parent' },
+    selection: 'blue',
+    onSelect: (value) => colorSelections.push(value),
+    dontAskAgain: false,
+    onDontAskAgain: () => {},
+    hexInput: '#1234',
+    onHexInput: (value) => hexInputs.push(value),
+    onClose: () => {},
+    onSubmit: (value) => colorSubmits.push(value),
+  })
+  const hexEl = colorBody.flatMap((n) => flatten(n)).find((n) => n.props?.['data-testid'] === 'session-groups-dialog-color-hex')
+  hexEl.props.onChange({ target: { value: '#1234' } })
+  assert.deepEqual(hexInputs, ['#1234'])
+  assert.deepEqual(colorSelections, [], 'incomplete hex must not wipe valid selection to undefined')
+  hexEl.props.onKeyDown({ key: 'Enter', target: { value: '#1234' }, preventDefault() {} })
+  assert.deepEqual(colorSubmits, [], 'Enter on invalid hex must not submit')
+  hexEl.props.onKeyDown({ key: 'Enter', target: { value: '#11aa22' }, preventDefault() {} })
+  assert.deepEqual(colorSelections, ['#11aa22'])
+  assert.deepEqual(colorSubmits, ['#11aa22'])
+})
+
+test('H5: DialogHost uses rename-session placeholder, maps name-required to dialog.nameRequired, and calls input.select() on open', async () => {
+  const { DialogHost } = await import(new URL('../../src/client/dialog-host.js', import.meta.url))
+  const t = (key) => `T:${key}`
+  const prevSetTimeout = globalThis.setTimeout
+  const prevClearTimeout = globalThis.clearTimeout
+  const timers = []
+  globalThis.setTimeout = (fn, ms) => {
+    const id = timers.length + 1
+    timers.push({ id, fn, ms, cleared: false })
+    return id
+  }
+  globalThis.clearTimeout = (id) => {
+    const entry = timers.find((item) => item.id === id)
+    if (entry) entry.cleared = true
+  }
+  installClientRuntime({ t, store: { dispatch() {} }, confirmDialog() {} })
+  try {
+    const harness = await createStatefulHarness('../../src/client/dialog-host.js', 'ui-h5-dialog-host')
+    const tree = harness.render({
+      type: harness.mod.DialogHost,
+      props: {
+        store: {
+          doc: { groups: [], ungrouped: [] },
+          dialog: { kind: 'rename-session', sessionId: 's1', titleKey: 'dialog.renameSession', value: 'Old title', error: 'name-required' },
+        },
+        props: {},
+        sessionsById: {},
+        direction: 'ltr',
+      },
+    }, { runEffects: true })
+    const input = byTestId(tree, 'session-groups-dialog-input')
+    assert.equal(input.props.placeholder, 'T:dialog.sessionNamePlaceholder')
+    const errNode = flatten(tree).find((n) => n.props?.class === 'dsg-dialog-error')
+    assert.equal(textOf(errNode), 'T:dialog.nameRequired')
+    // Simulate input ref mounted and auto-focus timer firing -> focus() + select().
+    let focused = false
+    let selected = false
+    input.props.ref.current = {
+      focus() { focused = true },
+      select() { selected = true },
+    }
+    for (const timer of timers) {
+      if (!timer.cleared && timer.ms === 10) timer.fn()
+    }
+    assert.equal(focused, true)
+    assert.equal(selected, true)
+    harness.cleanup()
+    assert.equal(typeof DialogHost, 'function')
+  } finally {
+    globalThis.setTimeout = prevSetTimeout
+    globalThis.clearTimeout = prevClearTimeout
+  }
+})
+
+test('H5: Toast emits data-kind for error/success/info', async () => {
+  const { Toast } = await import(new URL('../../src/client/session-menu.js', import.meta.url))
+  for (const kind of ['error', 'success', 'info']) {
+    const tree = Toast({ store: { toast: { kind, message: `msg-${kind}` } } })
+    assert.equal(tree.props['data-kind'], kind)
+    const withAction = Toast({ store: { toast: { kind, message: `msg-${kind}`, action: { label: 'Undo', onClick() {} } } } })
+    assert.equal(withAction.props['data-kind'], kind)
+  }
+  const fallback = Toast({ store: { toast: { message: 'plain' } } })
+  assert.equal(fallback.props['data-kind'], 'info')
+})
+
+test('H5: SearchBox ignores document Escape while dialog/menu is open and Enter activates match 0 when activeIndex is -1', async () => {
+  const prevDoc = globalThis.document
+  const listeners = new Map()
+  let openOverlay = false
+  globalThis.document = {
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set())
+      listeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn)
+    },
+    querySelector(selector) {
+      if (openOverlay && selector.includes('.dsg-dialog')) return { className: 'dsg-dialog' }
+      return null
+    },
+  }
+  installClientRuntime({ t: (key) => key })
+  try {
+    const harness = await createStatefulHarness('../../src/client/components-search-box.js', 'ui-h5-search')
+    let dismissed = 0
+    const selectedEntries = []
+    const baseProps = {
+      store: { doc: { groups: [], ungrouped: ['s1', 's2'] }, groupArchiveFilter: 'hidden' },
+      handlers: { searchSelect: (entry) => selectedEntries.push(entry) },
+      sessionsById: {
+        s1: { id: 's1', title: 'Alpha session' },
+        s2: { id: 's2', title: 'Alpha second' },
+      },
+      workspaces: [],
+      archivedSessionIds: [],
+      onDismiss: () => { dismissed += 1 },
+    }
+    let tree = harness.render({ type: harness.mod.SearchBox, props: baseProps }, { runEffects: true })
+    // With a dialog open, global Escape must NOT dismiss search.
+    openOverlay = true
+    for (const fn of listeners.get('keydown') ?? []) fn({ key: 'Escape' })
+    assert.equal(dismissed, 0)
+    // Without any dialog/menu, global Escape dismisses search.
+    openOverlay = false
+    for (const fn of listeners.get('keydown') ?? []) fn({ key: 'Escape' })
+    assert.equal(dismissed, 1)
+
+    // Typing a query keeps activeIndex at -1; pressing Enter selects match 0.
+    const input = byTestId(tree, 'session-groups-search')
+    input.props.onChange({ target: { value: 'Alpha' } })
+    tree = harness.render({ type: harness.mod.SearchBox, props: baseProps }, { runEffects: true })
+    const openInput = byTestId(tree, 'session-groups-search')
+    assert.equal(openInput.props['aria-expanded'], 'true')
+    assert.equal(openInput.props['aria-activedescendant'], undefined)
+    const firstMatchId = allByTestId(tree, 'session-groups-search-result')[0].props['data-session-id']
+    openInput.props.onKeyDown({ key: 'Enter', preventDefault() {} })
+    assert.equal(selectedEntries.length, 1)
+    assert.equal(selectedEntries[0].sessionId, firstMatchId)
+    harness.cleanup()
+  } finally {
+    globalThis.document = prevDoc
+  }
+})
+
+test('H5: SkillRepairCard places Cancel before danger Confirm, flips Tooltip side in RTL, surfaces saveFailed and clears pending in finally', async () => {
+  let currentDirection = 'ltr'
+  installClientRuntime({
+    t: (key) => `T:${key}`,
+    get direction() { return currentDirection },
+    store: {
+      subscribe: () => () => {},
+      getSnapshot: () => ({ localeRevision: 0 }),
+    },
+  })
+  const harness = await createStatefulHarness('../../src/client/skill-repair.js', 'ui-h5-skill-repair')
+  let formState = { diagnostics: false, controlApi: false, controlDestructive: false }
+  const shouldFail = true
+  const formListeners = new Set()
+  const form = {
+    getSnapshot: () => ({ value: { ...formState } }),
+    subscribe: (fn) => {
+      formListeners.add(fn)
+      return () => formListeners.delete(fn)
+    },
+    set: async (field, value) => {
+      if (shouldFail) return false
+      formState = { ...formState, [field]: value }
+      for (const fn of formListeners) fn()
+      return true
+    },
+  }
+
+  // 1. LTR: Tooltip side is 'left'.
+  let tree = harness.render({ type: harness.mod.SkillRepairCard, props: { form } }, { runEffects: true })
+  const tooltipsLtr = flatten(tree).filter((n) => n.props?.side !== undefined)
+  assert.ok(tooltipsLtr.length > 0)
+  assert.ok(tooltipsLtr.every((n) => n.props.side === 'left'))
+
+  // 2. RTL: Tooltip side switches to 'right'.
+  currentDirection = 'rtl'
+  tree = harness.render({ type: harness.mod.SkillRepairCard, props: { form } })
+  const tooltipsRtl = flatten(tree).filter((n) => n.props?.side !== undefined)
+  assert.ok(tooltipsRtl.every((n) => n.props.side === 'right'))
+
+  // 3. Dangerous action confirm places Cancel on the left and danger Confirm on the right.
+  const destructiveItem = byTestId(tree, 'session-groups-config-controlDestructive')
+  const destructiveSwitch = flatten(destructiveItem).find((n) => n.props?.role === 'switch')
+  destructiveSwitch.props.onClick()
+  tree = harness.render({ type: harness.mod.SkillRepairCard, props: { form } })
+  const confirmBox = byTestId(tree, 'session-groups-config-destructive-confirm')
+  const actionsRow = flatten(confirmBox).find((n) => n.props?.class === 'dsg-config-confirm-actions')
+  const buttons = childrenOf(actionsRow)
+  assert.equal(buttons.length, 2)
+  assert.equal(buttons[0].props['data-testid'], 'session-groups-config-destructive-cancel')
+  assert.equal(buttons[1].props['data-testid'], 'session-groups-config-destructive-enable')
+  assert.equal(buttons[1].props.class, 'dsg-config-danger')
+
+  // 4. Failed setField shows skillRepair.saveFailed AND clears pending[field] so subsequent host updates are never shadowed.
+  const diagItem = byTestId(tree, 'session-groups-config-diagnostics')
+  const diagSwitch = flatten(diagItem).find((n) => n.props?.role === 'switch')
+  diagSwitch.props.onClick()
+  await Promise.resolve()
+  await Promise.resolve()
+  tree = harness.render({ type: harness.mod.SkillRepairCard, props: { form } })
+  assert.equal(textOf(byTestId(tree, 'session-groups-config-save-error')), 'T:skillRepair.saveFailed')
+  const diagAfterFail = flatten(byTestId(tree, 'session-groups-config-diagnostics')).find((n) => n.props?.role === 'switch')
+  assert.equal(diagAfterFail.props['aria-checked'], 'false')
+
+  // Now host updates diagnostics=true externally; because pending.diagnostics was cleared in finally, UI reflects true!
+  formState = { ...formState, diagnostics: true }
+  for (const fn of formListeners) fn()
+  tree = harness.render({ type: harness.mod.SkillRepairCard, props: { form } })
+  const diagAfterHost = flatten(byTestId(tree, 'session-groups-config-diagnostics')).find((n) => n.props?.role === 'switch')
+  assert.equal(diagAfterHost.props['aria-checked'], 'true')
+  harness.cleanup()
+})
+
+// ---------------------------------------------------------------------------
+// H7: Migrated rendered DOM/style behavior tests (from ui-layout.test.js)
+// ---------------------------------------------------------------------------
+
+test('H7: hover action overlays render expected classes/order and CSS pins them at 0px flex width', async () => {
+  const { GroupNode, SessionRow } = await import(new URL('../../src/client/components-rows.js', import.meta.url))
+  const { CSS } = await import(new URL('../../src/client/css.js', import.meta.url))
+  installClientRuntime({ t: (key) => `T:${key}`, capabilities: { archive: true, unarchive: true } })
+
+  const group = { id: 'g1', name: 'Alpha', icon: 'folder', color: 'blue', parentId: null, sessionIds: ['s1'] }
+  const session = { id: 's1', title: 'Session 1', workspaceName: 'Repo', updatedAt: Date.now() }
+  const groupTree = expand(GroupNode({
+    node: { group, visibleCount: 1, sessions: [{ sessionId: 's1', archived: false, session }], children: [], path: 'Alpha', hasArchivedDescendant: false },
+    store: { doc: { groups: [group], ungrouped: [] }, collapsed: {}, highlightCurrent: false, currentSessionId: null, dropTarget: null, draggedGroupId: null },
+    handlers: new Proxy({}, { get: () => () => {} }),
+    props: {},
+    sessionsById: { s1: session },
+    depth: 0,
+  }))
+  const groupRow = byTestId(groupTree, 'session-groups-group')
+  const groupClasses = flatten(groupRow).map((n) => n?.props?.class).filter(Boolean)
+  const gNameIdx = groupClasses.findIndex((c) => c.includes('dsg-group-name'))
+  const gActionsIdx = groupClasses.findIndex((c) => c.includes('dsg-group-actions'))
+  const gCountIdx = groupClasses.findIndex((c) => c.includes('dsg-group-count'))
+  assert.ok(gNameIdx !== -1 && gActionsIdx > gNameIdx && gCountIdx > gActionsIdx, 'group row order: name -> actions -> count')
+
+  const sessionTree = expand(SessionRow({
+    sessionNode: { sessionId: 's1', archived: false, session },
+    store: { currentSessionId: null, highlightCurrent: false },
+    handlers: new Proxy({}, { get: () => () => {} }),
+    props: {},
+    sessionsById: { s1: session },
+    status: null,
+    subagentCount: 0,
+    structuralLocked: false,
+  }))
+  const rowClasses = flatten(sessionTree).map((n) => n?.props?.class).filter(Boolean)
+  const sTitleIdx = rowClasses.findIndex((c) => c.includes('dsg-session-title'))
+  const sWsIdx = rowClasses.findIndex((c) => c.includes('dsg-workspace-badge'))
+  const sActIdx = rowClasses.findIndex((c) => c.includes('dsg-session-actions'))
+  const sTimeIdx = rowClasses.findIndex((c) => c.includes('dsg-session-time'))
+  assert.ok(sTitleIdx !== -1 && sWsIdx > sTitleIdx && sActIdx > sWsIdx && sTimeIdx > sActIdx, 'session row order: title -> workspace -> actions -> time')
+
+  assert.match(CSS, /\.dsg-group-actions,\s*\.dsg-session-actions\s*\{[^}]*position:\s*absolute[^}]*inset-inline-end:\s*6px[^}]*opacity:\s*0[^}]*pointer-events:\s*none/s)
+  assert.match(CSS, /\.dsg-session-row:hover \.dsg-session-actions[^}]*opacity:\s*1[^}]*pointer-events:\s*auto/s)
+  assert.match(CSS, /\.dsg-workspace-badge\s*\{[^}]*display:\s*none/s)
+})
+
+test('H7: narrow sidebar header preserves action order and compact/collapsed CSS hooks', async () => {
+  const { Header } = await import(new URL('../../src/client/components-header.js', import.meta.url))
+  const { CSS } = await import(new URL('../../src/client/css.js', import.meta.url))
+  installClientRuntime({ t: (key) => `T:${key}`, profiles: { list: [], activeId: 'default' } })
+
+  const tree = expand(Header({
+    store: { archiveFilter: 'hidden', groupArchiveFilter: 'hidden', viewMode: 'groups', profiles: [{ id: 'default', name: 'Default' }], activeProfileId: 'default' },
+    handlers: {
+      openNewGroup: () => {},
+      setArchiveFilter: () => {},
+      setGroupArchiveFilter: () => {},
+      resetLayout: () => {},
+    },
+    runningCount: 1,
+    runningSections: [],
+    blockedCount: 2,
+    blockedSections: [],
+    unreadCount: 3,
+    unreadSections: [],
+    searchOpen: false,
+    onToggleSearch: () => {},
+    direction: 'ltr',
+  }))
+  const testIds = flatten(tree).map((n) => n?.props?.['data-testid']).filter(Boolean)
+  const expectedOrder = [
+    'session-groups-running-button',
+    'session-groups-blocked-button',
+    'session-groups-unread-button',
+    'session-groups-toggle',
+    'session-groups-search-toggle',
+    'session-groups-view-options',
+    'session-groups-new-group',
+  ]
+  const indices = expectedOrder.map((id) => testIds.indexOf(id))
+  for (let i = 0; i < indices.length; i += 1) {
+    assert.ok(indices[i] !== -1, `header must render ${expectedOrder[i]}`)
+    if (i > 0) assert.ok(indices[i] > indices[i - 1], `${expectedOrder[i]} must follow ${expectedOrder[i - 1]}`)
+  }
+  assert.ok(flatten(tree).some((n) => n?.props?.class === 'dsg-header-title'))
+  assert.ok(flatten(tree).some((n) => n?.props?.class === 'dsg-header-label'))
+  assert.match(CSS, /\.dsg-root\[data-narrow="true"\] \.dsg-header-row\s*\{[^}]*flex-wrap:\s*wrap/s)
+  assert.match(CSS, /\[data-title-collapsed="true"\] \.dsg-header-label\s*\{\s*display:\s*none;\s*\}/)
+})
+
+test('H7: SearchBox renders hidden-matches bar for archived groups and reveals all on click', async () => {
+  const dispatched = []
+  installClientRuntime({
+    t: (key, params) => (params ? `T:${key}:${JSON.stringify(params)}` : `T:${key}`),
+    store: { dispatch: (type, payload) => dispatched.push({ type, payload }) },
+  })
+  const harness = await createStatefulHarness('../../src/client/components-search-box.js', 'ui-h7-search-hidden')
+  const baseProps = {
+    store: {
+      doc: {
+        groups: [{ id: 'g-arch', name: 'Archived Bucket', parentId: null, archived: true, sessionIds: ['s-hidden'] }],
+        ungrouped: [],
+      },
+      groupArchiveFilter: 'hidden',
+    },
+    handlers: { searchSelect: () => {} },
+    sessionsById: { 's-hidden': { id: 's-hidden', title: 'Secret Hidden Alpha' } },
+    workspaces: [],
+    archivedSessionIds: [],
+    onDismiss: () => {},
+  }
+  let tree = harness.render({ type: harness.mod.SearchBox, props: baseProps }, { runEffects: true })
+  byTestId(tree, 'session-groups-search').props.onChange({ target: { value: 'Secret' } })
+  tree = harness.render({ type: harness.mod.SearchBox, props: baseProps }, { runEffects: true })
+
+  const hiddenBar = byTestId(tree, 'session-groups-search-hidden')
+  assert.ok(hiddenBar, 'hidden-matches bar must render when archived groups hide matches')
+  assert.equal(hiddenBar.props.class, 'dsg-search-hidden')
+  assert.equal(hiddenBar.props['data-hidden-count'], '1')
+  const label = flatten(hiddenBar).find((n) => n?.props?.class === 'dsg-search-hidden-label')
+  assert.equal(textOf(label), 'T:search.hiddenInArchived:{"n":1}')
+  const showBtn = byTestId(hiddenBar, 'session-groups-search-show-archived')
+  assert.equal(showBtn.props.class, 'dsg-search-hidden-action')
+  assert.equal(textOf(showBtn), 'T:search.showArchivedGroups')
+  showBtn.props.onClick({ stopPropagation() {} })
+  assert.deepEqual(dispatched, [{ type: 'group-archive-filter', payload: { filter: 'all' } }])
+
+  // When groupArchiveFilter === 'only', hidden live matches show hiddenInOtherGroups/showAll copy.
+  const onlyProps = {
+    ...baseProps,
+    store: {
+      doc: { groups: [{ id: 'g-live', name: 'Live', parentId: null, sessionIds: ['s-live'] }], ungrouped: [] },
+      groupArchiveFilter: 'only',
+    },
+    sessionsById: { 's-live': { id: 's-live', title: 'Secret Live Alpha' } },
+  }
+  tree = harness.render({ type: harness.mod.SearchBox, props: onlyProps }, { runEffects: true })
+  const onlyBar = byTestId(tree, 'session-groups-search-hidden')
+  assert.equal(onlyBar.props['data-hidden-count'], '1')
+  assert.ok(textOf(flatten(onlyBar).find((n) => n?.props?.class === 'dsg-search-hidden-label')).includes('{"n":1}'))
+  assert.ok(textOf(byTestId(onlyBar, 'session-groups-search-show-archived')).startsWith('T:search.'))
+  harness.cleanup()
+})
+
+test('H7: OrganizeDialog pins estimating and confirming docks outside scrollable content directly above footer', async () => {
+  for (const state of ['estimating', 'confirming']) {
+    const snapshot = organizeSnapshot({
+      state,
+      mode: 'deep',
+      overLimit: state === 'confirming',
+      confirm: state === 'confirming' ? { deep: true, overLimit: true } : null,
+      estimate: { calls: 2, inputTokens: 12000, outputTokens: 4000, totalTokens: 16000, timeMs: 8000 },
+    })
+    const { tree } = await renderOrganize(snapshot)
+    const layout = flatten(tree).find((n) => n?.props?.class === 'dsg-organize-layout')
+    assert.ok(layout, `${state}: layout container must render`)
+    const layoutKids = childrenOf(layout).filter(Boolean)
+    const contentIdx = layoutKids.findIndex((n) => String(n?.props?.class ?? '').includes('dsg-organize-content'))
+    const dockIdx = layoutKids.findIndex((n) => n?.props?.['data-testid'] === 'session-groups-organize-dock')
+    const footerIdx = layoutKids.findIndex((n) => String(n?.props?.class ?? '').includes('dsg-organize-footer'))
+    assert.ok(contentIdx !== -1 && dockIdx > contentIdx, `${state}: dock must sit outside and after scrollable content`)
+    if (state === 'confirming' || footerIdx !== -1) {
+      assert.ok(footerIdx > dockIdx, `${state}: dock must sit directly above footer`)
+    }
+    assert.equal(byTestId(layoutKids[contentIdx], 'session-groups-organize-dock'), undefined, `${state}: dock must not live inside scrollable content`)
+    assert.equal(layoutKids[dockIdx].props.class, 'dsg-organize-dock')
+  }
+  // Cancel prompt clears the pinned dock so confirmation cannot overlap the cancel prompt.
+  const { tree: promptTree } = await renderOrganize(organizeSnapshot({ state: 'confirming', cancelPrompt: 'cancel' }))
+  assert.equal(byTestId(promptTree, 'session-groups-organize-dock'), undefined)
+})
+
+test('H7: MenuPopover orders group/session items and disables frozen actions with visible reason toasts', async () => {
+  const { MenuPopover } = await import(new URL('../../src/client/session-menu.js', import.meta.url))
+  const toasts = []
+  installClientRuntime({
+    t: (key) => `T:${key}`,
+    capabilities: { fork: () => true },
+    notify: (payload) => toasts.push(payload),
+  })
+  const doc = {
+    groups: [{ id: 'g-arch', name: 'Frozen', parentId: null, archived: true, sessionIds: ['s1', 's2'] }],
+    ungrouped: [],
+  }
+  const groupMenu = expand(MenuPopover({
+    store: {
+      doc,
+      menu: { kind: 'group', groupId: 'g-arch', x: 10, y: 10, archived: true, containsArchived: false },
+    },
+    handlers: { closeMenu: () => {}, openNewSession: () => {}, openNewGroup: () => {} },
+    sessionsById: {},
+  }))
+  const menuItems = flatten(groupMenu).filter((n) => n?.props?.role === 'menuitem')
+  assert.equal(menuItems[0].props['data-testid'], 'session-groups-group-new-session', 'group menu starts with new-session')
+  const frozenLabels = [
+    'T:group.newSession',
+    'T:group.newSubgroup',
+    'T:group.rename',
+    'T:group.icon',
+    'T:group.color',
+    'T:group.moveTo',
+    'T:group.delete',
+  ]
+  for (const label of frozenLabels) {
+    const item = menuItems.find((n) => textOf(n).includes(label))
+    assert.ok(item, `${label} must be rendered`)
+    assert.equal(item.props['aria-disabled'], 'true', `${label} must be disabled on archived group`)
+    assert.ok(item.props.title, `${label} must carry a visible lock reason`)
+  }
+  const renameGroupItem = menuItems.find((n) => textOf(n).includes('T:group.rename'))
+  renameGroupItem.props.onClick({ stopPropagation() {} })
+  assert.equal(toasts.at(-1)?.kind, 'info')
+  assert.ok(toasts.at(-1)?.message)
+
+  // Session menu inside a structurally locked group disables fork & move while keeping rename/archive/copy-id active, and orders moveUp before moveDown.
+  const sessionMenuTree = expand(MenuPopover({
+    store: {
+      doc,
+      menu: { kind: 'session', sessionId: 's1', x: 10, y: 10, archived: false, blank: false, structuralLocked: true },
+    },
+    handlers: { closeMenu: () => {}, moveSessionStep: () => {} },
+    sessionsById: { s1: { id: 's1', title: 'S1' }, s2: { id: 's2', title: 'S2' } },
+  }))
+  const sessionItems = flatten(sessionMenuTree).filter((n) => n?.props?.role === 'menuitem')
+  const upIdx = sessionItems.findIndex((n) => textOf(n).includes('T:session.moveUp'))
+  const downIdx = sessionItems.findIndex((n) => textOf(n).includes('T:session.moveDown'))
+  assert.ok(upIdx !== -1 && downIdx > upIdx, 'session menu places Move up before Move down')
+  const forkItem = sessionItems.find((n) => textOf(n).includes('T:session.fork'))
+  const moveItem = sessionItems.find((n) => textOf(n).includes('T:session.moveTo'))
+  const renameItem = sessionItems.find((n) => textOf(n).includes('T:session.rename'))
+  const copyIdItem = sessionItems.find((n) => textOf(n).includes('T:session.copyId'))
+  assert.equal(forkItem.props['aria-disabled'], 'true')
+  assert.equal(moveItem.props['aria-disabled'], 'true')
+  assert.equal(renameItem.props['aria-disabled'], undefined)
+  assert.equal(copyIdItem.props['aria-disabled'], undefined)
+})
+
+test('H7: DialogHost renders archive-group dont-ask, delete-group root/danger footer with separators, and color dialog presets', async () => {
+  const confirmed = []
+  installClientRuntime({
+    t: (key) => `T:${key}`,
+    store: { dispatch() {} },
+    confirmDialog: (dialog, payload) => confirmed.push({ dialog, payload }),
+  })
+  const doc = {
+    groups: [
+      { id: 'g1', name: 'G1', parentId: null, sessionIds: ['s1'] },
+      { id: 'g2', name: 'G2', parentId: null, sessionIds: [] },
+      { id: 'g3', name: 'G3', parentId: null, sessionIds: [] },
+    ],
+    ungrouped: [],
+  }
+  const harness = await createStatefulHarness('../../src/client/dialog-host.js', 'ui-h7-dialog-bodies')
+
+  // 1. archive-group: dontAskAgain starts false, toggling and confirming sends { dontAskAgain: true }.
+  const archiveProps = {
+    store: { doc, dialog: { kind: 'archive-group', groupId: 'g1', titleKey: 'dialog.archiveGroup', sessionCount: 1, childCount: 0 } },
+    props: {},
+    sessionsById: {},
+    direction: 'ltr',
+  }
+  let tree = harness.render({ type: harness.mod.DialogHost, props: archiveProps }, { runEffects: true })
+  const dontAsk = byTestId(tree, 'session-groups-dialog-archive-dont-ask')
+  assert.equal(dontAsk.props.checked, false)
+  dontAsk.props.onChange({ target: { checked: true } })
+  tree = harness.render({ type: harness.mod.DialogHost, props: archiveProps })
+  assert.equal(byTestId(tree, 'session-groups-dialog-archive-dont-ask').props.checked, true)
+  byTestId(tree, 'session-groups-dialog-confirm').props.onClick()
+  assert.deepEqual(confirmed.at(-1)?.payload, { dontAskAgain: true })
+
+  // 2. delete-group: shows move-and-delete danger footer, root destination and top-level separators.
+  const deleteProps = {
+    store: { doc, dialog: { kind: 'delete-group', groupId: 'g1', titleKey: 'dialog.deleteGroup', sessionCount: 1, childCount: 0 } },
+    props: {},
+    sessionsById: {},
+    direction: 'ltr',
+  }
+  tree = harness.render({ type: harness.mod.DialogHost, props: deleteProps }, { runEffects: true })
+  assert.ok(byTestId(tree, 'session-groups-dialog-delete-body'))
+  const confirmBtn = byTestId(tree, 'session-groups-dialog-confirm')
+  assert.equal(confirmBtn.props['data-variant'], 'danger')
+  assert.equal(textOf(confirmBtn), 'T:dialog.moveAndDelete')
+  const pickerBox = byTestId(tree, 'session-groups-dialog-delete-options')
+  assert.ok(pickerBox, 'delete destination listbox must render')
+  const pickerOptions = allByTestId(pickerBox, 'session-groups-dialog-group')
+  assert.ok(pickerOptions.length >= 3, 'delete picker must offer root + sibling groups')
+  assert.ok(flatten(pickerBox).some((node) => String(node?.props?.class ?? '').includes('dsg-dialog-group-separator')), 'top-level destinations keep separator node')
+
+  // 3. group-color: 12 presets with always-mounted check slots, native color input and hex input.
+  const colorProps = {
+    store: { doc, dialog: { kind: 'group-color', groupId: 'g1', titleKey: 'dialog.groupColor', currentColor: 'blue' } },
+    props: {},
+    sessionsById: {},
+    direction: 'ltr',
+  }
+  tree = harness.render({ type: harness.mod.DialogHost, props: colorProps }, { runEffects: true })
+  assert.equal(allByTestId(tree, 'session-groups-dialog-color').length, 12)
+  assert.equal(allByTestId(tree, 'session-groups-dialog-color-check').length, 12)
+  assert.ok(byTestId(tree, 'session-groups-dialog-color-native'))
+  assert.ok(byTestId(tree, 'session-groups-dialog-color-hex'))
+  harness.cleanup()
+})
+
+test('H7: Header view-options popover stays open on archive picks and closes on reset-layout', async () => {
+  installClientRuntime({ t: (key) => `T:${key}` })
+  const calls = []
+  const harness = await createStatefulHarness('../../src/client/components-header.js', 'ui-h7-header-popover')
+  const props = {
+    store: { archiveFilter: 'hidden', groupArchiveFilter: 'hidden', viewMode: 'groups' },
+    handlers: {
+      setArchiveFilter: (value) => calls.push(`session:${value}`),
+      setGroupArchiveFilter: (value) => calls.push(`group:${value}`),
+      resetLayout: () => calls.push('reset'),
+      openNewGroup: () => {},
+    },
+    runningCount: 0,
+    runningSections: [],
+    blockedCount: 0,
+    blockedSections: [],
+    unreadCount: 0,
+    unreadSections: [],
+    searchOpen: false,
+    onToggleSearch: () => {},
+    direction: 'ltr',
+  }
+  const clickEvent = { stopPropagation() {} }
+  let tree = harness.render({ type: harness.mod.Header, props }, { runEffects: true })
+  assert.equal(byTestId(tree, 'session-groups-view-options-popover'), undefined)
+  byTestId(tree, 'session-groups-view-options').props.onClick(clickEvent)
+  tree = harness.render({ type: harness.mod.Header, props })
+  assert.ok(byTestId(tree, 'session-groups-view-options-popover'))
+
+  // Picking session & group archive filters keeps the popover open.
+  allByTestId(tree, 'session-groups-archive-filter')[1].props.onClick(clickEvent)
+  tree = harness.render({ type: harness.mod.Header, props })
+  assert.ok(byTestId(tree, 'session-groups-view-options-popover'), 'session archive pick must keep popover open')
+
+  allByTestId(tree, 'session-groups-group-archive-filter')[1].props.onClick(clickEvent)
+  tree = harness.render({ type: harness.mod.Header, props })
+  assert.ok(byTestId(tree, 'session-groups-view-options-popover'), 'group archive pick must keep popover open')
+
+  // Reset layout closes the popover.
+  byTestId(tree, 'session-groups-reset-layout').props.onClick(clickEvent)
+  tree = harness.render({ type: harness.mod.Header, props })
+  assert.equal(byTestId(tree, 'session-groups-view-options-popover'), undefined, 'reset-layout must close popover')
+  assert.deepEqual(calls, ['session:all', 'group:all', 'reset'])
+  harness.cleanup()
 })
